@@ -45,6 +45,18 @@ pub fn text_only_image_text(ImageAttachmentRef) -> String
 // Errors
 
 // Types and methods
+pub struct BlockAssembler {
+  // private fields
+}
+pub fn BlockAssembler::blocks(Self) -> Array[ContentBlock]
+pub fn BlockAssembler::finish(Self) -> FinishReason
+pub fn BlockAssembler::interrupted_blocks(Self) -> Array[ContentBlock]
+pub fn BlockAssembler::message(Self, id~ : String, source? : MessageSource) -> Message
+pub fn BlockAssembler::new() -> Self
+pub fn BlockAssembler::push(Self, StreamChunk) -> Unit
+pub fn BlockAssembler::replay_state(Self) -> ReplayEnvelope?
+pub fn BlockAssembler::usage(Self) -> TokenUsage?
+
 pub(all) enum BlockType {
   TextT
   ReasoningT
