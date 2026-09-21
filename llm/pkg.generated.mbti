@@ -8,7 +8,19 @@ import {
 // Values
 pub const CONTEXT_SUMMARY_MAX_CHARS : Int = 120
 
+pub fn assemble_assistant_stream(Array[AssistantStreamRecord], BlockAssembler) -> BlockAssembler
+
+pub fn assistant_stream_chunks(Array[AssistantStreamRecord], RawChunkType) -> Array[StreamChunk]
+
+pub fn assistant_stream_first_token_time(Array[AssistantStreamRecord]) -> Int?
+
+pub fn assistant_stream_has_visible_content(Array[AssistantStreamRecord]) -> Bool
+
+pub fn assistant_stream_has_visible_text(Array[AssistantStreamRecord]) -> Bool
+
 pub fn bound_context_summary(String) -> String
+
+pub fn chunk_has_visible_text(StreamChunk) -> Bool
 
 pub fn content_has_file(Array[ContentBlock]) -> Bool
 
@@ -24,9 +36,19 @@ pub fn create_tool_result_message(id~ : String, input~ : ToolResultMessageInput)
 
 pub fn create_user_message(id~ : String, content~ : Array[ContentBlock], source~ : MessageSource) -> Message
 
+pub fn expand_assistant_stream(Array[AssistantStreamRecord]) -> Array[TimedStreamChunk]
+
 pub fn file_handle_text(FileAttachmentRef, readonly_path? : String?) -> String
 
 pub fn image_media_type_name(ImageMediaType) -> String
+
+pub fn is_token_delta(StreamChunk) -> Bool
+
+pub fn is_visible_chunk(StreamChunk) -> Bool
+
+pub fn join_assistant_stream_text(Array[AssistantStreamRecord]) -> String
+
+pub fn last_assistant_stream_chunk(Array[AssistantStreamRecord], RawChunkType) -> StreamChunk?
 
 pub fn offloaded_image_text(ImageAttachmentRef, access? : ImageAttachmentAccess?) -> String
 
@@ -40,11 +62,33 @@ pub fn request_image_handle_text(ImageAttachmentRef, version_width~ : Int, versi
 
 pub fn required_image_offload(Array[Message], LlmImageRequestBudget, (ImageBlock) -> Int) -> Int
 
+pub fn run_first_token_time(AssistantStreamRun) -> Int?
+
+pub fn run_first_visible_time(AssistantStreamRun) -> Int?
+
 pub fn text_only_image_text(ImageAttachmentRef) -> String
 
 // Errors
 
 // Types and methods
+pub struct AssistantStreamAccumulator {
+  // private fields
+}
+pub fn AssistantStreamAccumulator::new() -> Self
+pub fn AssistantStreamAccumulator::push(Self, TimedStreamChunk) -> TimedStreamChunk
+pub fn AssistantStreamAccumulator::snapshot(Self) -> Array[AssistantStreamRecord]
+
+pub(all) enum AssistantStreamRecord {
+  Run(AssistantStreamRun)
+  Chunk(Int, StreamChunk)
+} derive(Eq, @debug.Debug)
+
+pub(all) enum AssistantStreamRun {
+  TextRun(Int, Int, Array[Int], Array[String])
+  ReasoningRun(Int, Int, Array[Int], Array[String])
+  ToolCallRun(Int, Int, Array[Int], String, String?, Array[String])
+} derive(Eq, @debug.Debug)
+
 pub struct BlockAssembler {
   // private fields
 }
@@ -169,6 +213,13 @@ pub(all) enum MessageSource {
   Tool(String)
 } derive(Eq, @debug.Debug)
 
+pub(all) enum RawChunkType {
+  BlockStartT
+  BlockEndT
+  UsageT
+  FinishT
+} derive(Eq)
+
 pub(all) struct ReasoningBlock {
   text : String
 } derive(Eq, @debug.Debug)
@@ -196,6 +247,11 @@ pub(all) enum StreamChunk {
 
 pub(all) struct TextBlock {
   text : String
+} derive(Eq, @debug.Debug)
+
+pub(all) struct TimedStreamChunk {
+  time : Int
+  chunk : StreamChunk
 } derive(Eq, @debug.Debug)
 
 pub(all) struct TokenUsage {
