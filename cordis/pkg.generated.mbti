@@ -31,6 +31,7 @@ pub fn[V] Context::get(Self[V], String, strict? : Bool) -> V?
 pub fn[V] Context::has(Self[V], String) -> Bool
 pub fn[V] Context::intercept(Self[V], String, Config) -> Self[V]
 pub fn[V] Context::isolate(Self[V], String, label? : String) -> Self[V]
+pub fn[V] Context::label(Self[V], String) -> String?
 pub fn[V] Context::missing(Self[V], Inject) -> Array[String]
 pub fn[V] Context::new() -> Self[V]
 pub fn[V] Context::provide(Self[V], String, V, check? : () -> Bool) -> Result[() -> Unit, RegistryError]
