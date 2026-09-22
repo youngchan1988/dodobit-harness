@@ -11,6 +11,34 @@ pub fn is_bailed(EventValue?) -> Bool
 // Errors
 
 // Types and methods
+pub(all) struct Config {
+  // private fields
+} derive(Eq, @debug.Debug)
+pub fn Config::empty() -> Self
+pub fn Config::entries(Self) -> Array[(String, String)]
+pub fn Config::get(Self, String) -> String?
+pub fn Config::merge(Self, Self) -> Self
+pub fn Config::of(Array[(String, String)]) -> Self
+pub fn Config::size(Self) -> Int
+
+pub struct Context[V] {
+  // private fields
+}
+pub fn[V] Context::dispose(Self[V]) -> Unit
+pub fn[V] Context::effect(Self[V], (EffectScope) -> Unit) -> () -> Unit
+pub fn[V] Context::extend_scope(Self[V]) -> Self[V]
+pub fn[V] Context::get(Self[V], String) -> V?
+pub fn[V] Context::has(Self[V], String) -> Bool
+pub fn[V] Context::intercept(Self[V], String, Config) -> Self[V]
+pub fn[V] Context::isolate(Self[V], String, label? : String) -> Self[V]
+pub fn[V] Context::missing(Self[V], Inject) -> Array[String]
+pub fn[V] Context::new() -> Self[V]
+pub fn[V] Context::provide(Self[V], String, V, check? : () -> Bool) -> Result[() -> Unit, RegistryError]
+pub fn[V] Context::require(Self[V], Inject) -> Result[Unit, RegistryError]
+pub fn[V] Context::resolve_config(Self[V], String, base? : Config, head? : Config) -> Config
+pub fn[V] Context::same_scope(Self[V], Self[V], String) -> Bool
+pub fn[V] Context::set(Self[V], String, V) -> Result[Unit, RegistryError]
+
 pub(all) enum DispatchMode {
   Emit
   Parallel
@@ -18,6 +46,12 @@ pub(all) enum DispatchMode {
   Bail
   Waterfall
 } derive(Eq, @debug.Debug)
+
+pub struct EffectScope {
+  // private fields
+}
+pub fn EffectScope::push(Self, () -> Unit) -> Unit
+pub fn EffectScope::size(Self) -> Int
 
 pub struct EventBus[P, C] {
   // private fields
@@ -39,6 +73,43 @@ pub(all) enum EventValue {
   Str(String)
 } derive(Eq, @debug.Debug)
 
+pub(all) enum Inject {
+  Names(Array[String])
+  Configs(Array[(String, Config?)])
+}
+pub fn Inject::names(Self) -> Array[String]
+pub fn Inject::resolve(Self) -> Array[(String, Config?)]
+
+pub(all) enum RegistryError {
+  NotProvided(String)
+  NotOwner(String)
+  AlreadyProvided(String, Int)
+  MissingDependency(String)
+} derive(Eq, @debug.Debug)
+
+pub struct Service[V] {
+  // private fields
+}
+pub fn[V] Service::ctx(Self[V]) -> Context[V]
+pub fn[V] Service::filter(Self[V], Context[V]) -> Bool
+pub fn[V] Service::name(Self[V]) -> String
+pub fn[V] Service::new(Context[V], String) -> Self[V]
+pub fn[V] Service::register(Self[V], V, check? : () -> Bool) -> Result[() -> Unit, RegistryError]
+pub fn[V] Service::resolve_config(Self[V], base? : Config, head? : Config) -> Config
+
+pub struct ServiceStore[V] {
+  // private fields
+}
+pub fn[V] ServiceStore::available(Self[V], String) -> Bool
+pub fn[V] ServiceStore::contains(Self[V], String) -> Bool
+pub fn[V] ServiceStore::get(Self[V], String) -> V?
+pub fn[V] ServiceStore::new() -> Self[V]
+pub fn[V] ServiceStore::provide(Self[V], String, String, V, Int, check? : () -> Bool) -> Result[Unit, RegistryError]
+pub fn[V] ServiceStore::remove(Self[V], String) -> Unit
+pub fn[V] ServiceStore::set(Self[V], String, String, V, Int) -> Result[Unit, RegistryError]
+pub fn[V] ServiceStore::size(Self[V]) -> Int
+
 // Type aliases
+pub type Disposable = () -> Unit
 
 // Traits
