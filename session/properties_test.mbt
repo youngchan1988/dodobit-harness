@@ -18,7 +18,17 @@
 // than the representative one. The `non-message events never affect derived
 // history` case compensates for the last of those by placing the whole noise
 // family at every position a three-message stream admits.
-// The assertions are the spec's, unchanged.
+// The spec's assertions are NOT carried over verbatim. Five ARE asserted
+// exactly as `properties.spec.ts` asserts them: `deriveMessages` determinism,
+// seq contiguity, replay identity, the idempotent end-seed marker, and
+// "non-message events never affect derived history". Two are not:
+//   * the closed-enum role membership test (`properties.spec.ts:161`) is
+//     replaced by an independent oracle computed from the log
+//     (`expected_roles`) plus a concrete role sequence, which is strictly
+//     stronger — a dropped, reordered, or re-roled node fails;
+//   * the `Object.isFrozen` and mutation-throws assertions in that same case
+//     are dropped under the no-`deepFreeze` declaration in `session.mbt`'s
+//     file header.
 
 ///|
 /// One appendable event: a payload plus the surface intent it carries. `None`
@@ -292,7 +302,7 @@ test "every derived message has the role its event declares (properties.spec.ts:
 }
 
 ///|
-test "derives one message per message-producing event, in order (properties.spec.ts:161)" {
+test "derives one message per message-producing event, in order (index.ts:841)" {
   // The concrete role sequence for the enumerated message family, so a
   // derivation that dropped, reordered, or re-roled a node fails here rather
   // than passing a closed-enum membership test.

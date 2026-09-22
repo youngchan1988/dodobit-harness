@@ -1154,7 +1154,7 @@ test "snapshots append data: a nested message array is detached (session.spec.ts
 }
 
 ///|
-test "snapshots append surface metadata: mutating sourceEventSeqs cannot reach the log (session.spec.ts:929)" {
+test "snapshots append surface metadata: mutating sourceEventSeqs cannot reach the log (index.ts:733)" {
   let session = detached_session("append-metadata-snapshot")
   let source = append_user(session, "u1", "source")
   let references : Array[@session.SessionSeq] = [source.seq]
