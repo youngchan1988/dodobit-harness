@@ -64,6 +64,10 @@ struct DriverRequest {
   /// The text of every assistant message the request carried, so a case can
   /// assert what the model was actually shown.
   assistant_texts : Array[String]
+  /// The text of every tool result the request carried, so a case can assert
+  /// that a tool the model asked for reaches the *next* request — the half of
+  /// `loop.spec.ts:497-505` that `message_count` alone cannot see.
+  tool_result_texts : Array[String]
 }
 
 ///|
@@ -94,13 +98,22 @@ fn ScriptedLlm::seam(self : ScriptedLlm) -> @agent_loop.LlmSeam {
     prepare_call: fn(_config, _signal) { Ok(None) },
     stream: fn(request) {
       let assistant_texts : Array[String] = []
+      let tool_result_texts : Array[String] = []
       for message in request.messages {
-        if message.role is Assistant {
-          for block in message.content {
-            match block {
-              @llm.Text(text) => assistant_texts.push(text.text)
-              _ => ()
-            }
+        for block in message.content {
+          match block {
+            @llm.Text(text) =>
+              if message.role is Assistant {
+                assistant_texts.push(text.text)
+              }
+            @llm.ToolResult(result) =>
+              for inner in result.content {
+                match inner {
+                  @llm.Text(text) => tool_result_texts.push(text.text)
+                  _ => ()
+                }
+              }
+            _ => ()
           }
         }
       }
@@ -113,6 +126,7 @@ fn ScriptedLlm::seam(self : ScriptedLlm) -> @agent_loop.LlmSeam {
           None => []
         },
         assistant_texts,
+        tool_result_texts,
       })
       let index = self.cursor.val
       self.cursor.val = index + 1
@@ -526,7 +540,7 @@ test "notifies turn-stopping before closing a turn (agent.ts:317)" {
   let _ = harness.agents.on_serial(
     fn(_agent, event) {
       match event {
-        TurnStopping(turn) => stopping.push(turn)
+        TurnStopping(turn, _) => stopping.push(turn)
         Created(_) => ()
       }
       Ok(())

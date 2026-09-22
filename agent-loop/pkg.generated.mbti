@@ -120,7 +120,7 @@ pub(all) suberror SessionPersistenceError {
   SessionAlreadyExistsError(@util.Branded[@session.SessionIdTag])
   SessionAlreadyOwnedError(@util.Branded[@session.SessionIdTag])
   SessionReadOnlyError(@util.Branded[@session.SessionIdTag], String)
-  SessionHandleClosedError(@util.Branded[@session.SessionIdTag])
+  SessionHandleClosedError(@util.Branded[@session.SessionIdTag], String)
 }
 pub fn SessionPersistenceError::message(Self) -> String
 pub impl Show for SessionPersistenceError
@@ -158,7 +158,7 @@ pub(all) struct AgentLoopDeps[V] {
   projections : @session_projection.SessionProjectionRegistry[V]
   store : @session.SessionStore
   tools : @tools.ToolRuntime[V]
-  persistence : SessionPersistence?
+  persistence : (V) -> SessionPersistence?
   identities : (V) -> Map[String, LauncherAgentIdentity]?
 }
 

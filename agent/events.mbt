@@ -93,16 +93,32 @@ pub fn AgentNotification::event_name(self : AgentNotification) -> String {
 pub(all) enum AgentSerialEvent {
   /// An entered agent is ready for per-agent initialization. Source: `:261`.
   Created(SessionStartSource)
-  /// The turn is about to close: the model owes no response. Source: `:381`.
-  TurnStopping(Int)
-} derive(Eq, Debug)
+  /// The turn is about to close: the model owes no response.
+  /// Source: `:381` — payload `{ agent, turn, signal }`. The agent is the
+  /// dispatch subject (the carrier already binds it), so only the turn and the
+  /// signal are carried — the same split `PreStepPayload`, `RequestPayload`
+  /// and `RequestErrorPayload` take for their own `signal`.
+  TurnStopping(Int, CancelSignal)
+} derive(Debug)
+
+///|
+/// Serial events compare by their durable payload. `TurnStopping`'s signal is a
+/// mutable cell with no identity to compare, and two events that differ only in
+/// it name the same boundary, so the turn is the whole comparison.
+pub impl Eq for AgentSerialEvent with fn equal(self, other) {
+  match (self, other) {
+    (Created(left), Created(right)) => left == right
+    (TurnStopping(left, _), TurnStopping(right, _)) => left == right
+    _ => false
+  }
+}
 
 ///|
 /// The event name one serial event dispatches under.
 pub fn AgentSerialEvent::event_name(self : AgentSerialEvent) -> String {
   match self {
     Created(_) => "agent/created"
-    TurnStopping(_) => "agent/turn-stopping"
+    TurnStopping(_, _) => "agent/turn-stopping"
   }
 }
 

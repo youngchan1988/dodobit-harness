@@ -164,9 +164,10 @@ pub fn[V, T] AgentRegistry::without_initiator(Self[V], () -> T raise) -> T raise
 
 pub(all) enum AgentSerialEvent {
   Created(SessionStartSource)
-  TurnStopping(Int)
-} derive(Eq, @debug.Debug)
+  TurnStopping(Int, CancelSignal)
+} derive(@debug.Debug)
 pub fn AgentSerialEvent::event_name(Self) -> String
+pub impl Eq for AgentSerialEvent
 
 pub struct AgentSetupCommit {
   commit : () -> Result[Unit, String]

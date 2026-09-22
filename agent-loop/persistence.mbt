@@ -95,8 +95,8 @@ pub(all) suberror SessionPersistenceError {
   /// Source: `errors.ts:41-49` `SessionReadOnlyError`.
   SessionReadOnlyError(@session.SessionId, String)
   /// The handle is closed; every operation on it refuses.
-  /// Source: `handle.ts:51-52` `SessionHandleClosedError`.
-  SessionHandleClosedError(@session.SessionId)
+  /// Source: `errors.ts:68-77` `SessionHandleClosedError`.
+  SessionHandleClosedError(@session.SessionId, String)
 }
 
 ///|
@@ -119,8 +119,8 @@ pub fn SessionPersistenceError::message(
       "\": " +
       operation +
       " is not available on a read handle"
-    SessionHandleClosedError(id) =>
-      "session \"" + id.value + "\" handle is closed"
+    SessionHandleClosedError(id, operation) =>
+      "session \"" + id.value + "\": " + operation + " on a closed handle"
   }
 }
 

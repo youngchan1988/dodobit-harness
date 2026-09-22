@@ -17,11 +17,19 @@
 // LLM runtime is a host-supplied seam here — `agent-loop/agent.mbt` header).
 //
 // **The checks themselves are ported**, as the pure function
-// `check_loop_request`, because they are the module's actual content and
-// several of the stage's included suites assert the same facts from the loop
-// side (`request-freeze.spec.ts`, `request-reconstruction.spec.ts`,
-// `tool-order.spec.ts`). Keeping them as a function over `(session, request)`
-// is the honest port of a listener that reads exactly those two things.
+// `check_loop_request`, because they are the module's actual content. Keeping
+// them as a function over `(session, request)` is the honest port of a listener
+// that reads exactly those two things — the session log and the request about
+// to be dispatched.
+//
+// Naming the suites: `tool-order.spec.ts` is the one included suite that
+// asserts through this pair (its cases read the logged `request/header` and the
+// dispatched request back). `request-freeze.spec.ts` and
+// `request-reconstruction.spec.ts` assert neighbouring properties, and neither
+// is ported — they are in the stage's not-ported inventory, because their
+// subject is the adapter/`PreparedLlmCall` surface (`agent.ts:391`, `:542`) and
+// the `Object.freeze` discipline `check_loop_request`'s dropped arms describe
+// below.
 //
 // # The dropped checks, one by one
 //
@@ -31,7 +39,8 @@
 //   a struct that only the loop constructs, so *every* value reaching
 //   `check_loop_request` is loop-built and the marker has nothing to filter.
 //   The "skips requests outside the loop contract" cases
-//   (`invariant.spec.ts:110`) are that filter, and they have no subject here.
+//   (`invariant.spec.ts:91-104`) are that filter, and they have no subject
+//   here.
 // - `Object.isFrozen(options)` / `Object.isFrozen(options.messages)`
 //   (`:22`, `:30`) and the `request must be frozen` refusal. MoonBit has no
 //   object freezing and no aliasing to freeze against — a struct assignment
@@ -41,10 +50,11 @@
 //   reason; it is in the stage's not-ported inventory.
 // - `options.sessionId === undefined` / `ctx.sessions.get(options.sessionId)`
 //   (`:23-27`) and the `must carry a session id` / `must carry a live session
-//   id` refusals. The port's `LoopRequest` carries no session id
-//   (`agent.mbt` header: the route, the four optional config fields, messages,
-//   tools), and the session is instead the function's first argument — so both
-//   refusals are unrepresentable, not skipped.
+//   id` refusals. The port's `LoopRequest` carries no session id at all: TS's
+//   request literal sets one at `agent.ts:616`, and the port drops it
+//   (`agent.mbt` header states the drop), supplying the session as this
+//   function's first argument instead — so both refusals are unrepresentable,
+//   not skipped.
 // - `options.system === undefined` (`:47`): the port's `LoopRequest` has no
 //   `system` field at all, which is the same fact stated by construction.
 //
@@ -59,7 +69,7 @@
 ///|
 /// Check one loop-built request against the session log it was derived from.
 ///
-/// The checks run in the TS order (`invariant.ts:21-53`): a step must have
+/// The checks run in the TS order (`invariant.ts:22-53`): a step must have
 /// opened, the log must carry a folded header, the messages must equal the
 /// durable derivation, and the request envelope must equal the folded header's
 /// config and tools.
@@ -67,13 +77,13 @@
 /// @param session - the live session the request was built from.
 /// @param request - the loop-built request about to be dispatched.
 /// @returns `Ok(())` when every check passes, or the first refusal's message.
-/// Source: `invariant.ts:19-55` `install`.
+/// Source: `invariant.ts:19-57` `install`.
 pub fn check_loop_request(
   session : @session.Session,
   request : LoopRequest,
 ) -> Result[Unit, String] raise {
   let events = session.snapshot_events()
-  // `:29-31` — "a loop-built request with no step/start in its session log".
+  // `:33-35` — "a loop-built request with no step/start in its session log".
   // The TS `events.some(...)` is this scan; it runs before the fold because the
   // fold's `undefined` would otherwise be ambiguous between the two refusals.
   let has_step_start = {
@@ -95,7 +105,7 @@ pub fn check_loop_request(
         "a loop-built request with no request/header event in its session log",
       )
   }
-  // `:36-39` — the durable derivation is the authority; a request that carries
+  // `:40-43` — the durable derivation is the authority; a request that carries
   // an unlogged prefix (or drops a logged event) has desynced from the log.
   let expected = session.derive_messages()
   if request.messages != expected {
@@ -105,7 +115,7 @@ pub fn check_loop_request(
       "\" diverges from the dispatch-time durable derivation (log-reconstruction desync)",
     )
   }
-  // `:42-50` — the system prompt travels inside `messages` as surface node 0,
+  // `:45-53` — the system prompt travels inside `messages` as surface node 0,
   // never as a separate envelope field; `stop` and `tools` are compared as
   // whole arrays because that is what the TS `JSON.stringify` comparison does.
   let request_tools = match request.tools {

@@ -148,7 +148,11 @@ test "a retained dispatcher reuses its carrier and can be asked for it (dispatch
   @agent.emit_agent_event(registry, agent, @agent.Status(@agent.Idle))
   assert_eq(heard, ["running", "idle"])
   assert_eq(
-    @agent.emit_serial_agent_event(registry, agent, @agent.TurnStopping(2)),
+    @agent.emit_serial_agent_event(
+      registry,
+      agent,
+      @agent.TurnStopping(2, @agent.CancelSignal::new()),
+    ),
     Ok(()),
   )
 }

@@ -40,10 +40,17 @@
 // same `LlmSeam` stage 11 defined and the loop only forwards it into the
 // driver's `LoopDeps`.
 //
-// **`sessionPersistence` is an optional service seam.** See
-// `agent-loop/persistence.mbt`: the package is not ported, `ctx.get(...)` is
-// the typed `SessionPersistence::from_context` lookup, and its absence takes
-// the same create-instead-of-resume branches (`:430-431`, `:732-733`).
+// **`sessionPersistence` is an optional service seam, read at each call
+// site.** See `agent-loop/persistence.mbt`: the package is not ported,
+// `ctx.get(...)` is the typed lookup, and its absence takes the same
+// create-instead-of-resume branches (`:430-431`, `:732-733`). All three TS
+// reads are call-site lookups rather than a value captured by the constructor,
+// so a backend mounted *after* the loop constructed is visible to every later
+// lifecycle — `AgentLoop::persistence` is that read and
+// `shutdown-drain.spec.ts:54`'s `loop-first` half is that ordering. The
+// deferred `resumeSessionId` arm keeps the same property through
+// `ctx.inject` (`:444-454`): the fiber loads when the service appears, and an
+// absent service reports nothing, exactly as an un-runnable fiber does.
 //
 // **`settings` is not ported, so the cap has one writer.** `:400-412` installs
 // `AGENT_LOOP_SETTINGS_NAMESPACE` and re-reads the committed value through
@@ -478,6 +485,16 @@ pub fn validate_configured_agents(
         "\": sessionId and resumeSessionId are mutually exclusive",
       )
     }
+    // `:368` declares `sessionId: z.string().min(1)`; the port has no declarative
+    // schema, so the schema's one non-structural refusal runs here.
+    // `config-session-id.spec.ts:75` expects the zod message verbatim.
+    match session_id {
+      Some(value) =>
+        if value == "" {
+          return Err("expected string length >= 1")
+        }
+      None => ()
+    }
     let exact_identity = match resume_id {
       Some(id) => Some(id)
       None => session_id
@@ -626,8 +643,15 @@ pub(all) struct AgentLoopDeps[V] {
   store : @session.SessionStore
   /// The tool runtime each driver reads.
   tools : @tools.ToolRuntime[V]
-  /// The optional persistence backend; `None` is an unmounted service.
-  persistence : SessionPersistence?
+  /// Unwrap the persistence backend this context holds under
+  /// `sessionPersistence` **at the moment it is read**, or `None`.
+  ///
+  /// A resolver rather than a value because every TS read is a call-site
+  /// `ctx.get('sessionPersistence')` (`:430`, `:732`, `:860`), never a captured
+  /// handle — so a backend mounted *after* the loop constructed is visible to
+  /// every later lifecycle. `shutdown-drain.spec.ts:54`'s `loop-first` half is
+  /// that ordering.
+  persistence : (V) -> SessionPersistence?
   /// Unwrap the launcher identities this context holds under
   /// `configuredAgentIdentities`, or `None`. The host supplies the inverse of
   /// its `wrap`, exactly as `AgentRegistry::from_context` takes one.
@@ -1240,13 +1264,26 @@ fn[V] initialize_agent(
 }
 
 ///|
+/// Resolve the persistence backend this loop's context holds *now*.
+/// Source: `:430`, `:732`, `:860` — all three TS reads are `ctx.get` at the
+/// call site, so the lookup happens per use and a backend mounted later is
+/// observed. The port states that by resolving here rather than caching a
+/// handle on the service.
+fn[V] AgentLoop::persistence(self : AgentLoop[V]) -> SessionPersistence? {
+  match self.ctx.get(session_persistence_service) {
+    Some(service) => (self.deps.persistence)(service)
+    None => None
+  }
+}
+
+///|
 /// Take a fresh session's write ownership when persistence is mounted.
 /// Source: `:731-739` `createStoredSession`. `None` is the TS `undefined`.
 fn[V] AgentLoop::create_stored_session(
   self : AgentLoop[V],
   session : @session.Session,
 ) -> StoredSession? raise {
-  let persistence = match self.deps.persistence {
+  let persistence = match self.persistence() {
     None => return None
     Some(persistence) => persistence
   }
@@ -1290,7 +1327,7 @@ pub fn[V] AgentLoop::resume_agent(
   owner_ctx : @cordis.Context[V],
   options : @agent.ResumeAgentOptions[V],
 ) -> @agent.AgentHandle[V] raise {
-  let persistence = match self.deps.persistence {
+  let persistence = match self.persistence() {
     Some(persistence) => persistence
     None =>
       raise AgentLoopError::AgentLoopNotConfigured(
@@ -1430,7 +1467,7 @@ fn[V] AgentLoop::start_configured_agents(self : AgentLoop[V]) -> Unit {
         // identity; a minted one is created fresh either way.
         let persistence = match configured.session_id {
           None => None
-          Some(_) => self.deps.persistence
+          Some(_) => self.persistence()
         }
         let outcome : Result[Unit, Error] = try {
           match persistence {
@@ -1461,37 +1498,50 @@ fn[V] AgentLoop::start_configured_agents(self : AgentLoop[V]) -> Unit {
         }
       }
       Some(resume_session_id) => {
-        // The deferred config path (`:444-454`) mounts the persistence
-        // dependency through `ctx.inject` and only then resumes. The port's
-        // seam is already resolved, so the two states collapse: with a backend
-        // the deferred resume runs now, and without one it fails exactly as the
-        // un-runnable fiber would have.
-        let outcome : Result[Unit, Error] = try {
-          match self.deps.persistence {
-            None =>
-              raise AgentLoopError::AgentLoopNotConfigured(
-                "cannot resume: session persistence is not configured (load a dsh-session-persistence backend)",
-              )
-            Some(persistence) => {
-              let _ = self.resume_with(self.ctx, persistence, @agent.ResumeAgentOptions::{
-                resume_session_id,
-                parent_agent: None,
-                agent_options: Some(configured.options),
-                setup: None,
-              })
-              Ok(())
-            }
-          }
-        } catch {
-          error => Err(error)
-        }
-        match outcome {
-          Ok(_) => ()
-          Err(error) =>
-            self.report_configured_startup_failure(
-              id, "resume", resume_session_id, error,
-            )
-        }
+        // `:444-454` — the deferred config path mounts the persistence
+        // dependency through `ctx.inject` and resumes only then. Two
+        // consequences the port keeps: a backend mounted *after* the loop
+        // constructed still runs the resume, and an absent backend reports
+        // nothing at all — the fiber simply never loads, so there is no failure
+        // for `reportConfiguredStartupFailure` to carry.
+        let options = configured.options
+        let _ = self.ctx
+          .registry()
+          .inject(
+            self.ctx,
+            @cordis.Names([session_persistence_service]),
+            fn(child_ctx, _config) {
+              let persistence = match
+                child_ctx.get(session_persistence_service) {
+                Some(service) => (self.deps.persistence)(service)
+                None => None
+              }
+              match persistence {
+                None => ()
+                Some(persistence) => {
+                  let outcome : Result[Unit, Error] = try {
+                    let _ = self.resume_with(self.ctx, persistence, @agent.ResumeAgentOptions::{
+                      resume_session_id,
+                      parent_agent: None,
+                      agent_options: Some(options),
+                      setup: None,
+                    })
+                    Ok(())
+                  } catch {
+                    error => Err(error)
+                  }
+                  match outcome {
+                    Ok(_) => ()
+                    Err(error) =>
+                      self.report_configured_startup_failure(
+                        id, "resume", resume_session_id, error,
+                      )
+                  }
+                }
+              }
+            },
+            name="agentLoop.resume(" + id + ")",
+          )
       }
     }
   }

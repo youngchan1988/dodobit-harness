@@ -12,15 +12,34 @@
 // — adapters, retry policy, `GenerateOptions`, `PreparedLlmCall`, `LlmError` —
 // appears in NO stage of this chain: stage 1 took the `packages/llm/llm`
 // vocabulary subset only and says so in its delivery note. `LlmSeam` below is
-// the port's stand-in. `LoopRequest` is the subset of `GenerateOptions`
-// (`index.ts:455-485`) a loop-built request actually sets — the route, the four
-// optional config fields, `messages`, `tools`, and the session id. The
-// one-shot-only members are dropped: `system` because a loop-built request
-// never sets it (`:470`), `signal` because the port's `CancelSignal` rides the
-// seam's own call boundary. `markAgentLoopRequest` has no port either: it
-// stamps the request object so the runtime's reconstruction invariant can
-// recognize a loop-built one, and that invariant belongs to the unported
-// runtime.
+// the port's stand-in.
+//
+// **What `LoopRequest` drops, and why the two seam halves differ.** The struct
+// is the subset of `GenerateOptions` (`index.ts:455-485`) a loop-built request
+// actually sets — the route, the four optional config fields, `messages`, and
+// `tools`. TS's request literal (`:611-617`) also carries `sessionId` and
+// `signal`, and the two drops are not the same kind of thing:
+//
+// - `sessionId` is recovered structurally. The port's loop always drives one
+//   `Session`, which every caller of `ReactLoopAgent` already holds, so the
+//   request does not need to name it.
+// - `signal` on **`prepareCall` is faithful**. `LlmSeam::prepare_call` takes
+//   the `@agent.CancelSignal` the driver passes at `:542`, so the resolution
+//   half sees cancellation exactly as TS does.
+// - `signal` on **`stream` is a real degradation, and it is stated here rather
+//   than implied**. TS hands the adapter the request object itself, whose
+//   `signal` (`:611-617`) lets it abandon an in-flight request when the turn is
+//   cancelled. `LlmSeam::stream` answers a whole request with a whole chunk
+//   array, so there is no in-flight request for a signal to reach: an adapter
+//   that would have stopped mid-stream runs to completion. The driver still
+//   checks the signal immediately before and after the call (`signal_check`),
+//   so cancellation is observed at the call's boundaries — which is what makes
+//   the interruptible-*stream* cases unportable, not what makes cancellation
+//   unobservable.
+//
+// `markAgentLoopRequest` has no port either: it stamps the request object so
+// the runtime's reconstruction invariant can recognize a loop-built one, and
+// that invariant belongs to the unported runtime.
 //
 // **The phase union is a tagged record.** `:41-49` declares three arms whose
 // fields differ. A MoonBit enum cannot carry `mut` fields, and the driver
@@ -778,11 +797,29 @@ fn[V] ReactLoopAgent::turn(self : ReactLoopAgent[V]) -> Bool raise {
   let signal = self.phase.val.abort
   signal_check(signal)
   let turn = self.phase.val.turn + 1
-  let _ = self.session().append(TurnStart({ turn, }))
+  // `:278-282` — a refused `turn/start` append is reported at the error
+  // notification boundary and then rethrown: TS's `throwError` (`:219-224`) is
+  // `never`, so the catch re-raises after emitting. Left unprotected the append
+  // failure would escape `turn()` and be swallowed by `kick`'s containment,
+  // losing the `agent/error` notification TS emits.
+  try {
+    let _ = self.session().append(TurnStart({ turn, }))
+  } catch {
+    error => self.throw_error(error)
+  }
   self.phase.val.turn = turn
   let driven = Ok(self.drive_turn(turn, signal)) catch { error => Err(error) }
   match driven {
-    Ok(reason) => self.append_turn_end(turn, reason)
+    Ok(ProposalRejected) => {
+      self.append_turn_end(turn, @session.Blocked)
+      // `:291-293` — the reject arm assigns the blocked ending and returns from
+      // `turn()` *itself*, so the `if (!this.inbox.hasPending) return false`
+      // below (`:345`) is skipped and the driver stops rather than claiming the
+      // next queued turn. Returning `Blocked` from the inner loop instead would
+      // fall through to that check and open turn N+1.
+      return false
+    }
+    Ok(TurnEnded(reason)) => self.append_turn_end(turn, reason)
     Err(error) => {
       let ending = if signal.is_aborted() {
         @session.Aborted(@session.Cause(self.phase.val.cancel_cause))
@@ -808,13 +845,29 @@ fn[V] ReactLoopAgent::turn(self : ReactLoopAgent[V]) -> Bool raise {
 }
 
 ///|
+/// How one drive pass ended.
+///
+/// The TS body (`:284-322`) reaches its step loop's exits through two different
+/// statements: a rejected proposal does `return false` from `turn()` itself
+/// (`:291-293`), while every other exit only sets `turnEnds` and lets the loop
+/// fall out to the pending check at `:345`. The port states that difference in
+/// the type rather than in a flag, so `turn` cannot conflate them.
+priv enum DriveOutcome {
+  /// The proposal was rejected: the turn ends blocked and the driver stops
+  /// without claiming queued work. Source: `:291-293`.
+  ProposalRejected
+  /// The turn ran to one of its endings. Source: `:322`, `:327-343`.
+  TurnEnded(@session.TurnEndReason)
+}
+
+///|
 /// Drive one open turn's step loop to its ending.
 /// Source: `:284-322` — the body of `turn`'s `try`.
 fn[V] ReactLoopAgent::drive_turn(
   self : ReactLoopAgent[V],
   turn : Int,
   signal : @agent.CancelSignal,
-) -> @session.TurnEndReason raise {
+) -> DriveOutcome raise {
   let mut turn_ends : @session.TurnEndReason? = None
   let mut target : @session.InboxTarget = NextTurn
   let mut looping = true
@@ -824,14 +877,14 @@ fn[V] ReactLoopAgent::drive_turn(
     let step = self.phase.val.step + 1
     let decision = self.pre_step(target, turn, step)
     match decision {
-      StepReject => return @session.Blocked
+      StepReject => return ProposalRejected
       StepEnter(entered) =>
         if turn_ends is Some(_) && entered.messages.length() == 0 {
           // A later boundary that produced no input closes the turn.
         } else if self.phase.val.step == 0 && entered.messages.length() == 0 {
           // A removed waking message or an enter decision rewritten to empty
           // still owns the initial turn boundary, but it spends no model call.
-          return @session.Completed
+          return TurnEnded(@session.Completed)
         } else {
           signal_check(signal)
           let _ = self.session().append(StepStart({ turn, step, }))
@@ -855,7 +908,9 @@ fn[V] ReactLoopAgent::drive_turn(
           }
           signal_check(signal)
           if turn_ends is Some(_) && self.inbox().next_step().length() == 0 {
-            let _ = self.dispatch.await_serial(@agent.TurnStopping(turn))
+            let _ = self.dispatch.await_serial(
+              @agent.TurnStopping(turn, signal),
+            )
             signal_check(signal)
           }
           if turn_ends is Some(_) && self.inbox().next_step().length() == 0 {
@@ -867,7 +922,7 @@ fn[V] ReactLoopAgent::drive_turn(
         }
     }
   }
-  turn_ends.unwrap_or(@session.Completed)
+  TurnEnded(turn_ends.unwrap_or(@session.Completed))
 }
 
 ///|
@@ -1316,8 +1371,12 @@ fn[V] ReactLoopAgent::build_request(
         RequestHeader({ header, reason: @session.Change, starts_series, }),
       )
     } else if starts_series {
+      // `:580-582` writes no `startsSeries` on this arm. The flag is "absent
+      // means false" (`session/types.mbt:37`), so the port writes the `false`
+      // the absent key encodes — writing `true` here would persist a different
+      // payload than TS for the same `reason: series` event.
       let _ = session.append(
-        RequestHeader({ header, reason: @session.Series, starts_series: true, }),
+        RequestHeader({ header, reason: @session.Series, starts_series: false, }),
       )
     }
   }

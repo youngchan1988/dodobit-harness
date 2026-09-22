@@ -42,7 +42,7 @@ test "dispatches serial listeners with the fused agent subject (agent.spec.ts:24
   let _ = registry.on_serial(
     fn(subject, event) {
       match event {
-        @agent.TurnStopping(turn) =>
+        @agent.TurnStopping(turn, _) =>
           heard.push(subject.id().value + ":" + turn.to_string())
         @agent.Created(_) => ()
       }
@@ -51,7 +51,7 @@ test "dispatches serial listeners with the fused agent subject (agent.spec.ts:24
     ctx,
   )
   let _ = @agent.agent_events(registry, agent).await_serial(
-    @agent.TurnStopping(3),
+    @agent.TurnStopping(3, @agent.CancelSignal::new()),
   )
   assert_eq(heard, ["serial-event:3"])
 }
@@ -115,7 +115,7 @@ test "the family declares twelve events across three dispatch modes (runtime-typ
     "agent/created",
   )
   assert_eq(
-    @agent.AgentSerialEvent::TurnStopping(1).event_name(),
+    @agent.AgentSerialEvent::TurnStopping(1, @agent.CancelSignal::new()).event_name(),
     "agent/turn-stopping",
   )
 }

@@ -144,7 +144,12 @@ fn loop_harness(
     projections,
     store: sessions,
     tools,
-    persistence,
+    persistence: fn(service) {
+      match service {
+        Persist(backend) => Some(backend)
+        _ => None
+      }
+    },
     identities: fn(service) {
       match service {
         Identities(map) => Some(map)
@@ -169,6 +174,24 @@ fn loop_harness(
     notes,
     warnings,
   }
+}
+
+///|
+/// Mount a persistence backend on a live harness — *after* the loop
+/// constructed.
+///
+/// This is `shutdown-drain.spec.ts:54`'s `loop-first` ordering, and it works
+/// because every read of the service is a call-site lookup
+/// (`loop.mbt:AgentLoop::persistence`) rather than a value captured by the
+/// constructor.
+fn LoopHarness::mount_persistence(
+  harness : LoopHarness,
+  backend : @agent_loop.SessionPersistence,
+) -> Unit {
+  let _ = harness.ctx.provide(
+    @agent_loop.session_persistence_service,
+    Persist(backend),
+  )
 }
 
 ///|
