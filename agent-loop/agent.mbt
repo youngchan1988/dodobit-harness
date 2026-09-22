@@ -1,0 +1,1332 @@
+// Default Agent driver over queued turns and step-boundary input. Every request
+// is derived from the session log.
+//
+// Ported from deepseek-harness `packages/core/agent-loop/src/agent.ts`
+// (620 lines), the `ReactLoopAgent` class.
+//
+// # Deviations from the TS source, all deliberate
+//
+// **The LLM service is a host-supplied seam.** `:391` dispatches through
+// `this.loopCtx.llm.stream(request)` and `:542` resolves the config through
+// `this.loopCtx.llm.prepareCall(config, signal)`. The `llm-streaming` subsystem
+// — adapters, retry policy, `GenerateOptions`, `PreparedLlmCall`, `LlmError` —
+// appears in NO stage of this chain: stage 1 took the `packages/llm/llm`
+// vocabulary subset only and says so in its delivery note. `LlmSeam` below is
+// the port's stand-in. `LoopRequest` is the subset of `GenerateOptions`
+// (`index.ts:455-485`) a loop-built request actually sets — the route, the four
+// optional config fields, `messages`, `tools`, and the session id. The
+// one-shot-only members are dropped: `system` because a loop-built request
+// never sets it (`:470`), `signal` because the port's `CancelSignal` rides the
+// seam's own call boundary. `markAgentLoopRequest` has no port either: it
+// stamps the request object so the runtime's reconstruction invariant can
+// recognize a loop-built one, and that invariant belongs to the unported
+// runtime.
+//
+// **The phase union is a tagged record.** `:41-49` declares three arms whose
+// fields differ. A MoonBit enum cannot carry `mut` fields, and the driver
+// rebinds `phase.turn` / `phase.step` / `phase.wakeRequested` in place
+// (`:283`, `:304`, `:348`), so `Phase` is one record with a kind tag and the
+// union of the arms' fields; the fields an arm does not use are inert for its
+// lifetime. The record sits behind a `Ref` so the closures the step builds —
+// the revision allocator and the frame publisher — observe the same cell the
+// driver mutates.
+//
+// **The driver is synchronous, so the promises collapse.** `:199-208` starts
+// the driver and hands its promise to `activityDone`; `whenIdle` (`:211-216`)
+// waits for that promise to stop changing; `runMaintenance` (`:157-178`)
+// returns the job's promise. With no asynchronous boundary there is nothing to
+// wait for: `wake_driver` runs `kick` to completion before returning,
+// `when_idle` is the identity, and `run_maintenance` runs its job inline. That
+// is the same degradation the agent package already took for
+// `AgentDriver.when_idle` / `run_maintenance` (`agent/types.mbt`) — and the
+// maintenance phase still gates `wake_driver` exactly as `:189-198` does.
+//
+// **`signal.throwIfAborted()` is `signal_check`.** The TS signal throws its
+// `reason` — the `AgentCancelCause` a caller passed to `cancel`. The port's
+// `CancelSignal` carries no reason (`agent/types.mbt`), so the driver records
+// the cause itself and `signal_check` raises a named failure; the abort branch
+// at `:324-326` reads the recorded cause, which is the same fact from the same
+// source.
+//
+// **Freezing is structural, and the frozen-message set is gone.** `:604-610`
+// walks the derived history adding each message to a `WeakSet` after
+// `deepFreeze`. MoonBit structs are values whose fields cannot be reassigned
+// through a binding (`tools/registry.mbt` file header makes the same
+// argument), so `derive_messages` already hands out values no caller can
+// mutate in place. The `WeakSet` exists only to skip re-freezing.
+//
+// **`ctx.agentLoop.config.maxParallelToolCalls` is a host field.** `:132`
+// reads the live cap the `AgentLoop` service owns. That service is stage 12's;
+// this stage carries the resolved value on `LoopDeps` and nothing here reads
+// it, for the reason `tool_calls.mbt`'s file header gives.
+//
+// **`ExecutorHelper`'s two structural guards are gone.** `:242` throws when a
+// private caller reaches `preStep` outside the running phase and `:355` does
+// the same for `step`. Both are `v8 ignore`d in TS. They are kept as `abort`s
+// rather than deleted, because a phase invariant violation is a programming
+// error no caller can recover from.
+
+///|
+/// The subset of `GenerateOptions` a loop-built request sets.
+/// Source: `index.ts:455-485`.
+pub(all) struct LoopRequest {
+  /// Registered provider route selecting the adapter instance.
+  provider : String
+  /// Model id interpreted by the selected provider adapter.
+  model : String
+  /// Adapter-owned reasoning effort selected for this exact model.
+  reasoning_effort : @llm.ReasoningEffortId?
+  /// Sampling temperature.
+  temperature : Double?
+  /// Maximum output tokens.
+  max_tokens : Int?
+  /// Stop sequences.
+  stop : Array[String]?
+  /// Ordered conversation messages, exactly as the provider sees them.
+  messages : Array[@llm.Message]
+  /// Tool schemas, when the step advertises any.
+  tools : Array[@llm.ToolSchema]?
+}
+
+///|
+/// One resolved call bound to the adapter that will serve it.
+/// Source: `index.ts:166-187` `PreparedLlmCall`, narrowed to what the loop
+/// reads. `retryPolicy` and `inputModalities` stay on the seam's side: the
+/// first is forwarded to the `agent/request-error` waterfall as an opaque value
+/// (`:455`) the port's payload types as `Json?`, and the second is never read
+/// by `agent.ts` at all.
+pub(all) struct PreparedLoopCall {
+  /// Detached config with any adapter-owned default materialized.
+  config : @llm.LlmCallConfig
+  /// Config fields materialized by the captured adapter.
+  adapter_defaults : @llm.LlmCallConfigAdapterDefaults
+  /// Adapter-declared system-prompt update mode.
+  system_prompt_update : @llm.SystemPromptUpdate?
+  /// Adapter-declared context window, when it names one.
+  context_window : Int?
+  /// Dispatch this call once through the registration captured during
+  /// preparation.
+  stream : (LoopRequest) -> Array[@llm.StreamChunk] raise
+}
+
+///|
+/// Why a proposed config could not be prepared.
+/// Source: `:544-548` — the two arms are TS's `LlmError` with code
+/// `NO_ADAPTER` (tolerated, the proposed config stands) and every other
+/// `LlmError` (re-raised).
+pub(all) suberror LoopLlmError {
+  /// Middleware may serve an unregistered route; terminal dispatch still
+  /// requires an adapter, so the loop keeps the proposed config and lets
+  /// whichever seam serves the request decide.
+  NoAdapter(String)
+  /// Any other prepared-call failure, carrying its structured facts.
+  CallFailure(@llm.LlmFailure)
+}
+
+///|
+/// The host's language-model service, as this driver consumes it.
+pub(all) struct LlmSeam {
+  /// Resolve one proposed config against the live adapter registrations.
+  /// Source: `:542` `this.loopCtx.llm.prepareCall(proposedConfig, signal)`.
+  prepare_call : (@llm.LlmCallConfig, @agent.CancelSignal) -> Result[
+    PreparedLoopCall?,
+    LoopLlmError,
+  ]
+  /// Dispatch one request, returning its whole chunk sequence.
+  /// Source: `:391` `this.loopCtx.llm.stream(request)`.
+  stream : (LoopRequest) -> Array[@llm.StreamChunk] raise
+}
+
+///|
+/// Everything one driver reads from its host, already narrowed out of Cordis.
+/// See `tool_calls.mbt`'s file header for why the port narrows at the call
+/// site rather than reading through the context.
+pub(all) struct LoopDeps[V] {
+  /// The language-model service.
+  llm : LlmSeam
+  /// The registry that supplies the initiating-Agent boundary.
+  agents : @agent.AgentRegistry[V]
+  /// The system-prompt assembly service.
+  system_prompt : @system_prompt.SystemPrompt[V]
+  /// The projection registry holding the inbox and turn-boundary cells.
+  projections : @session_projection.SessionProjectionRegistry[V]
+  /// The store whose event feed the runtime-context projection follows.
+  store : @session.SessionStore
+  /// The tool registry the scheduler runs calls through.
+  tools : @tools.ToolRuntime[V]
+  /// The cycle's parallel-call cap, resolved by the host. Carried but never
+  /// read; see the file header.
+  max_parallel_tool_calls : Int
+}
+
+///|
+/// Which arm of the TS phase union the driver is in.
+/// Source: `:41-49` `Phase`'s three `kind` tags.
+priv enum PhaseKind {
+  IdleK
+  MaintenanceK
+  RunningK
+}
+
+///|
+/// The driver's phase. Source: `:41-49` `Phase`, flattened — see the file
+/// header.
+priv struct Phase {
+  mut kind : PhaseKind
+  /// The activity's cancellation flag.
+  mut abort : @agent.CancelSignal
+  /// The cause the current activity was cancelled with, as `signal.reason`
+  /// carried it in TS. Meaningful only once `abort` is set.
+  mut cancel_cause : @session.AgentCancelCause
+  /// The last completed turn; meaningful while idle and maintenance.
+  mut last_turn : Int
+  /// The turn in flight; meaningful while running.
+  mut turn : Int
+  /// The step in flight; meaningful while running.
+  mut step : Int
+  /// Whether a wake was latched for replay at convergence.
+  mut wake_requested : Bool
+}
+
+///|
+/// Where one step's model exchange ended.
+/// Source: `:51` `StepEndReason`, plus the `null` a continuing step yields.
+pub enum StepEnd {
+  Completed
+  MaxTokens
+  /// The step ran tool calls that did not conclude the turn; another step
+  /// follows in the same turn.
+  Continuing
+}
+
+///|
+/// One prepared step, or the decision to reject it.
+/// Source: `:53-60` `PreparedStep`.
+priv enum PreparedStep {
+  StepReject
+  StepEnter(EnteredStep)
+}
+
+///|
+/// One admitted step.
+/// Source: `:55-59` — the `kind: 'enter'` arm.
+priv struct EnteredStep {
+  messages : Array[@llm.Message]
+  starts_request_series : Bool
+  assembly : @system_prompt.PromptAssembly
+}
+
+///|
+/// One prepared request: the resolved config, the bound adapter when there is
+/// one, and the system-prompt update mode it declared.
+priv struct PreparedRequest {
+  config : @llm.LlmCallConfig
+  prepared : PreparedLoopCall?
+  system_prompt_update : @llm.SystemPromptUpdate?
+}
+
+///|
+/// Remove adapter-derived values before plugins propose the next request
+/// config. Source: `:63-69` `requestProposal`.
+pub fn request_proposal(header : @session.EpochHeader) -> @llm.LlmCallConfig {
+  match header.adapter_defaults {
+    None => header.config
+    Some(defaults) =>
+      {
+        ..header.config,
+        reasoning_effort: if defaults.reasoning_effort {
+          None
+        } else {
+          header.config.reasoning_effort
+        },
+        max_tokens: if defaults.max_tokens {
+          None
+        } else {
+          header.config.max_tokens
+        },
+      }
+  }
+}
+
+///|
+/// A large splice coordinate that clamps to the end of any list. TS writes
+/// `Infinity` at `:133`; MoonBit's `Int` is bounded, and every consumer of the
+/// coordinate clamps it to `inbox.length` (`inbox.mbt`), so any value above a
+/// reachable length is the same request.
+let append_at_end : Int = 1073741824
+
+///|
+/// Drives one session through turn and step boundaries.
+/// Source: `:72` `ReactLoopAgent`.
+pub struct ReactLoopAgent[V] {
+  /// The live Agent handle whose session, options, and notifications this
+  /// driver owns.
+  priv handle : @agent.Agent[V]
+  priv deps : LoopDeps[V]
+  priv dispatch : @agent.AgentEventDispatch[V]
+  priv ids : MessageIdSource
+  /// Whether this loop instance has appended its initial/resume request anchor.
+  priv mut request_header_logged : Bool
+  /// Surface generation at attachment or the preceding built request.
+  priv mut request_surface_generation : Int
+  priv runtime_context : RuntimeContextProjection
+  /// Process-local revision of assistant frames for this attached Session.
+  priv assistant_stream_revision : Ref[Int]
+  priv mut assistant_attempt_counter : Int
+  priv system_prompt : SystemPromptProjection
+  priv phase : Ref[Phase]
+}
+
+///|
+/// Build one driver over an attached Agent handle.
+///
+/// `handle` carries the options the driver resolves its route from; the host
+/// composes both, as `AgentLoop` does in TS (`index.ts:430-470`).
+pub fn[V] ReactLoopAgent::new(
+  handle : @agent.Agent[V],
+  deps : LoopDeps[V],
+  ids? : MessageIdSource,
+) -> ReactLoopAgent[V] raise {
+  let ids = ids.unwrap_or(message_id_source(prefix="loop"))
+  let session = handle.session()
+  let last_turn = match deps.projections.state_of(session, "turnBoundary") {
+    Some(state) => turn_boundary_last_turn(state)
+    None => 0
+  }
+  let dispatch = @agent.agent_events(deps.agents, handle)
+  let runtime_context = RuntimeContextProjection::new(deps.store, session, ids~)
+  let system_prompt = SystemPromptProjection::new(session, ids~)
+  {
+    handle,
+    deps,
+    dispatch,
+    ids,
+    request_header_logged: false,
+    request_surface_generation: surface_generation(session),
+    runtime_context,
+    assistant_stream_revision: { val: 0, },
+    assistant_attempt_counter: 0,
+    system_prompt,
+    phase: {
+      val: {
+        kind: IdleK,
+        abort: @agent.CancelSignal::new(),
+        cancel_cause: @session.User,
+        last_turn,
+        turn: 0,
+        step: 0,
+        wake_requested: false,
+      },
+    },
+  }
+}
+
+///|
+/// The agent handle this driver owns.
+pub fn[V] ReactLoopAgent::handle(self : ReactLoopAgent[V]) -> @agent.Agent[V] {
+  self.handle
+}
+
+///|
+/// The session this driver writes.
+pub fn[V] ReactLoopAgent::session(self : ReactLoopAgent[V]) -> @session.Session {
+  self.handle.session()
+}
+
+///|
+/// The driver's externally visible status. Source: `:114-116` `get status`.
+pub fn[V] ReactLoopAgent::status(
+  self : ReactLoopAgent[V],
+) -> @agent.AgentStatus {
+  match self.phase.val.kind {
+    IdleK | MaintenanceK => @agent.Idle
+    RunningK => @agent.Running
+  }
+}
+
+///|
+/// Whether an activity currently owns the driver.
+fn[V] ReactLoopAgent::is_active(self : ReactLoopAgent[V]) -> Bool {
+  match self.phase.val.kind {
+    IdleK => false
+    MaintenanceK | RunningK => true
+  }
+}
+
+///|
+/// One session's current surface generation, or `0` when the surface cannot
+/// fold. Source: `:102` `session.surface.contentGeneration`.
+///
+/// The TS getter throws; the port's `SurfaceManager::content_generation`
+/// returns the failure (`session/surface.mbt:960`). The driver reads this on
+/// every step, where a failure means the surface cannot be read at all — the
+/// request that follows fails on `derive_messages` — so collapsing it to `0`
+/// changes nothing a caller can observe and keeps the comparison total.
+fn surface_generation(session : @session.Session) -> Int {
+  match session.surface().content_generation() {
+    Ok(generation) => generation
+    Err(_) => 0
+  }
+}
+
+///|
+/// The `lastTurn` field of one serialized turn-boundary cell.
+/// Source: `:108` — the `TurnBoundaryProjection.lastTurn` the loop reads.
+///
+/// The cell is `Json` (`session_projection/types.mbt`); the turn-boundary
+/// unit's own serializer names the field, and neither spelling is pinned by
+/// this stage, so both are read.
+fn turn_boundary_last_turn(state : Json) -> Int {
+  match state {
+    Object(fields) => {
+      let raw = match fields.get("last_turn") {
+        Some(value) => value
+        None =>
+          match fields.get("lastTurn") {
+            Some(value) => value
+            None => return 0
+          }
+      }
+      match raw {
+        Number(last, ..) => last.to_int()
+        _ => 0
+      }
+    }
+    _ => 0
+  }
+}
+
+///|
+/// Commit a phase and publish its externally visible status transition.
+/// Source: `:119-126` `setPhase`.
+fn[V] ReactLoopAgent::set_phase(
+  self : ReactLoopAgent[V],
+  kind : PhaseKind,
+) -> Unit {
+  let previous = self.status()
+  self.phase.val.kind = kind
+  let status = self.status()
+  if status != previous {
+    self.dispatch.emit(@agent.Status(status))
+  }
+}
+
+///|
+/// The driver-owned inbox over this session's durable projection.
+fn[V] ReactLoopAgent::inbox(self : ReactLoopAgent[V]) -> ReactLoopInbox[V] {
+  ReactLoopInbox::new(self.deps.projections, self.dispatch, self.session())
+}
+
+///|
+/// Queue input for the driver.
+///
+/// Waking input cannot join an aborted activity, so it starts the next turn.
+/// The classification is captured before the insertion so a reentrant cancel
+/// from a splice observer cannot reclassify it. Source: `:128-135` `send`.
+pub fn[V] ReactLoopAgent::send(
+  self : ReactLoopAgent[V],
+  message : @llm.Message,
+  target : @session.InboxTarget,
+  wakeup : Bool,
+) -> Unit raise {
+  let waking_after_abort = wakeup &&
+    self.is_active() &&
+    self.phase.val.abort.is_aborted()
+  let resolved = if waking_after_abort { @session.NextTurn } else { target }
+  let _ = self.inbox().splice(resolved, append_at_end, 0, [message])
+  if wakeup {
+    self.wake_driver(waking_after_abort)
+  }
+}
+
+///|
+/// Queue a prompt for the next turn and wake the driver.
+/// Source: `:137-139` `followup`.
+pub fn[V] ReactLoopAgent::followup(
+  self : ReactLoopAgent[V],
+  input : @llm.Message,
+) -> Unit raise {
+  self.send(input, NextTurn, true)
+}
+
+///|
+/// Queue a prompt for the next step boundary and wake the driver.
+/// Source: `:141-143` `steer`.
+pub fn[V] ReactLoopAgent::steer(
+  self : ReactLoopAgent[V],
+  input : @llm.Message,
+) -> Unit raise {
+  self.send(input, NextStep, true)
+}
+
+///|
+/// Queue context for the next step boundary without waking the driver.
+/// Source: `:145-147` `inject`.
+pub fn[V] ReactLoopAgent::inject(
+  self : ReactLoopAgent[V],
+  input : @llm.Message,
+) -> Unit raise {
+  self.send(input, NextStep, false)
+}
+
+///|
+/// Cancel the current activity. Source: `:149-155` `cancel`.
+pub fn[V] ReactLoopAgent::cancel(
+  self : ReactLoopAgent[V],
+  cause : @session.AgentCancelCause,
+  options? : @agent.CancelOptions,
+) -> Unit raise {
+  let options = options.unwrap_or({ keep_inbox: false, })
+  if !options.keep_inbox {
+    self.inbox().clear()
+    if self.is_active() {
+      self.phase.val.wake_requested = false
+    }
+  }
+  if self.is_active() {
+    self.phase.val.cancel_cause = cause
+    self.phase.val.abort.abort()
+  }
+}
+
+///|
+/// Run one maintenance job while no model turn is active.
+/// Source: `:157-178` `runMaintenance`.
+///
+/// The job returns when it is done; the phase returns to idle either way, and
+/// a latched wake is replayed unless the activity was disposed.
+pub fn[V] ReactLoopAgent::run_maintenance(
+  self : ReactLoopAgent[V],
+  job : (@agent.CancelSignal) -> Unit raise,
+) -> Unit raise {
+  if self.is_active() {
+    abort("agent already has active work")
+  }
+  let previous_last_turn = self.phase.val.last_turn
+  let abort = @agent.CancelSignal::new()
+  self.phase.val.abort = abort
+  self.phase.val.cancel_cause = @session.User
+  self.phase.val.wake_requested = false
+  self.set_phase(MaintenanceK)
+  let failure = try {
+    job(abort)
+    None
+  } catch {
+    error => Some(error)
+  }
+  self.set_phase(IdleK)
+  self.phase.val.last_turn = previous_last_turn
+  let disposed = self.phase.val.cancel_cause is Disposed
+  if !disposed && self.phase.val.wake_requested && self.inbox().has_pending() {
+    self.wake_driver(false)
+  }
+  match failure {
+    Some(error) => raise error
+    None => ()
+  }
+}
+
+///|
+/// Start one driver, or latch its wake behind maintenance or a running
+/// activity. Source: `:188-209` `wakeDriver`.
+///
+/// A wake sent while idle always opens its turn boundary, even when its
+/// message was cleared; only a latched replay is suppressed when the queue no
+/// longer holds the wake.
+pub fn[V] ReactLoopAgent::wake_driver(
+  self : ReactLoopAgent[V],
+  wake_after_abort : Bool,
+) -> Unit raise {
+  if self.is_active() {
+    // Maintenance and aborted drivers cannot deliver the wake: latch it for
+    // replay at convergence. Live drivers claim queued work themselves;
+    // disposal never latches, so teardown waits on no model turn.
+    let disposed = self.phase.val.cancel_cause is Disposed
+    let latchable = self.phase.val.kind is MaintenanceK || wake_after_abort
+    if !disposed && latchable {
+      self.phase.val.wake_requested = true
+    }
+    return
+  }
+  let last_turn = self.phase.val.last_turn
+  self.phase.val.abort = @agent.CancelSignal::new()
+  self.phase.val.cancel_cause = @session.User
+  self.phase.val.turn = last_turn
+  self.phase.val.step = 0
+  self.phase.val.wake_requested = false
+  self.set_phase(RunningK)
+  self.kick()
+}
+
+///|
+/// Wait for the driver to quiesce.
+/// Source: `:211-216` `whenIdle`. The synchronous driver runs each activity to
+/// completion inside `wake_driver`, so the identity is the whole contract.
+pub fn[V] ReactLoopAgent::when_idle(self : ReactLoopAgent[V]) -> Unit {
+  let _ = self
+  ()
+}
+
+///|
+/// Report one failure at its live boundary, then preserve it for driver
+/// containment. Source: `:219-224` `throwError`.
+fn[V] ReactLoopAgent::throw_error(
+  self : ReactLoopAgent[V],
+  error : Error,
+) -> Unit raise {
+  let turn = match self.phase.val.kind {
+    RunningK => self.phase.val.turn
+    _ => self.phase.val.last_turn
+  }
+  let step = match self.phase.val.kind {
+    RunningK => self.phase.val.step
+    _ => 0
+  }
+  self.dispatch.emit(@agent.Error(turn, step, error.to_string()))
+  raise error
+}
+
+///|
+/// Drain the queued turns. Reported failures and cancellation are contained at
+/// this boundary. Source: `:226-239` `kick`.
+fn[V] ReactLoopAgent::kick(self : ReactLoopAgent[V]) -> Unit raise {
+  let mut looping = true
+  while looping {
+    looping = self.turn() catch { _ => false }
+  }
+  if self.phase.val.kind is RunningK {
+    let turn = self.phase.val.turn
+    let wake_requested = self.phase.val.wake_requested
+    self.set_phase(IdleK)
+    self.phase.val.last_turn = turn
+    if wake_requested && self.inbox().has_pending() {
+      self.wake_driver(false)
+    }
+  }
+}
+
+///|
+/// Stop the current activity when its signal has been aborted.
+///
+/// The port's stand-in for `signal.throwIfAborted()` (`:247`, `:257`, `:302`,
+/// `:315`, `:357`, `:392`, `:399`) — see the file header.
+fn signal_check(signal : @agent.CancelSignal) -> Unit raise {
+  if signal.is_aborted() {
+    raise @llm.harness_error("agent activity aborted", "ABORTED")
+  }
+}
+
+///|
+/// Claim one step's input and assemble its context.
+/// Source: `:241-260` `preStep`.
+fn[V] ReactLoopAgent::pre_step(
+  self : ReactLoopAgent[V],
+  target : @session.InboxTarget,
+  turn : Int,
+  step : Int,
+) -> PreparedStep raise {
+  if !(self.phase.val.kind is RunningK) {
+    abort("pre-step outside running phase")
+  }
+  let signal = self.phase.val.abort
+  let claimed = self.inbox().claim(target, turn)
+  signal_check(signal)
+  let assembly = match
+    self.deps.system_prompt.assemble(
+      context=@agent.assemble_context_for(self.handle, signal~),
+    ) {
+    Ok(assembly) => assembly
+    Err(message) => raise @llm.harness_error(message, "ASSEMBLY_FAILED")
+  }
+  signal_check(signal)
+  let sections = match @system_prompt.render_context_sections(assembly) {
+    Ok(sections) => sections
+    Err(message) => raise @llm.harness_error(message, "ASSEMBLY_FAILED")
+  }
+  let context = self.runtime_context.project(
+    @system_prompt.join_context_sections(sections),
+    sections,
+  )
+  let payload : @agent.PreStepPayload = {
+    turn,
+    step,
+    messages: claimed,
+    signal,
+  }
+  let decision = match
+    self.dispatch.waterfall_pre_step(payload, fn() {
+      let admitted = match context {
+        Some(message) => {
+          let with_context = claimed.copy()
+          with_context.push(message)
+          with_context
+        }
+        None => claimed
+      }
+      @agent.Enter({ messages: admitted, starts_request_series: false, })
+    }) {
+    Ok(decision) => decision
+    Err(message) => raise @llm.harness_error(message, "PRE_STEP_FAILED")
+  }
+  signal_check(signal)
+  match decision {
+    Reject => StepReject
+    Enter(entered) =>
+      StepEnter({
+        messages: entered.messages,
+        starts_request_series: entered.starts_request_series,
+        assembly,
+      })
+  }
+}
+
+///|
+/// Whether the assembled tool schemas differ from the logged request header's.
+/// Source: `:263-267` `toolsChanged`.
+fn[V] ReactLoopAgent::tools_changed(
+  self : ReactLoopAgent[V],
+  tools : Array[@llm.ToolSchema],
+) -> Bool {
+  match self.session().request_header() {
+    None => false
+    Some(baseline) =>
+      !@session.header_equals(
+        baseline,
+        @session.canonical_header({ ..baseline, tools: Some(tools.copy()), }),
+      )
+  }
+}
+
+///|
+/// Turn one raised failure into the turn ending the log records.
+/// Source: `:328-335` — an `LlmError` keeps its facts, anything else flattens
+/// to `errorChain` text under the `UNKNOWN` code.
+fn turn_end_for(error : Error) -> @session.TurnEndReason {
+  match error {
+    LoopLlmError::CallFailure(failure) => @session.Error(failure)
+    @llm.HarnessError(message, code, _) =>
+      @session.Error({
+        message,
+        code,
+        status: None,
+        provider_retry_after_ms: None,
+        request_id: None,
+        offload_images: None,
+      })
+    _ =>
+      @session.Error({
+        message: @llm.error_chain(error),
+        code: "UNKNOWN",
+        status: None,
+        provider_retry_after_ms: None,
+        request_id: None,
+        offload_images: None,
+      })
+  }
+}
+
+///|
+/// Append one turn's closing event, reporting a failure at the driver
+/// boundary. Source: `:337-344` — the `finally` arm.
+fn[V] ReactLoopAgent::append_turn_end(
+  self : ReactLoopAgent[V],
+  turn : Int,
+  reason : @session.TurnEndReason,
+) -> Unit raise {
+  try {
+    let _ = self.session().append(TurnEnd({ turn, reason, }))
+  } catch {
+    error => self.throw_error(error)
+  }
+}
+
+///|
+/// Open one turn before claiming its first proposed step.
+/// Source: `:270-351` `turn`.
+fn[V] ReactLoopAgent::turn(self : ReactLoopAgent[V]) -> Bool raise {
+  if !(self.phase.val.kind is RunningK) {
+    self.throw_error(
+      @llm.harness_error("turn without driver reservation", "PHASE"),
+    )
+  }
+  let signal = self.phase.val.abort
+  signal_check(signal)
+  let turn = self.phase.val.turn + 1
+  let _ = self.session().append(TurnStart({ turn, }))
+  self.phase.val.turn = turn
+  let driven = Ok(self.drive_turn(turn, signal)) catch { error => Err(error) }
+  match driven {
+    Ok(reason) => self.append_turn_end(turn, reason)
+    Err(error) => {
+      let ending = if signal.is_aborted() {
+        @session.Aborted(@session.Cause(self.phase.val.cancel_cause))
+      } else {
+        turn_end_for(error)
+      }
+      self.append_turn_end(turn, ending)
+      raise error
+    }
+  }
+  if !self.inbox().has_pending() {
+    return false
+  }
+  // A fresh signal makes a latch set on the old one stale: the live driver
+  // claims the queue itself.
+  self.phase.val.abort = @agent.CancelSignal::new()
+  self.phase.val.cancel_cause = @session.User
+  self.phase.val.wake_requested = false
+  self.phase.val.step = 0
+  true
+}
+
+///|
+/// Drive one open turn's step loop to its ending.
+/// Source: `:284-322` — the body of `turn`'s `try`.
+fn[V] ReactLoopAgent::drive_turn(
+  self : ReactLoopAgent[V],
+  turn : Int,
+  signal : @agent.CancelSignal,
+) -> @session.TurnEndReason raise {
+  let mut turn_ends : @session.TurnEndReason? = None
+  let mut target : @session.InboxTarget = NextTurn
+  let mut looping = true
+  while looping {
+    looping = false
+    signal_check(signal)
+    let step = self.phase.val.step + 1
+    let decision = self.pre_step(target, turn, step)
+    match decision {
+      StepReject => return @session.Blocked
+      StepEnter(entered) =>
+        if turn_ends is Some(_) && entered.messages.length() == 0 {
+          // A later boundary that produced no input closes the turn.
+        } else if self.phase.val.step == 0 && entered.messages.length() == 0 {
+          // A removed waking message or an enter decision rewritten to empty
+          // still owns the initial turn boundary, but it spends no model call.
+          return @session.Completed
+        } else {
+          signal_check(signal)
+          let _ = self.session().append(StepStart({ turn, step, }))
+          self.phase.val.step = step
+          let stepped = Ok(self.step(entered)) catch { error => Err(error) }
+          let _ = self.session().append(StepEnd({ turn, step, }))
+          let step_end = match stepped {
+            Ok(end) => end
+            Err(error) => raise error
+          }
+          // max-tokens is sticky: once any step hits the ceiling, later steps
+          // that complete normally must not downgrade the turn outcome.
+          turn_ends = match turn_ends {
+            Some(MaxTokens) => Some(@session.MaxTokens)
+            _ =>
+              match step_end {
+                Completed => Some(@session.Completed)
+                MaxTokens => Some(@session.MaxTokens)
+                Continuing => turn_ends
+              }
+          }
+          signal_check(signal)
+          if turn_ends is Some(_) && self.inbox().next_step().length() == 0 {
+            let _ = self.dispatch.await_serial(@agent.TurnStopping(turn))
+            signal_check(signal)
+          }
+          if turn_ends is Some(_) && self.inbox().next_step().length() == 0 {
+            looping = false
+          } else {
+            target = NextStep
+            looping = true
+          }
+        }
+    }
+  }
+  turn_ends.unwrap_or(@session.Completed)
+}
+
+///|
+/// Run one admitted step to its end. Source: `:353-499` `step`.
+fn[V] ReactLoopAgent::step(
+  self : ReactLoopAgent[V],
+  entered : EnteredStep,
+) -> StepEnd raise {
+  if !(self.phase.val.kind is RunningK) {
+    abort("step outside running phase")
+  }
+  let turn = self.phase.val.turn
+  let step = self.phase.val.step
+  let signal = self.phase.val.abort
+  signal_check(signal)
+  let rendered_prompt = match @system_prompt.render_prompt(entered.assembly) {
+    Ok(prompt) => prompt
+    Err(message) => raise @llm.harness_error(message, "ASSEMBLY_FAILED")
+  }
+  let mut first_attempt = true
+  let mut ending : StepEnd? = None
+  while ending is None {
+    let prepared = self.prepare_request(turn, step, signal)
+    let starts_request_series = first_attempt && entered.starts_request_series
+    let commits = self.system_prompt.project(rendered_prompt, {
+      in_history: prepared.system_prompt_update is Some(InHistory),
+      starts_series: starts_request_series ||
+      self.request_surface_generation != surface_generation(self.session()) ||
+      self.tools_changed(entered.assembly.tools),
+    })
+    for commit in commits {
+      let _ = self
+        .session()
+        .append(
+          SystemMessage({ turn, step, message: commit.message, }),
+          surface_op=commit.intent.op,
+          source_event_seqs?=commit.intent.source_event_seqs,
+        )
+    }
+    if first_attempt {
+      for message in entered.messages {
+        let _ = self.session().append(UserMessage(message), surface_op=Append)
+      }
+    }
+    first_attempt = false
+    let request = self.build_request(
+      prepared.config,
+      prepared.prepared,
+      entered.assembly.tools,
+      starts_request_series,
+      signal,
+    )
+    let attempt = self.run_attempt(turn, step, request, prepared, signal)
+    let finish = attempt.finish()
+    match finish {
+      @llm.Error(failure) | @llm.Aborted(failure) => {
+        self.settle_attempt(turn, step, attempt)
+        let action = match
+          self.dispatch.waterfall_request_error(
+            {
+              turn,
+              step,
+              provider: request.provider,
+              failure,
+              retry_policy: None,
+              signal,
+            },
+            fn() { None },
+          ) {
+          Ok(action) => action
+          Err(message) =>
+            raise @llm.harness_error(message, "REQUEST_ERROR_FAILED")
+        }
+        signal_check(signal)
+        if action is Some(Retry) {
+          // The attempt is spent and the next iteration opens a fresh one.
+          continue
+        }
+        raise LoopLlmError::CallFailure(failure)
+      }
+      @llm.MaxTokens => {
+        let _ = self.settle_message(turn, step, request, attempt)
+        ending = Some(MaxTokens)
+      }
+      _ => {
+        let message = self.settle_message(turn, step, request, attempt)
+        let tool_calls : Array[@llm.ToolCallBlock] = []
+        for block in message.content {
+          match block {
+            @llm.ToolCall(call) => tool_calls.push(call)
+            _ => ()
+          }
+        }
+        if tool_calls.length() == 0 {
+          ending = Some(Completed)
+        } else {
+          let deps : ToolLoopDeps[V] = {
+            tools: self.deps.tools,
+            agents: self.deps.agents,
+          }
+          let result = execute_tool_calls(
+            deps,
+            turn,
+            step,
+            tool_calls,
+            signal,
+            fn(context) raise {
+              let inbox = self.inbox()
+              let _ = inbox.splice(NextStep, inbox.next_step().length(), 0, [
+                context,
+              ])
+            },
+            ids=self.ids,
+          )
+          ending = Some(if result.concluded { Completed } else { Continuing })
+        }
+      }
+    }
+  }
+  ending.unwrap()
+}
+
+///|
+/// Drive one attempt of a step: open the live attempt, dispatch the request,
+/// and settle it durably.
+///
+/// Returns the live attempt so the caller can read its terminal reason and, on
+/// success, commit the message it assembled. Source: `:381-441` — the
+/// `AssistantStreamAttempt` construction, the dispatch, and the failure
+/// settlement.
+fn[V] ReactLoopAgent::run_attempt(
+  self : ReactLoopAgent[V],
+  turn : Int,
+  step : Int,
+  request : LoopRequest,
+  prepared : PreparedRequest,
+  signal : @agent.CancelSignal,
+) -> AssistantStreamAttempt raise {
+  self.assistant_attempt_counter = self.assistant_attempt_counter + 1
+  let revisions = self.assistant_stream_revision
+  let attempt = AssistantStreamAttempt::new(
+    session_id=self.session().id(),
+    attempt=self.assistant_attempt_counter,
+    next_revision=fn() {
+      revisions.val = revisions.val + 1
+      revisions.val
+    },
+    turn~,
+    step~,
+    emit=fn(frame) { self.dispatch.emit(@agent.AssistantStream(frame)) },
+  )
+  let mut started = false
+  let streamed = try {
+    let chunks = match prepared.prepared {
+      Some(prepared_call) => (prepared_call.stream)(request)
+      None => (self.deps.llm.stream)(request)
+    }
+    signal_check(signal)
+    attempt.start()
+    started = true
+    for chunk in chunks {
+      signal_check(signal)
+      attempt.push(chunk)
+    }
+    signal_check(signal)
+    None
+  } catch {
+    error => Some(error)
+  }
+  match streamed {
+    None => attempt
+    Some(error) => {
+      if !started {
+        raise error
+      }
+      // A started attempt always settles, even when the stream failed: the
+      // durable log must record what the model already produced.
+      let settlement = try {
+        if signal.is_aborted() {
+          let content = attempt.interrupted_blocks()
+          if content.length() > 0 {
+            self.settle_interrupted(turn, step, request, attempt, content)
+          } else {
+            self.settle_attempt(turn, step, attempt)
+          }
+        } else {
+          self.settle_attempt(turn, step, attempt)
+        }
+        None
+      } catch {
+        settlement_error =>
+          Some(
+            @llm.harness_error(
+              "Assistant stream failed and its durable settlement was rejected: " +
+              error.to_string() +
+              " / " +
+              settlement_error.to_string(),
+              "SETTLEMENT_REJECTED",
+            ),
+          )
+      }
+      match settlement {
+        Some(settlement_error) => raise settlement_error
+        None => raise error
+      }
+    }
+  }
+}
+
+///|
+/// Commit one failed attempt's compact stream as a durable
+/// `assistant/attempt`. Source: `:422-426`, `:428-432`, `:445-448`.
+fn[V] ReactLoopAgent::settle_attempt(
+  self : ReactLoopAgent[V],
+  turn : Int,
+  step : Int,
+  attempt : AssistantStreamAttempt,
+) -> Unit raise {
+  let session = self.session()
+  let stream = attempt.stream()
+  attempt.settle(@agent.AssistantAttempt, fn() raise {
+    session.append(AssistantAttempt({ turn, step, stream, })).seq
+  })
+}
+
+///|
+/// Commit the visible prefix a cancelled attempt had produced.
+/// Source: `:404-421`.
+fn[V] ReactLoopAgent::settle_interrupted(
+  self : ReactLoopAgent[V],
+  turn : Int,
+  step : Int,
+  request : LoopRequest,
+  attempt : AssistantStreamAttempt,
+  content : Array[@llm.ContentBlock],
+) -> Unit raise {
+  let session = self.session()
+  let usage = attempt.usage()
+  let stream = attempt.stream()
+  attempt.settle(@agent.AssistantMessage, fn() raise {
+    session.append(
+      AssistantMessage({
+        turn,
+        step,
+        message: @llm.create_assistant_message(
+          id=(self.ids)(),
+          content~,
+          provider=request.provider,
+          model=request.model,
+          replay_state=replay_state_value(attempt.replay_state()),
+        ),
+        interrupted: true,
+        usage,
+        stream,
+      }),
+      surface_op=Append,
+    ).seq
+  })
+}
+
+///|
+/// Commit one successful attempt as a durable `assistant/message`, returning
+/// the message it committed. Source: `:467-484`.
+fn[V] ReactLoopAgent::settle_message(
+  self : ReactLoopAgent[V],
+  turn : Int,
+  step : Int,
+  request : LoopRequest,
+  attempt : AssistantStreamAttempt,
+) -> @llm.Message raise {
+  let message = @llm.create_assistant_message(
+    id=(self.ids)(),
+    content=attempt.blocks(),
+    provider=request.provider,
+    model=request.model,
+    replay_state=replay_state_value(attempt.replay_state()),
+  )
+  let session = self.session()
+  let usage = attempt.usage()
+  let stream = attempt.stream()
+  attempt.settle(@agent.AssistantMessage, fn() raise {
+    session.append(
+      AssistantMessage({
+        turn,
+        step,
+        message,
+        usage,
+        stream,
+        interrupted: false,
+      }),
+      surface_op=Append,
+    ).seq
+  })
+  message
+}
+
+///|
+/// Read the optional replay state out of a live envelope.
+fn replay_state_value(envelope : @llm.ReplayEnvelope?) -> String? {
+  match envelope {
+    None => None
+    Some(envelope) => Some(envelope.response)
+  }
+}
+
+///|
+/// Resolve request config and bind its adapter before admitting model-visible
+/// input. Source: `:502-551` `prepareRequest`.
+fn[V] ReactLoopAgent::prepare_request(
+  self : ReactLoopAgent[V],
+  turn : Int,
+  step : Int,
+  signal : @agent.CancelSignal,
+) -> PreparedRequest raise {
+  let session = self.session()
+  // A loop instance starts from its declared route, restoring only an explicit
+  // effort owned by that exact model. Later steps re-resolve marked defaults.
+  let persisted_header = session.request_header()
+  let options = self.handle.options()
+  let provider = options.provider.unwrap_or("")
+  let model = options.model.unwrap_or("")
+  let persisted_reasoning_effort = match persisted_header {
+    None => None
+    Some(header) => {
+      let config = header.config
+      if config.provider == provider && config.model == model {
+        match header.adapter_defaults {
+          Some(defaults) =>
+            if defaults.reasoning_effort {
+              None
+            } else {
+              config.reasoning_effort
+            }
+          None => config.reasoning_effort
+        }
+      } else {
+        None
+      }
+    }
+  }
+  let reasoning_effort = match options.reasoning_effort {
+    Some(effort) => Some(effort)
+    None => persisted_reasoning_effort
+  }
+  let declared : @llm.LlmCallConfig = {
+    provider,
+    model,
+    reasoning_effort,
+    temperature: None,
+    max_tokens: options.max_tokens,
+    stop: None,
+  }
+  let seed_config : @llm.LlmCallConfig = if self.request_header_logged {
+    match persisted_header {
+      Some(header) => request_proposal(header)
+      None => declared
+    }
+  } else {
+    declared
+  }
+  let proposed = match
+    self.dispatch.waterfall_request({ turn, step, signal, }, fn() {
+      seed_config
+    }) {
+    Ok(config) => config
+    Err(message) => raise @llm.harness_error(message, "REQUEST_FAILED")
+  }
+  signal_check(signal)
+  if proposed.provider == "" || proposed.model == "" {
+    raise @llm.harness_error(
+      "agent \"\{self.session().id().value}\" has no provider/model: set AgentOptions.provider and AgentOptions.model or supply both via the agent/request waterfall",
+      "NO_ROUTE",
+    )
+  }
+  let prepared = match (self.deps.llm.prepare_call)(proposed, signal) {
+    Ok(prepared) => prepared
+    Err(NoAdapter(_)) => None
+    Err(CallFailure(failure)) => raise LoopLlmError::CallFailure(failure)
+  }
+  signal_check(signal)
+  {
+    config: match prepared {
+      Some(call) => call.config
+      None => proposed
+    },
+    prepared,
+    system_prompt_update: match prepared {
+      Some(call) => call.system_prompt_update
+      None => None
+    },
+  }
+}
+
+///|
+/// Log the resolved envelope and derive a request from the admitted surface.
+/// Source: `:554-619` `buildRequest`.
+fn[V] ReactLoopAgent::build_request(
+  self : ReactLoopAgent[V],
+  config : @llm.LlmCallConfig,
+  prepared : PreparedLoopCall?,
+  tools : Array[@llm.ToolSchema],
+  starts_request_series : Bool,
+  signal : @agent.CancelSignal,
+) -> LoopRequest raise {
+  let session = self.session()
+  let generation = surface_generation(session)
+  let header = @session.canonical_header({
+    config,
+    adapter_defaults: match prepared {
+      Some(call) => Some(call.adapter_defaults)
+      None => None
+    },
+    tools: if tools.length() > 0 {
+      Some(tools.copy())
+    } else {
+      None
+    },
+  })
+  let baseline = session.request_header()
+  let starts_series = starts_request_series ||
+    self.request_surface_generation != generation
+  if !self.request_header_logged {
+    let _ = session.append(
+      RequestHeader({
+        header,
+        reason: if baseline is None {
+          @session.Initial
+        } else {
+          @session.Resume
+        },
+        starts_series: false,
+      }),
+    )
+    self.request_header_logged = true
+  } else {
+    let unchanged = match baseline {
+      Some(baseline) => @session.header_equals(baseline, header)
+      None => false
+    }
+    if !unchanged {
+      let _ = session.append(
+        RequestHeader({ header, reason: @session.Change, starts_series, }),
+      )
+    } else if starts_series {
+      let _ = session.append(
+        RequestHeader({ header, reason: @session.Series, starts_series: true, }),
+      )
+    }
+  }
+  self.request_surface_generation = generation
+  let context_window = match prepared {
+    Some(call) => call.context_window
+    None => None
+  }
+  let system_prompt_update = match prepared {
+    Some(call) => call.system_prompt_update
+    None => None
+  }
+  let request_context : @session.RequestContext = {
+    provider: config.provider,
+    model: config.model,
+    context_window,
+    system_prompt_update,
+  }
+  let changed = match session.request_context() {
+    None => true
+    Some(previous) =>
+      previous.provider != request_context.provider ||
+      previous.model != request_context.model ||
+      previous.context_window != request_context.context_window ||
+      previous.system_prompt_update != request_context.system_prompt_update
+  }
+  if changed {
+    let _ = session.append(RequestContextRecord(request_context))
+  }
+  signal_check(signal)
+  {
+    provider: config.provider,
+    model: config.model,
+    reasoning_effort: config.reasoning_effort,
+    temperature: config.temperature,
+    max_tokens: config.max_tokens,
+    stop: config.stop,
+    messages: session.derive_messages(),
+    tools: match header.tools {
+      Some(schemas) => Some(schemas.copy())
+      None => None
+    },
+  }
+}

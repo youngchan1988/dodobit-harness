@@ -361,13 +361,19 @@ pub fn content_blocks_from_json_list(
 }
 
 ///|
-/// Project one context-form declaration into JSON; `Undeclared` writes no
-/// field, which is what TS's `form?: never` means.
-fn context_form_to_json(form : @llm.ContextForm) -> (String, Json)? {
+/// Project one context-form declaration into the fields it adds to a source
+/// object. `Undeclared` adds none, which is what TS's `form?: never` means.
+///
+/// The shape is TS's `ContextFormed` (`message.ts:87-104`): a flat `form` tag
+/// beside the fields that form requires — `sections` for `snapshot`, `summary`
+/// for `notice`. Flat matters: `plugin_message` round trips through the inbox
+/// fold state, and a nested writer would refuse every snapshot-form message the
+/// runtime-context projection itself produces.
+fn context_form_fields(form : @llm.ContextForm) -> Array[(String, Json)] {
   match form {
-    Undeclared => None
-    Instructions => Some(("form", Json::string("instructions")))
-    Catalog => Some(("form", Json::string("catalog")))
+    Undeclared => []
+    Instructions => [("form", Json::string("instructions"))]
+    Catalog => [("form", Json::string("catalog"))]
     Snapshot(sections) => {
       let encoded : Array[Json] = []
       for section in sections {
@@ -378,19 +384,12 @@ fn context_form_to_json(form : @llm.ContextForm) -> (String, Json)? {
           }),
         )
       }
-      Some(
-        (
-          "form",
-          Json::object({
-            "form": Json::string("snapshot"),
-            "sections": Json::array(encoded),
-          }),
-        ),
-      )
+      [("form", Json::string("snapshot")), ("sections", Json::array(encoded))]
     }
-    Notice(_) => Some(("form", Json::string("notice")))
-    Relay => Some(("form", Json::string("relay")))
-    Recall => Some(("form", Json::string("recall")))
+    Notice(summary) =>
+      [("form", Json::string("notice")), ("summary", Json::string(summary))]
+    Relay => [("form", Json::string("relay"))]
+    Recall => [("form", Json::string("recall"))]
   }
 }
 
@@ -429,7 +428,11 @@ fn context_form_from_json(fields : Map[String, Json]) -> @llm.ContextForm? {
                   Some(@llm.Snapshot(decoded))
                 }
               }
-            "notice" => Some(@llm.Notice(""))
+            "notice" =>
+              match fields.get("summary").bind(as_string) {
+                Some(summary) => Some(@llm.Notice(summary))
+                None => None
+              }
             "relay" => Some(@llm.Relay)
             "recall" => Some(@llm.Recall)
             _ => None
@@ -448,9 +451,8 @@ pub fn message_source_to_json(source : @llm.MessageSource) -> Json {
       let fields : Map[String, Json] = Map([])
       fields["kind"] = Json::string("plugin")
       fields["plugin"] = Json::string(plugin)
-      match context_form_to_json(form) {
-        Some((key, value)) => fields[key] = value
-        None => ()
+      for entry in context_form_fields(form) {
+        fields[entry.0] = entry.1
       }
       Json::object(fields)
     }

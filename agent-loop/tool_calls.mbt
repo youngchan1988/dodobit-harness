@@ -164,7 +164,7 @@ pub fn[V] execute_tool_calls(
   step : Int,
   tool_calls : Array[@llm.ToolCallBlock],
   signal : @agent.CancelSignal,
-  accept_context : (@llm.Message) -> Unit,
+  accept_context : (@llm.Message) -> Unit raise,
   ids? : MessageIdSource,
 ) -> ToolCallOutcome raise {
   let agent = deps.agents.require_initiator()
@@ -227,7 +227,7 @@ fn[V] run_group(
   group : Array[PlannedCall],
   mode : String,
   signal : @agent.CancelSignal,
-  accept_context : (@llm.Message) -> Unit,
+  accept_context : (@llm.Message) -> Unit raise,
 ) -> GroupOutcome raise {
   let mut started = 0
   let mut committed = 0

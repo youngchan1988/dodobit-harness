@@ -84,7 +84,7 @@ fn roles(messages : Array[@llm.Message]) -> Array[String] {
 ///|
 /// A collector for the agent-scoped frames one attempt publishes.
 struct FrameLog {
-  priv frames : Array[@agent.AssistantStreamFrame]
+  frames : Array[@agent.AssistantStreamFrame]
 }
 
 ///|
