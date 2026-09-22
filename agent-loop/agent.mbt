@@ -399,7 +399,7 @@ fn surface_generation(session : @session.Session) -> Int {
 /// The cell is `Json` (`session_projection/types.mbt`); the turn-boundary
 /// unit's own serializer names the field, and neither spelling is pinned by
 /// this stage, so both are read.
-fn turn_boundary_last_turn(state : Json) -> Int {
+pub fn turn_boundary_last_turn(state : Json) -> Int {
   match state {
     Object(fields) => {
       let raw = match fields.get("last_turn") {
