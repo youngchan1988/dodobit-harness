@@ -1,0 +1,13 @@
+import {
+  "username/dodobit-harness/cordis",
+  "username/dodobit-harness/session",
+  "username/dodobit-harness/util",
+}
+
+import {
+  "moonbitlang/core/debug",
+  "username/dodobit-harness/cordis",
+  "username/dodobit-harness/session",
+  "username/dodobit-harness/session_projection",
+  "username/dodobit-harness/util",
+} for "test"
