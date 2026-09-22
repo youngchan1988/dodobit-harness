@@ -1,7 +1,9 @@
 // The `agent-loop` tool-call scheduler suite.
 //
 // Ported from deepseek-harness
-// `packages/core/agent-loop/tests/tool-calls.spec.ts` (780 lines, 28 cases).
+// `packages/core/agent-loop/tests/tool-calls.spec.ts` (780 lines, 21 `it()`
+// cases: 10 ported here, 3 in `constants_test.mbt`, and the 8 enumerated
+// below).
 //
 // # The shape of the port
 //

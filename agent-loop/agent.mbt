@@ -48,18 +48,28 @@
 // at `:324-326` reads the recorded cause, which is the same fact from the same
 // source.
 //
-// **The interrupted-prefix settlement is deleted.** `:403-421` commits the
-// visible prefix a cancelled attempt had produced as an `interrupted: true`
-// assistant message. It is reachable in TS because `signal.throwIfAborted()`
-// runs between the pushes of a stream that some other task can abort at any
-// moment. The port's `signal_check` sits at the same places, but nothing can
-// flip the flag while the push loop runs: the only call it makes that could
-// observe the outside world is `(self.emit)(frame)`, and the agent event bus
-// delivers a notification to non-raising listeners (`agent/types.mbt`
-// `AgentEventBus::on` returns `Result[Unit, String]`). The empty-content arm
-// below it (`:422-426`) is the only reachable settlement of a failed attempt,
-// and the abort branch of `:444` still ends the turn — the difference is that
-// it does so from `assistant/attempt` rather than from a partial message.
+// **The interrupted-prefix settlement is kept, and it is reachable.** `:403-421`
+// commits the visible prefix a cancelled attempt had produced as an
+// `interrupted: true` assistant message, and `:422-426` falls back to
+// `assistant/attempt` when there is no visible prefix. The abort reaches the
+// push loop through the frame publisher: `(self.emit)(frame)` (`:387`) calls
+// `AgentEventDispatch::emit` (`agent/dispatch.mbt:93-101`), whose listeners are
+// ordinary closures typed `(Agent[V], P) -> Result[Unit, String]`
+// (`agent/events.mbt:117`). Such a closure captures the driver and calls
+// `cancel` (a `try`/`catch` inside the listener body contains the raise that
+// `ReactLoopAgent::cancel` declares), which sets the very signal `signal_check`
+// reads on the next push — `cancel.spec.ts:520` aborts from exactly that path.
+// The consequence of dropping the branch is not cosmetic: `assistant/attempt`
+// projects to NO surface message (`session/surface.mbt`, `deriveEventMessage`),
+// so a cancelled prefix would never reach the next request and
+// `cancel.spec.ts:484`'s "the model sees what the user saw" chain would break.
+//
+// **What the restored settlement cannot carry.** TS records `signal.reason` on
+// the turn ending and the port records the cause itself (see the `signal_check`
+// note above); the interrupted message itself carries `content`, `usage`,
+// `stream`, and the terminal `replayState` exactly as `:404-421` does. The one
+// field the port cannot reproduce is `sourceEventSeqs` — TS omits it here and
+// so does the port, since the commit is an append with no cited replacement.
 //
 // **Freezing is structural, and the frozen-message set is gone.** `:604-610`
 // walks the derived history adding each message to a `WeakSet` after
@@ -1034,9 +1044,17 @@ fn[V] ReactLoopAgent::run_attempt(
         raise error
       }
       // A started attempt always settles, even when the stream failed: the
-      // durable log must record what the model already produced.
+      // durable log must record what the model already produced. An aborted
+      // attempt with a visible prefix commits that prefix as the step's
+      // message instead, so the next request derives what the user watched.
+      // Source: `:403-421` vs `:422-426`.
       let settlement = try {
-        self.settle_attempt(turn, step, attempt)
+        let interrupted = attempt.interrupted_blocks()
+        if signal.is_aborted() && interrupted.length() > 0 {
+          self.settle_interrupted(turn, step, request, attempt, interrupted)
+        } else {
+          self.settle_attempt(turn, step, attempt)
+        }
         None
       } catch {
         settlement_error =>
@@ -1071,6 +1089,46 @@ fn[V] ReactLoopAgent::settle_attempt(
   let stream = attempt.stream()
   attempt.settle(@agent.AssistantAttempt, fn() raise {
     session.append(AssistantAttempt({ turn, step, stream, })).seq
+  })
+}
+
+///|
+/// Commit the visible prefix a cancelled attempt had produced.
+/// Source: `:404-421`.
+///
+/// The commit is an append with no cited replacement, which is why the TS
+/// `sourceEventSeqs` is absent (`cancel.spec.ts:499-512` asserts that), and it
+/// carries the attempt's `usage` and terminal `replayState` so a cancellation
+/// racing the final chunk still retains them (`cancel.spec.ts:520`).
+fn[V] ReactLoopAgent::settle_interrupted(
+  self : ReactLoopAgent[V],
+  turn : Int,
+  step : Int,
+  request : LoopRequest,
+  attempt : AssistantStreamAttempt,
+  content : Array[@llm.ContentBlock],
+) -> Unit raise {
+  let session = self.session()
+  let usage = attempt.usage()
+  let stream = attempt.stream()
+  attempt.settle(@agent.AssistantMessage, fn() raise {
+    session.append(
+      AssistantMessage({
+        turn,
+        step,
+        message: @llm.create_assistant_message(
+          id=(self.ids)(),
+          content~,
+          provider=request.provider,
+          model=request.model,
+          replay_state=replay_state_value(attempt.replay_state()),
+        ),
+        interrupted: true,
+        usage,
+        stream,
+      }),
+      surface_op=Append,
+    ).seq
   })
 }
 

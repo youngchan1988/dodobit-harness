@@ -5,6 +5,24 @@
 // `request-freeze.spec.ts`, `request-reconstruction.spec.ts` and the rest of
 // the twelve `agent-loop` suites listed for the收口 stage all drive the
 // `AgentLoop` SERVICE (`index.ts`), not this class. Those belong to stage 12.
+//
+// # Where the loop-level suites this stage does not port go
+//
+// The stage's input list also names `tests/tool-order.spec.ts` (4 cases:
+// `:70`, `:82`, `:90`, `:98`). Every one of them is loop-level — each builds
+// `ctx.plugin(AgentLoop, ...)` and creates its agent through
+// `ctx.agentLoop.create(...)`, then reads the logged `request/header` through
+// `foldRequestHeader(agent.session.snapshotEvents())`. The only piece that
+// touches this class is the canonical tool ORDER reaching the header, and that
+// order is produced by system-prompt's assembly and consumed by
+// `build_request` (`agent.mbt`), which the suite below already exercises
+// through the advertised `tool_names`. What the four cases uniquely assert is
+// the `AgentLoop` service's config surface — `toolOrder` resolution, and the
+// no-step turn a ghost `toolOrder` entry closes — none of which exists before
+// stage 12. **Disposition: handed to stage 12 (DOD-19), which owns
+// `loop.mbt` and the service-level harness these cases need.** They are
+// recorded here rather than left unmentioned, so the stage-12 delivery can
+// claim them against this note.
 // What this suite pins is the driver's own observable contract — the turn and
 // step machine, the request envelope, the inbox classification, and the error
 // containment — cited to the `agent.ts` line that implements it, per the
@@ -43,6 +61,9 @@ struct DriverRequest {
   model : String
   message_count : Int
   tool_names : Array[String]
+  /// The text of every assistant message the request carried, so a case can
+  /// assert what the model was actually shown.
+  assistant_texts : Array[String]
 }
 
 ///|
@@ -72,6 +93,17 @@ fn ScriptedLlm::seam(self : ScriptedLlm) -> @agent_loop.LlmSeam {
   {
     prepare_call: fn(_config, _signal) { Ok(None) },
     stream: fn(request) {
+      let assistant_texts : Array[String] = []
+      for message in request.messages {
+        if message.role is Assistant {
+          for block in message.content {
+            match block {
+              @llm.Text(text) => assistant_texts.push(text.text)
+              _ => ()
+            }
+          }
+        }
+      }
       self.seen.push({
         provider: request.provider,
         model: request.model,
@@ -80,6 +112,7 @@ fn ScriptedLlm::seam(self : ScriptedLlm) -> @agent_loop.LlmSeam {
           Some(tools) => tools.map(fn(tool) { tool.name })
           None => []
         },
+        assistant_texts,
       })
       let index = self.cursor.val
       self.cursor.val = index + 1
@@ -861,4 +894,209 @@ test "keeps persisted config values an adapter did not default (agent.ts:66)" {
   let proposal = @agent_loop.request_proposal(header)
   assert_eq(proposal.reasoning_effort, header.config.reasoning_effort)
   assert_eq(proposal.max_tokens, Some(64))
+}
+
+///|
+/// Install a listener that cancels the driver from the assistant-stream
+/// notification bus, the reachable path a mid-stream abort takes.
+///
+/// The listener type is `(Agent[V], AgentNotification) -> Result[Unit, String]`
+/// (`agent/events.mbt:117`), so it cannot declare `raise`; the `try`/`catch`
+/// contains the failure `ReactLoopAgent::cancel` declares and leaves the
+/// notification contained, exactly as the bus's own policy requires.
+/// Source: `cancel.spec.ts:537-541` — `ctx.on('agent/assistant-stream', ...)`
+/// calling `agent.cancel({ kind: 'user' })`.
+fn cancel_on_frame(
+  harness : DriverHarness,
+  when : (@llm.StreamChunk) -> Bool,
+) -> Unit {
+  let _ = harness.agents.on_notification(
+    fn(_agent, notification) {
+      match notification {
+        AssistantStream(Chunk(frame)) =>
+          if when(frame.chunk) {
+            harness.driver.cancel(@session.User) catch {
+              _ => ()
+            }
+          }
+        _ => ()
+      }
+      Ok(())
+    },
+    harness.agent.ctx(),
+  )
+}
+
+///|
+/// Every `assistant/message` event of one session, in log order.
+fn assistant_messages(
+  session : @session.Session,
+) -> Array[@session.AssistantMessageData] {
+  let messages : Array[@session.AssistantMessageData] = []
+  for event in session.snapshot_events() {
+    match event.data {
+      AssistantMessage(data) => messages.push(data)
+      _ => ()
+    }
+  }
+  messages
+}
+
+///|
+/// The index of the first event of one kind, or `-1`.
+fn index_of_type(session : @session.Session, kind : String) -> Int {
+  let types = event_types(session)
+  for index = 0; index < types.length(); index = index + 1 {
+    if types[index] == kind {
+      return index
+    }
+  }
+  -1
+}
+
+///|
+/// Source: `cancel.spec.ts:484` — the prefix the user watched stream is
+/// committed as the step's message, carrying the truncation marker and the
+/// exact embedded stream that delivered it, and the next request derives it.
+///
+/// The spec's `MockAdapter('hang', ...)` interleaves a real timer between
+/// chunks; a synchronous seam delivers the whole chunk array at once, so the
+/// abort is driven from the frame the prefix completes on — the same boundary
+/// `signal.throwIfAborted()` checks (`agent.ts:399`).
+test "cancel mid-stream finalizes the streamed prefix onto the surface (cancel.spec.ts:484)" {
+  let harness = driver_harness(options=mock_options())
+  harness.llm.push([
+    @llm.BlockStart(0, TextT),
+    @llm.TextDelta(0, "partial"),
+    @llm.BlockEnd(0, @llm.Text({ text: "partial", })),
+    @llm.Finish(@llm.Stop, None),
+  ])
+  harness.llm.push(text_response("after"))
+  cancel_on_frame(harness, fn(chunk) {
+    match chunk {
+      @llm.BlockEnd(_, _) => true
+      _ => false
+    }
+  })
+  followup(harness, "go")
+
+  let messages = assistant_messages(harness.session)
+  assert_eq(messages.length(), 1)
+  assert_eq(messages[0].message.content, [@llm.Text({ text: "partial", })])
+  assert_true(messages[0].interrupted)
+  // The exact embedded stream that delivered the prefix.
+  let deltas : Array[String] = []
+  for timed in @llm.expand_assistant_stream(messages[0].stream) {
+    match timed.chunk {
+      @llm.TextDelta(_, text) => deltas.push(text)
+      _ => ()
+    }
+  }
+  assert_eq(deltas, ["partial"])
+  // The commit is an append, so it cites no replaced source event.
+  let event = harness.session.snapshot_events()[index_of_type(
+      harness.session,
+      "assistant/message",
+    )]
+  assert_true(event.source_event_seqs is None)
+  assert_true(event.surface_op is Some(Append))
+  assert_true(
+    index_of_type(harness.session, "assistant/message") <
+    index_of_type(harness.session, "step/end"),
+  )
+  assert_true(
+    index_of_type(harness.session, "step/end") <
+    index_of_type(harness.session, "turn/end"),
+  )
+
+  // The finalized prefix reaches the model-visible history, so the next request
+  // carries it: the model sees what the user saw.
+  followup(harness, "continue")
+  let seen = harness.llm.seen()
+  assert_eq(seen.length(), 2)
+  assert_true(seen[1].assistant_texts.contains("partial"))
+}
+
+///|
+/// Source: `cancel.spec.ts:520` — a cancellation that races the final stream
+/// chunk still retains the terminal replay state, and the session restores.
+test "retains terminal replay state when cancellation races the final stream chunk (cancel.spec.ts:520)" {
+  let harness = driver_harness(options=mock_options())
+  harness.llm.push([
+    @llm.BlockStart(0, TextT),
+    @llm.TextDelta(0, "complete"),
+    @llm.BlockEnd(0, @llm.Text({ text: "complete", })),
+    @llm.Finish(
+      @llm.Stop,
+      Some({ response: "response", blocks: Some(["text-meta"]), }),
+    ),
+  ])
+  // Abort ON the terminal chunk, so the assembler has already recorded the
+  // finish envelope when the signal flips.
+  cancel_on_frame(harness, fn(chunk) {
+    match chunk {
+      @llm.Finish(_, _) => true
+      _ => false
+    }
+  })
+  followup(harness, "go")
+
+  let messages = assistant_messages(harness.session)
+  assert_eq(messages.length(), 1)
+  assert_true(messages[0].interrupted)
+  assert_eq(
+    messages[0].message.source,
+    @llm.Model("mock", "mock", Some("response")),
+  )
+  // The committed log restores without repair.
+  // `Session::from_restore` raises on a log it cannot repair, so reaching the
+  // next statement IS the assertion.
+  let restored = @session.Session::from_restore(
+    harness.session.id(),
+    harness.session.snapshot_events(),
+    harness.session.header,
+    harness.session.inherited_event_count,
+    @session.Detached,
+  ) catch {
+    error => {
+      let _ = error
+      abort("the committed log must restore without repair")
+    }
+  }
+  // The restored session derives the same interrupted prefix from its own log.
+  let restored_texts : Array[String] = []
+  for message in restored.derive_messages() {
+    if message.role is Assistant {
+      for block in message.content {
+        match block {
+          @llm.Text(text) => restored_texts.push(text.text)
+          _ => ()
+        }
+      }
+    }
+  }
+  assert_eq(restored_texts, ["complete"])
+}
+
+///|
+/// Source: `agent.ts:422-426` — an aborted attempt with NO visible prefix still
+/// falls back to the compact `assistant/attempt` record rather than committing
+/// an empty message.
+test "settles an aborted attempt with no visible prefix as an attempt (agent.ts:422)" {
+  let harness = driver_harness(options=mock_options())
+  harness.llm.push([
+    @llm.BlockStart(0, TextT),
+    @llm.TextDelta(0, "   "),
+    @llm.Finish(@llm.Stop, None),
+  ])
+  cancel_on_frame(harness, fn(chunk) {
+    match chunk {
+      @llm.TextDelta(_, _) => true
+      _ => false
+    }
+  })
+  followup(harness, "go")
+  assert_eq(assistant_messages(harness.session).length(), 0)
+  let kinds = event_types(harness.session)
+  assert_eq(kinds.filter(fn(kind) { kind == "assistant/attempt" }).length(), 1)
 }
