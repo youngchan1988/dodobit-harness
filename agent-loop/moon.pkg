@@ -1,0 +1,27 @@
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+  "username/dodobit-harness/agent",
+  "username/dodobit-harness/cordis",
+  "username/dodobit-harness/llm",
+  "username/dodobit-harness/scope",
+  "username/dodobit-harness/session",
+  "username/dodobit-harness/session_projection",
+  "username/dodobit-harness/system-prompt" @system_prompt,
+  "username/dodobit-harness/tools",
+  "username/dodobit-harness/util",
+}
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+  "username/dodobit-harness/agent",
+  "username/dodobit-harness/agent-loop" @agent_loop,
+  "username/dodobit-harness/cordis",
+  "username/dodobit-harness/llm",
+  "username/dodobit-harness/session",
+  "username/dodobit-harness/session_projection",
+  "username/dodobit-harness/system-prompt" @system_prompt,
+  "username/dodobit-harness/tools",
+  "username/dodobit-harness/util",
+} for "test"
