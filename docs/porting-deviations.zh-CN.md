@@ -43,7 +43,7 @@
 **MoonBit**：结构体没有可作键的对象身份，闭包也无法比较，所以凡需要「按对象记忆」的地方一律改为**自增 id 键的 `Map`**：`cordis/events.mbt:70/82` 的 hook id、`agent/events.mbt:130` 的 `AgentHook.id`（`:128` 的注释把理由写出来了："MoonBit cannot compare closures"）、`agent-loop/loop.mbt` 的 `LiveAgentTeardown` 与 `ConfigStartFailedListener`（第 12 阶段新加，取号后用显式 `remove` 撤销）。
 **与它相对的不是同一件事**：`agent/registry.mbt:172` 的 `store : Map[SessionId, AgentEntry[V]]` 键是**持久的会话语义身份**，本来就该用 `SessionId`，不是对象身份的替代品；同理 `session_projection` 的注册表按投影 `key` 索引。这些不算本条的实例。
 **后果**：不再有 GC 驱动的自动回收，条目靠显式 `remove` 清理。
-**涉及阶段**：第 1、2、3、5、8、9、10、12 阶段（第 5 阶段的 `agent/events.mbt:128` 与第 8 阶段的 `tools/registry.mbt` 都在自己的文件头声明了这条）。
+**涉及阶段**：第 1、2、3、5、8、9、10、12 阶段。其中**在文件头显式声明过这条的只有第 8 阶段**（`tools/registry.mbt:72-78`）；第 5 阶段（`agent/events.mbt`、`agent/agent.mbt`、`agent/types.mbt`）与第 12 阶段是**实现中采用、未在文件头声明**——`agent/events.mbt` 的偏差小节在 `:16-53`，只声明了另外四条，`:128` 是结构体自己的文档注释，不是那条声明。
 
 ### 6. MoonBit 字符串序 ≠ JS UTF-16 码元序
 
@@ -103,7 +103,7 @@
 | 2 | DOD-11 | `port/session-events` | DOD-11 交付评论 + `session/types.mbt` 文件头 |
 | 3 | DOD-12 | `port/session-store` | DOD-12 交付评论 |
 | 4 | DOD-13 | `port/system-prompt` | DOD-13 交付评论 + `system-prompt/types.mbt` 文件头 |
-| 5 | DOD-17 | `port/agent` | DOD-17 交付评论 + `agent/agent.mbt`、`agent/types.mbt` 文件头 |
+| 5 | DOD-17 | `port/agent` | DOD-17 交付评论 + `agent/agent.mbt`、`agent/types.mbt` 文件头（均不含 id 键 `Map` 那条） |
 | 6 | DOD-14 | `port/tools-types` | DOD-14 交付评论 |
 | 7 | DOD-16 | `port/tools-ptc-schema` | DOD-16 交付评论 |
 | 8 | DOD-15 | `port/tools-registry` | DOD-15 交付评论 + `tools/registry.mbt` 文件头 |

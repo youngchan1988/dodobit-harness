@@ -178,7 +178,7 @@ fn[T] persistence_refusal(action : () -> T raise) -> String {
 }
 
 ///|
-/// Source: `errors.ts:12-20` — the absent-session refusal's message is the TS
+/// Source: `errors.ts:12-19` — the absent-session refusal's message is the TS
 /// `super(...)` text verbatim.
 test "renders the persistence refusals with the TS messages (errors.ts:12)" {
   let id = @session.session_id("missing")
@@ -198,7 +198,7 @@ test "renders the persistence refusals with the TS messages (errors.ts:12)" {
     @agent_loop.SessionPersistenceError::SessionReadOnlyError(id, "append").message(),
     "session \"missing\": append is not available on a read handle",
   )
-  // `errors.ts:68-77` — the closed-handle refusal names the refused operation,
+  // `errors.ts:67-77` — the closed-handle refusal names the refused operation,
   // which is why the variant carries it.
   assert_eq(
     @agent_loop.SessionPersistenceError::SessionHandleClosedError(id, "append").message(),

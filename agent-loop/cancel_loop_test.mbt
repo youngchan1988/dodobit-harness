@@ -199,3 +199,72 @@ fn message_texts(messages : Array[@llm.Message]) -> Array[String] {
     }
   })
 }
+
+///|
+/// Count the `agent/error` notifications one run produced.
+fn error_notifications(harness : LoopHarness) -> Int {
+  let mut count = 0
+  for notification in harness.notes {
+    match notification {
+      @agent.Error(_, _, _) => count = count + 1
+      _ => ()
+    }
+  }
+  count
+}
+
+///|
+/// Source: `agent.ts:323-326` — the cancellation branch assigns the aborted
+/// ending and does `throw error` **without** `throwError`, so a cancelled turn
+/// emits no `agent/error`; only a real failure does (`:327-336`). The port's
+/// single `Err` arm used to call `throw_error` for both, which made every
+/// cancellation look like a failure to listeners.
+test "a cancelled turn reports no agent/error (agent.ts:324)" {
+  let harness = loop_harness()
+  let agent = loop_create(harness, "cancel-quiet", options=mock_options())
+  loop_cancel_on_frame(harness, agent, fn(chunk) {
+    match chunk {
+      @llm.TextDelta(_, _) => true
+      _ => false
+    }
+  })
+  harness.llm.push([
+    @llm.BlockStart(0, TextT),
+    @llm.TextDelta(0, "half a thought"),
+  ])
+  loop_followup(harness, agent, "go")
+  assert_true(
+    match turn_end_reason(agent.session()) {
+      Some(@session.Aborted(_)) => true
+      _ => false
+    },
+  )
+  assert_eq(error_notifications(harness), 0)
+}
+
+///|
+/// Source: `agent.ts:327-336` — the other half of the same branch: a failure
+/// that is *not* an abort assigns the error ending and reports through
+/// `throwError`, which emits exactly one `agent/error` before rethrowing. This
+/// case is the guard on the case above: without it, "no notification" could be
+/// satisfied by a port that never emits one at all.
+test "a failed turn reports one agent/error (agent.ts:327)" {
+  let raising : @agent_loop.LlmSeam = {
+    prepare_call: fn(_config, _signal) { Ok(None) },
+    stream: fn(_request) raise {
+      raise @llm.harness_error("the model seam failed", "UNKNOWN")
+    },
+  }
+  let harness = loop_harness(llm_seam=raising)
+  let agent = loop_create(harness, "failure-loud", options=mock_options())
+  loop_followup(harness, agent, "go")
+  assert_true(
+    match turn_end_reason(agent.session()) {
+      Some(@session.Error(_)) => true
+      _ => false
+    },
+  )
+  assert_eq(error_notifications(harness), 1)
+  // The driver contains the failure: the loop keeps serving turns.
+  assert_eq(agent.status(), @agent.Idle)
+}

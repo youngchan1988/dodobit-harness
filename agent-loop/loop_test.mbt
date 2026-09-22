@@ -24,7 +24,7 @@
 //
 // **Not ported (39), by reason.**
 //
-// (a) *The unported package decides the outcome (22).* `:117` "normalizes a
+// (a) *The unported package decides the outcome (21).* `:117` "normalizes a
 // non-`Error` resume publication failure for rollback and releases the write
 // handle" — the failure is injected from a `session/created` listener, and a
 // non-`Error` rejection has no carrier here because the port's failures are
@@ -36,8 +36,7 @@
 // rolls the fresh identity back"; `:266` "a seed append failure closes the fresh
 // write handle and rethrows"; `:293` "a setup failure before publication leaves
 // no stored residue"; `:315` "rollback swallows a rejecting handle close after a
-// prepare failure"; `:341` "a reentrant abort during preparation swallows a
-// rejecting handle close"; `:376` "config create rollback swallows a rejecting
+// prepare failure"; `:376` "config create rollback swallows a rejecting
 // close after a publish failure"; `:405` "a seed append failure swallows a
 // rejecting handle close"; `:429` "a resume read failure swallows a rejecting
 // handle close during rollback"; `:451` "resume cannot crash-repair a turn owned
@@ -59,7 +58,10 @@
 // `:233`'s handle close by `persistence_test.mbt`'s `index.ts:731` case, the
 // rest by the rejecting-setup and non-absence-open cases below.
 //
-// (b) *The caller-abort channel is dropped (7).* `:1028` "rejects create() with
+// (b) *The caller-abort channel is dropped (8).* `:341` "a reentrant abort
+// during preparation swallows a rejecting handle close" — its `:366`
+// `create({ sessionId, signal })` drives `controller.signal`, so it is an abort
+// case first and a rollback case second; `:1028` "rejects create() with
 // a pre-aborted signal, including a non-Error reason"; `:1053` "a non-Error
 // abort reason arriving during setup is wrapped for the caller"; `:1077`
 // "rejects when setup synchronously aborts its caller signal"; `:1095` "resume
@@ -67,10 +69,11 @@
 // abort landing between crash repair and publication refuses resume,
 // normalized"; `:1160` "an aborted create closes the write handle its abandoned
 // backend create later resolves"; `:1240` "a non-Error mid-open abort reason is
-// wrapped for the resume caller". Every one drives a caller `AbortSignal` into
-// `create`/`resume`, and `CreateAgentOptions`/`ResumeAgentOptions` carry no
-// signal in this port (stage 5's decision, restated in `loop.mbt`'s header), so
-// there is no channel for these to reject through.
+// wrapped for the resume caller". Each drives a caller `AbortSignal` into
+// `create`/`resume` (several also assert a rollback half), and
+// `CreateAgentOptions`/`ResumeAgentOptions` carry no signal in this port (stage
+// 5's decision, restated in `loop.mbt`'s header), so there is no channel for
+// these to reject through.
 //
 // (c) *A lifecycle state or operation that is still in flight (5).* `:769`
 // "owner unload aborts resume setup and cannot publish after the callback
@@ -1011,4 +1014,55 @@ test "a step-0 empty decision ends the turn without claiming queued work (agent.
   assert_eq(harness.llm.seen().length(), 0)
   // The two prompts behind the closed turn are untouched.
   assert_eq(agent.inbox().next_turn().length(), 2)
+}
+
+///|
+/// Source: `agent.ts:311` — `if (turnEnds === null || turnEnds.kind !==
+/// 'max-tokens') turnEnds = stepEnd`, where `stepEnd` is
+/// `StepEndReason | null` (`:353`, `:493`). An existing `completed` conclusion
+/// is therefore **overwritten** by a step that does not conclude, and the turn
+/// keeps going; only `max-tokens` is sticky. The port kept the previous
+/// `Some(Completed)` on `Continuing`, which closed the turn one step early —
+/// the same `Continuing ⇒ None` distinction `agent.mbt`'s step mapping now
+/// states.
+///
+/// The path: step 1 completes with no tool call, the turn-stopping edge adds
+/// context so the turn does not close, and step 2 calls a tool that does not
+/// declare `concludesTurn` (`tools/execution.mbt:1365` defaults it to `false`),
+/// so step 2 does not conclude. TS runs a third step; the pre-fix port closed
+/// the turn after two.
+test "a step that does not conclude clears a recorded conclusion (agent.ts:311)" {
+  let harness = loop_harness()
+  loop_register_tool(harness, "echo")
+  let agent = loop_create(harness, "unconcluded", options=mock_options())
+  let staged : Ref[Bool] = { val: false, }
+  let _ = harness.agents.on_serial(
+    fn(subject, event) {
+      match event {
+        @agent.TurnStopping(_, _) =>
+          if !staged.val {
+            staged.val = true
+            // The stopping edge only fires when the turn is about to close, so
+            // staging here keeps it open for one more step.
+            (subject.driver().inject)(plugin_message("plugin-x", "[more]")) catch {
+              _ => ()
+            }
+          }
+        @agent.Created(_) => ()
+      }
+      Ok(())
+    },
+    harness.ctx,
+  )
+  harness.llm.push(text_response("first"))
+  harness.llm.push(tool_response("call-1", "echo", "{}"))
+  harness.llm.push(text_response("third"))
+  loop_followup(harness, agent, "go")
+  let types = event_types(agent.session())
+  // Three steps ran: the unconcluded second step cleared the first step's
+  // `completed`, so the turn did not close there.
+  assert_eq(types.filter(fn(name) { name == "step/start" }).length(), 3)
+  assert_eq(harness.llm.seen().length(), 3)
+  assert_eq(turn_end_reason(agent.session()), Some(@session.Completed))
+  assert_eq(agent.status(), @agent.Idle)
 }

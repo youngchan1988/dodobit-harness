@@ -827,17 +827,23 @@ fn[V] ReactLoopAgent::turn(self : ReactLoopAgent[V]) -> Bool raise {
       return false
     }
     Ok(TurnEnded(reason)) => self.append_turn_end(turn, reason)
-    Err(error) => {
-      let ending = if signal.is_aborted() {
-        @session.Aborted(@session.Cause(self.phase.val.cancel_cause))
+    Err(error) =>
+      if signal.is_aborted() {
+        // `:323-326` — a cancellation records the aborted ending and rethrows
+        // the error *without* `throwError`, so no `agent/error` notification is
+        // emitted: the turn was cancelled, not failed. Reporting it as a failure
+        // would make every cancellation look like an error to listeners.
+        self.append_turn_end(
+          turn,
+          @session.Aborted(@session.Cause(self.phase.val.cancel_cause)),
+        )
+        raise error
       } else {
-        turn_end_for(error)
+        self.append_turn_end(turn, turn_end_for(error))
+        // `:335` — report the failure at its live boundary, then preserve it for
+        // driver containment (`throwError` is `never`).
+        self.throw_error(error)
       }
-      self.append_turn_end(turn, ending)
-      // Report the failure at its live boundary, then preserve it for driver
-      // containment. Source: `:336` — `this.throwError(error)`.
-      self.throw_error(error)
-    }
   }
   if !self.inbox().has_pending() {
     return false
@@ -854,18 +860,22 @@ fn[V] ReactLoopAgent::turn(self : ReactLoopAgent[V]) -> Bool raise {
 ///|
 /// How one drive pass ended.
 ///
-/// The TS body (`:286-344`) leaves its step loop through **three** statements,
-/// and the distinction is not cosmetic: two of them are `return false` from
-/// `turn()` *itself*, which skips the pending check at `:345` and stops the
-/// driver, while everything else only sets `turnEnds` and falls out to that
-/// check.
+/// `turn()` is `try { while (…) { … } } catch { … } finally { … }` over `:286-344`
+/// (`try` opens at `:286`, the `catch` is `:323-336`, the `finally` opens at
+/// `:337`). Its step loop has **four** exit statements, and they fall into two
+/// classes: two `return false`s leave `turn()` *itself* and skip the pending
+/// check at `:345`, while the other two only set `turnEnds` and let the loop
+/// finish, so `:345` decides whether the driver rolls over.
 ///
 /// - `:291-293` — a rejected proposal: `turnEnds = {kind:'blocked'}; return false`.
 /// - `:298-301` — a step-0 decision that admitted no messages: `turnEnds =
 ///   {kind:'completed'}; return false`. Its comment says why it still owns the
 ///   turn boundary, but the `return` is the same shape as the reject's.
-/// - everything else (`:295`, `:305-330`, `:332-343`) sets `turnEnds` and lets
-///   the loop finish, so `:345` decides whether the driver rolls over.
+/// - `:295` — a later boundary that produced no input: `break`.
+/// - `:320` — a concluded turn whose next-step inbox drained: `break`.
+///
+/// A single `break` falls through to `:345` the same way the loop's normal
+/// exit does, which is why the two `break`s are one class here.
 ///
 /// The port states the difference in the type rather than in a flag, so `turn`
 /// cannot conflate them — which is exactly the mistake an earlier revision
@@ -879,13 +889,13 @@ priv enum DriveOutcome {
   /// Source: `:298-301`.
   EmptyInitialDecision
   /// The turn ran to an ending that falls out to the pending check at `:345`.
-  /// Source: `:322`, `:327-343`.
+  /// Source: `:295`, `:320`, `:322`.
   TurnEnded(@session.TurnEndReason)
 }
 
 ///|
 /// Drive one open turn's step loop to its ending.
-/// Source: `:284-322` — the body of `turn`'s `try`.
+/// Source: `:286-321` — the step loop inside `turn`'s `try`.
 fn[V] ReactLoopAgent::drive_turn(
   self : ReactLoopAgent[V],
   turn : Int,
@@ -920,15 +930,19 @@ fn[V] ReactLoopAgent::drive_turn(
             Ok(end) => end
             Err(error) => raise error
           }
-          // max-tokens is sticky: once any step hits the ceiling, later steps
-          // that complete normally must not downgrade the turn outcome.
+          // `:309-311` — `if (turnEnds === null || turnEnds.kind !== 'max-tokens')
+          // turnEnds = stepEnd`. `stepEnd` is `StepEndReason | null`, so an
+          // existing conclusion is *overwritten*, and a step that does not
+          // conclude (TS `null`, the port's `Continuing`) therefore clears a
+          // previously recorded `Completed`: the turn keeps going instead of
+          // closing early. Only `max-tokens` is sticky.
           turn_ends = match turn_ends {
             Some(MaxTokens) => Some(@session.MaxTokens)
             _ =>
               match step_end {
                 Completed => Some(@session.Completed)
                 MaxTokens => Some(@session.MaxTokens)
-                Continuing => turn_ends
+                Continuing => None
               }
           }
           signal_check(signal)

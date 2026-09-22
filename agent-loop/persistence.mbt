@@ -39,7 +39,7 @@
 // as `raise` arms because they are *outcomes*, not cancellation.
 //
 // **The async handle surface.** `SessionHandle` is an `AsyncDisposable` with
-// `read`/`append`/`flush`/`stat` returning promises (`handle.ts:59-120`). Only
+// `read`/`append`/`flush`/`stat` returning promises (`handle.ts:59-117`). Only
 // the four operations the loop actually calls are carried, synchronously, in
 // the struct's function fields — the same "one struct with the live members"
 // shape `agent/types.mbt` took for the same reason.
@@ -83,19 +83,19 @@ pub fn SessionHandleReadResult::new(
 /// The `message` rendering is the TS message verbatim in every arm.
 pub(all) suberror SessionPersistenceError {
   /// The requested identity has no durable log visible to this caller.
-  /// Source: `errors.ts:12-20` `SessionPersistenceNotFoundError`.
+  /// Source: `errors.ts:12-19` `SessionPersistenceNotFoundError`.
   SessionPersistenceNotFoundError(@session.SessionId)
   /// `create` targeted an identity that already exists in this backend.
-  /// Source: `errors.ts:23-29` `SessionAlreadyExistsError`.
+  /// Source: `errors.ts:21-28` `SessionAlreadyExistsError`.
   SessionAlreadyExistsError(@session.SessionId)
   /// A write open found the session already bound to an active write handle.
-  /// Source: `errors.ts:32-38` `SessionAlreadyOwnedError`.
+  /// Source: `errors.ts:30-37` `SessionAlreadyOwnedError`.
   SessionAlreadyOwnedError(@session.SessionId)
   /// A mutation was called on a read handle.
-  /// Source: `errors.ts:41-49` `SessionReadOnlyError`.
+  /// Source: `errors.ts:39-49` `SessionReadOnlyError`.
   SessionReadOnlyError(@session.SessionId, String)
   /// The handle is closed; every operation on it refuses.
-  /// Source: `errors.ts:68-77` `SessionHandleClosedError`.
+  /// Source: `errors.ts:67-77` `SessionHandleClosedError`.
   SessionHandleClosedError(@session.SessionId, String)
 }
 
@@ -133,7 +133,7 @@ pub impl Show for SessionPersistenceError with fn output(self, logger) {
 /// One open channel onto a stored session. A handle is single-owner state:
 /// `read` returns a legal log prefix, a write handle reads its own successful
 /// appends, and `close` is the one teardown (idempotent).
-/// Source: `handle.ts:59-120` `SessionHandle`.
+/// Source: `handle.ts:59-117` `SessionHandle`.
 pub(all) struct SessionHandle {
   /// The stored session this handle addresses.
   id : @session.SessionId
@@ -155,7 +155,7 @@ pub(all) struct SessionHandle {
 
 ///|
 /// Build one handle from its backend operations.
-/// Source: `handle.ts:59-120`.
+/// Source: `handle.ts:59-117`.
 pub fn SessionHandle::new(
   id~ : @session.SessionId,
   header~ : @session.SessionHeader,
@@ -183,7 +183,7 @@ pub fn SessionHandle::read(
 
 ///|
 /// Append a contiguous batch continuing the current logical end.
-/// Source: `handle.ts:90`.
+/// Source: `handle.ts:97`.
 pub fn SessionHandle::append(
   self : SessionHandle,
   events : Array[@session.SessionEvent],
@@ -193,14 +193,14 @@ pub fn SessionHandle::append(
 
 ///|
 /// Force everything already appended to be durable.
-/// Source: `handle.ts:104`.
+/// Source: `handle.ts:109`.
 pub fn SessionHandle::flush(self : SessionHandle) -> Unit raise {
   (self.flush)()
 }
 
 ///|
 /// The one teardown; idempotent.
-/// Source: `handle.ts:110`.
+/// Source: `handle.ts:116`.
 pub fn SessionHandle::close(self : SessionHandle) -> Unit raise {
   (self.close)()
 }
