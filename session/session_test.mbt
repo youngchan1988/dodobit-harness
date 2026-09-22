@@ -597,7 +597,7 @@ test "rejects event-specific malformed message shapes on seed/load (session.spec
 }
 
 ///|
-test "rejects historical or invalid request-header lifecycle markers on seed/load (session.spec.ts:257)" {
+test "rejects historical or invalid request-header lifecycle markers on seed/load (session.spec.ts:506, :535)" {
   // The `reason` and `startsSeries` membership tests the spec exercises are
   // compile-time facts in the port: `RequestHeaderReason` IS the four accepted
   // names, and `starts_series` is the {absent, true} encoding. What remains
@@ -849,7 +849,7 @@ test "rejects an invalid or mismatched supplied header (session.spec.ts:1124, :1
 }
 
 ///|
-test "adopts exclusively owned events and keeps snapshots detached (session.spec.ts:419, :449)" {
+test "adopts exclusively owned events and keeps snapshots detached (session.spec.ts:449)" {
   let owned = event(
     0,
     @session.UserMessage(user_message("owned-message", "owned")),
@@ -1080,4 +1080,95 @@ test "rejects an appended request header with an empty tool list (index.ts:748)"
     "session event \"request/header\" at seq 0 must omit empty tools",
   )
   assert_eq(session.snapshot_events(), [])
+}
+
+///|
+test "snapshots append data: mutating the caller's JSON container cannot reach the log (session.spec.ts:891)" {
+  // The TS snapshots `data` with `snapshotJsonValue` at the append boundary
+  // (`index.ts:729`), so the value the log validates is the value it keeps.
+  let session = detached_session("append-json-snapshot")
+
+  let items : Array[Json] = [Json::string("original")]
+  let payload = Json::array(items)
+  let nested : Map[String, Json] = Map([])
+  nested["value"] = Json::string("original")
+  let object = Json::object(nested)
+
+  let event = appended(
+    session,
+    @session.Extension(
+      "test/branches",
+      Json::object({ "items": payload, "nested": object }),
+    ),
+  )
+
+  // Mutate the containers the caller passed, after the append returned.
+  items.push(Json::string("injected"))
+  nested["injected"] = Json::string("late")
+
+  let logged = match session.snapshot_events()[0].data {
+    @session.Extension(_, value) => value
+    _ => fail("expected the appended extension event")
+  }
+  // `\{"items": [..], "nested": {"value": ..}}` with nothing appended.
+  assert_eq(
+    logged,
+    Json::object({
+      "items": Json::array([Json::string("original")]),
+      "nested": Json::object({ "value": Json::string("original") }),
+    }),
+  )
+  // The returned event carries the snapshot too, not the caller's object.
+  assert_eq(event.data, session.snapshot_events()[0].data)
+}
+
+///|
+test "snapshots append data: a nested message array is detached (session.spec.ts:891)" {
+  // An embedded assistant stream is the message-owned array a caller builds by
+  // hand: unlike `@llm.create_user_message`, which copies its content, the
+  // data record is a plain struct literal, so this array only detaches at the
+  // append boundary.
+  let session = detached_session("append-stream-snapshot")
+  let stream : Array[@llm.AssistantStreamRecord] = [
+    @llm.Run(@llm.TextRun(1L, 0, [], ["original"])),
+  ]
+  let _ = appended(
+    session,
+    @session.AssistantMessage({
+      turn: 1,
+      step: 1,
+      message: assistant_message("a1", "reply"),
+      stream,
+      usage: None,
+      interrupted: false,
+    }),
+    surface_op=@session.Append,
+  )
+
+  stream.push(@llm.Run(@llm.TextRun(2L, 1, [], ["injected"])))
+
+  match session.snapshot_events()[0].data {
+    @session.AssistantMessage(logged) => assert_eq(logged.stream.length(), 1)
+    _ => fail("expected the appended assistant/message")
+  }
+}
+
+///|
+test "snapshots append surface metadata: mutating sourceEventSeqs cannot reach the log (session.spec.ts:929)" {
+  let session = detached_session("append-metadata-snapshot")
+  let source = append_user(session, "u1", "source")
+  let references : Array[@session.SessionSeq] = [source.seq]
+  let _ = appended(
+    session,
+    @session.UserMessage(plugin_message("m2", "derived", "test")),
+    surface_op=@session.Append,
+    source_event_seqs=references,
+  )
+
+  references.push(seq(0))
+
+  match session.snapshot_events()[1].source_event_seqs {
+    Some(logged) => assert_eq(logged, [source.seq])
+    None => fail("expected the logged sourceEventSeqs")
+  }
 }

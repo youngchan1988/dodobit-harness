@@ -9,7 +9,7 @@
 // runs exactly once, only when the preparation is disposed.
 
 ///|
-test "carries the exact session it was created for (preparation.ts:22)" {
+test "carries the exact session it was created for (preparation.ts:24)" {
   let session = detached_session("prepared")
   let preparation = @session.SessionPreparation::create(session)
   assert_true(physical_equal(preparation.session, session))
@@ -44,21 +44,27 @@ test "disposal is idempotent (preparation.ts:44)" {
 
 ///|
 test "disposal without a release callback is a no-op (preparation.ts:47)" {
-  let preparation = @session.SessionPreparation::create(
-    detached_session("no-release"),
-    options={ release: None, },
-  )
+  let session = detached_session("no-release")
+  let preparation = @session.SessionPreparation::create(session, options={
+    release: None,
+  })
   // `options ?? {}` at the TS create site is the port's absent argument: a
   // preparation with no provider state still disposes cleanly.
   preparation.dispose()
-  assert_true(true)
+  // Disposal releases PROVIDER state; it must not touch the session, which
+  // stays intact and usable.
+  assert_true(physical_equal(preparation.session, session))
+  let _ = appended(session, @session.TurnStart({ turn: 1, }))
+  assert_eq(session.seq().value, 1)
 }
 
 ///|
 test "an absent options record is the same as an explicit empty one (preparation.ts:40)" {
-  let preparation = @session.SessionPreparation::create(
-    detached_session("bare"),
-  )
+  let session = detached_session("bare")
+  let preparation = @session.SessionPreparation::create(session)
   preparation.dispose()
-  assert_true(true)
+  // Same observable as the explicit `release: None` case above.
+  assert_true(physical_equal(preparation.session, session))
+  let _ = append_user(session, "u1", "still usable")
+  assert_eq(session.seq().value, 1)
 }

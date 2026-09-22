@@ -259,7 +259,7 @@ test "handles tool/call without a matching assistant/message entry gracefully (r
 }
 
 ///|
-test "keeps one pending entry when an assistant re-registers the same call id (repair.spec.ts:34)" {
+test "keeps one pending entry when an assistant re-registers the same call id (new; repair.spec.ts has no such case)" {
   // The TS `pendingCalls` is a `Map`, so a second registration of one call id
   // overwrites in place: the call stays pending ONCE and keeps its original
   // transcript position. The port's association array must do the same, or a

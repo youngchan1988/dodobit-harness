@@ -6,10 +6,12 @@
 // lines).
 //
 // Deviations from the TS source:
-// - The TS `pendingCalls` is a `Map<ToolCallId, ...>`; a MoonBit `Map` has no
-//   insertion order, and the spec depends on transcript order (`Map` iteration
-//   order is what orders the synthetic results). The port keeps an association
-//   array, which preserves insertion order explicitly.
+// - The TS `pendingCalls` is a `Map<ToolCallId, { step, callSeq? }>`, and its
+//   iteration order is what orders the synthetic results. A MoonBit `Map`
+//   preserves insertion order too (measured), so a map would be a faithful
+//   carrier; the port keeps an insertion-ordered association array instead so
+//   the in-place `callSeq` update is an explicit slot write rather than a write
+//   through a value read back out of a map.
 // - `deepFreeze` has no counterpart here (see `util/values.mbt`); the synthetic
 //   message is built through `@llm.create_tool_result_message`, which copies the
 //   caller's content array, so the port's guarantee is the same one
@@ -117,7 +119,7 @@ fn PendingCalls::delete(self : PendingCalls, call_id : @llm.ToolCallId) -> Unit 
 
 ///|
 /// Drop every pending call, resetting the set at a turn or step boundary.
-/// Source: `repair.ts:40` / `:44` / `:51` `pendingCalls.clear()`.
+/// Source: `repair.ts:40` / `:45` / `:51` `pendingCalls.clear()`.
 fn PendingCalls::clear(self : PendingCalls) -> Unit {
   self.entries = []
 }

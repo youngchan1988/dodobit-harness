@@ -16,9 +16,14 @@
 //   * `SessionStore` is a plain constructible value (`SessionStore::new`), not
 //     a container-managed service. Registration is explicit:
 //     `on_created` / `on_event` / `on_disposed` / `on_flush`. Listener ordering
-//     is registration order, and the callback set for one publication is
-//     snapshotted before the append commits, which is the observable half of
-//     Cordis's "resolve before push, invoke after".
+//     is registration order. The callback set for one publication is snapshotted
+//     ONCE, at the start of that publication's dispatch, so a listener
+//     registered while the feed is unwinding does not receive the event being
+//     published. Cordis resolves the same set *before* the log push; the port
+//     snapshots it *after* the push, at the top of the post-commit dispatch.
+//     The two are observably identical — no listener can run between the
+//     snapshot and the push in either — and the ordering the spec pins is that a
+//     listener sees the event already committed.
 //   * Async listener settlement has no synchronous counterpart. The TS code
 //     observes a returned promise and logs its rejection; the port's listeners
 //     are synchronous, so the rejection path (`session.spec.ts:1712`,
@@ -59,20 +64,63 @@
 // fields) but MoonBit cannot stop a caller mutating a nested array, so no
 // `Object.isFrozen` assertion and no `TypeError`-on-write case is ported.
 // `structuredClone` DOES have a counterpart, because it carries behavior the
-// spec depends on: `Session::create` deep-copies its seed while
-// `Session::from_restore` adopts it, so a forked child shares no mutable array
-// with its parent (see `copy_event`).
+// spec depends on, and it applies in BOTH directions of the session API:
+//   * `Session::create` (and therefore `SessionStore::create` / `fork`, which
+//     route through it) deep-copies its seed (`copy_event`), so a forked child
+//     shares no mutable container with its parent.
+//   * `Session::append` deep-copies its payload and its `sourceEventSeqs`
+//     (`copy_event_data`) before validation, so a caller that mutates what it
+//     passed, after `append` returns, cannot reach the committed event
+//     (`index.ts:729` / `:733`).
+//   * `Session::from_restore` is the one path that ADOPTS rather than copies,
+//     matching `index.ts`'s restore contract ("independently owned or deeply
+//     frozen seed"); the port cannot verify that precondition, which the
+//     `restored` mode documents.
 //
 // **Typed payloads make the JSON-shape checks unreachable.** `validateSessionHeader`
 // rejects a non-record, a `seedLength` field, a non-string `cwd`, a non-boolean
 // `isSeeded`, an unknown `origin`, and a non-integer `createdAt`; the port's
 // `SessionHeader` is a typed record whose field types rule all of those out
 // except the value-level checks it keeps (version, id match, non-negative
-// `created_at`/`delegationDepth`, absolute `cwd`). `assertSessionEventEnvelope`
-// exists to validate a raw JSON seed; `SessionEventData` is a closed typed enum,
-// so only its value-level rules survive. The seed "not losslessly
-// JSON-serializable" rejections (`session.spec.ts:650`, `:736`, `:751`, `:771`)
-// have no producer here.
+// `created_at`/`delegationDepth`, absolute `cwd`). The TS
+// `assertSessionEventEnvelope` (`index.ts:199`) exists to validate a raw JSON
+// seed; `SessionEventData` is a closed typed enum, so only its value-level rules
+// survive. The seed "not losslessly JSON-serializable" rejections
+// (`session.spec.ts:650`, `:736`, `:751`, `:771`) have no producer here.
+//
+// **Raw-JSON seed hazards are unrepresentable, one class at a time.** The seed
+// boundary in TS validates values that arrive as untyped JSON, so it has to
+// defend against three hazards that a typed `SessionEvent` cannot carry, and
+// each spec case that exercises one is therefore absent here:
+//   * **Sparse arrays** (`session.spec.ts:603`, `:614`): a JS array with a hole
+//     is rejected because `JSON.stringify` writes the hole as `null`. A MoonBit
+//     `Array` has no hole — every slot holds a value — so no fixture can build
+//     one.
+//   * **Accessor properties** (`session.spec.ts:719`, `:797`, `:911`, `:960`):
+//     the TS one-pass snapshot exists so a getter cannot return one value to
+//     validation and another to storage, and the specs assert the getter is read
+//     exactly once. A MoonBit record field is a slot, not a property read: there
+//     is no getter to call twice, and reading a field is not an observable
+//     effect.
+//   * **Exotic prototypes** (`session.spec.ts:751`, `:771`, `:784`): the TS
+//     rejects a class instance whose prototype is neither `Object.prototype` nor
+//     `null`, because the snapshot would silently erase the prototype. A MoonBit
+//     struct has no prototype chain, so "plain JSON record" is a type-level fact
+//     and there is nothing to reject or accept.
+//
+// **Seed validation order differs from the TS.** The port checks seq contiguity
+// before the payload/shape checks, while the TS checks the envelope shape
+// (`index.ts:578`) before contiguity (`:579-581`). The ACCEPTED set is identical
+// — the same seeds are admitted and the same seeds are refused — but a seed that
+// is invalid in both ways produces the contiguity message here and the envelope
+// message there.
+//
+// **A closed `SessionHeader` drops unknown durable fields.** `session.spec.ts:1190`
+// pins that an opaque logical header field (`extension`) survives a round trip;
+// the TS header is an open record, so it can. The port's `SessionHeader` is a
+// closed typed record with no such field, so a durable header carrying one is
+// accepted and that field is dropped. Nothing in the port reads it, and no
+// other ported case depends on it.
 //
 // **`assertNever`'s closed-union exhaustion guard is a `match` arm.** The TS
 // code needs `default: assertNever(...)` because its unions are merge-extensible
@@ -393,19 +441,16 @@ fn copy_epoch_header(header : EpochHeader) -> EpochHeader {
 }
 
 ///|
-/// Deep-copy one event so a snapshotting constructor detaches its seed from the
-/// caller.
+/// Deep-copy one event payload, detaching every mutable container it reaches.
 ///
-/// Source: `index.ts:195` `structuredClone` on the seed path. The TS operation
-/// is total; this one covers every container the typed payload can reach, which
-/// is a closed set — a `SessionEvent` has no plugin-owned reference that this
-/// `match` does not see, because `Extension` carries `Json`.
-fn copy_event(event : SessionEvent) -> SessionEvent {
-  let source_event_seqs = match event.source_event_seqs {
-    Some(seqs) => Some(seqs.copy())
-    None => None
-  }
-  let data = match event.data {
+/// The `match` is exhaustive over the closed `SessionEventData` enum, so the
+/// set of containers copied here is exactly the set a payload can hold: the
+/// message's `content`, an embedded assistant stream, a request header's tool
+/// schemas, a tool result's `meta`, and an extension's raw `Json`.
+/// Source: `index.ts:195` `structuredClone`; `index.ts:729`
+/// `snapshotJsonValue(data)` on the append path.
+fn copy_event_data(data : SessionEventData) -> SessionEventData {
+  match data {
     TurnStart(data) => TurnStart(data)
     TurnEnd(data) => TurnEnd(data)
     StepStart(data) => StepStart(data)
@@ -437,7 +482,22 @@ fn copy_event(event : SessionEvent) -> SessionEvent {
     SessionEndSeed(data) => SessionEndSeed(data)
     Extension(name, value) => Extension(name, copy_json(value))
   }
-  { ..event, data, source_event_seqs, }
+}
+
+///|
+/// Deep-copy one event so a snapshotting constructor detaches its seed from the
+/// caller.
+///
+/// Source: `index.ts:195` `structuredClone` on the seed path. The TS operation
+/// is total; this one covers every container the typed payload can reach, which
+/// is a closed set — a `SessionEvent` has no plugin-owned reference that this
+/// `match` does not see, because `Extension` carries `Json`.
+fn copy_event(event : SessionEvent) -> SessionEvent {
+  let source_event_seqs = match event.source_event_seqs {
+    Some(seqs) => Some(seqs.copy())
+    None => None
+  }
+  { ..event, data: copy_event_data(event.data), source_event_seqs, }
 }
 
 ///|
@@ -1028,6 +1088,16 @@ pub fn Session::append(
   surface_op? : SurfaceOp,
   source_event_seqs? : Array[SessionSeq],
 ) -> SessionEvent raise SessionError {
+  // Detach the caller's payload and surface metadata BEFORE validation, so the
+  // value the log validates is the value it keeps: a caller that mutates the
+  // container it passed, after `append` returns, cannot reach the committed
+  // event. Source: `index.ts:729` `snapshotJsonValue(data)` and `:733`
+  // `snapshotJsonValue(surfaceMetadata)`, both feeding the `:745` event.
+  let data = copy_event_data(data)
+  let source_event_seqs = match source_event_seqs {
+    Some(seqs) => Some(seqs.copy())
+    None => None
+  }
   let type_name = session_event_data_type(data)
   let entry = attachments.get(self.identity)
   match entry {

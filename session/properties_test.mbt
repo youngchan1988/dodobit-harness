@@ -3,10 +3,22 @@
 //
 // Deviation: the spec drives these properties with `fast-check` arbitraries
 // over generated logs. MoonBit on this branch has no property-test runner, so
-// the port ENUMERATES a covering family of logs instead of sampling: every
-// message-producing shape, every non-message shape, a log of each alone, and
-// an interleaving that preserves each stream's relative order. The assertions
-// are the spec's, unchanged.
+// the port ENUMERATES a covering family of logs instead of sampling. What is
+// enumerated, exactly:
+//   * each of the FOUR message-producing shapes of `messageEventArb`
+//     (`properties.spec.ts:29-71`): user/message, assistant/message,
+//     assistant/message carrying usage, and tool/result — the last in both its
+//     `isError: false` and `isError: true` forms;
+//   * each of the five non-message shapes of `nonMessageEventArb` (`:74-83`);
+//   * one log of each family alone, one log repeating a single shape, and one
+//     interleaving that preserves each stream's relative order.
+// What is NOT enumerated, because there is no runner to vary it: the arbitrary
+// text and block count of `textContentArb`, the arbitrary log LENGTH
+// (`maxLength: 25`), the arbitrary `toolCallId`, and every interleaving rather
+// than the representative one. The `non-message events never affect derived
+// history` case compensates for the last of those by placing the whole noise
+// family at every position a three-message stream admits.
+// The assertions are the spec's, unchanged.
 
 ///|
 /// One appendable event: a payload plus the surface intent it carries. `None`
@@ -45,13 +57,39 @@ fn message_assistant(value : String) -> Appendable {
 }
 
 ///|
-/// A surface tool result carrying one text block.
-fn message_tool(value : String) -> Appendable {
+/// A surface assistant message carrying one text block AND a usage record —
+/// the spec's third `messageEventArb` branch (`properties.spec.ts:47`), which
+/// exists to pin that usage does not change the derivation.
+fn message_assistant_with_usage(value : String) -> Appendable {
+  {
+    data: @session.AssistantMessage({
+      turn: 1,
+      step: 1,
+      message: assistant_message("m-\{value}", value),
+      stream: [],
+      usage: Some({
+        input_tokens: 1,
+        output_tokens: 1,
+        total_tokens: None,
+        cache_read_tokens: None,
+        cache_write_tokens: None,
+        reasoning_tokens: None,
+      }),
+      interrupted: false,
+    }),
+    intent: Some(@session.Append),
+  }
+}
+
+///|
+/// A surface tool result carrying one text block. `is_error` is the spec's
+/// arbitrary boolean (`properties.spec.ts:62`), so both values are enumerated.
+fn message_tool(value : String, is_error? : Bool = false) -> Appendable {
   {
     data: @session.ToolResult({
       turn: 1,
       step: 1,
-      message: tool_result_message("m-\{value}", value, value, false),
+      message: tool_result_message("m-\{value}", value, value, is_error),
       error: None,
       meta: None,
     }),
@@ -63,7 +101,13 @@ fn message_tool(value : String) -> Appendable {
 /// The message-producing family, one per shape.
 /// Source: `properties.spec.ts:29` `messageEventArb`.
 fn message_family() -> Array[Appendable] {
-  [message_user("a"), message_assistant("b"), message_tool("c")]
+  [
+    message_user("a"),
+    message_assistant("b"),
+    message_assistant_with_usage("c"),
+    message_tool("d"),
+    message_tool("e", is_error=true),
+  ]
 }
 
 ///|
@@ -212,19 +256,51 @@ test "non-message events never affect derived history (properties.spec.ts:136)" 
 }
 
 ///|
-test "every derived message has a known role and the log survives derivation (properties.spec.ts:161)" {
+/// The roles a log's derived history must carry, computed from the log itself:
+/// one entry per message-producing event, in order, with an empty-content
+/// assistant message contributing none. This is the independent oracle the
+/// role assertion below compares against — the spec asserts a weaker property
+/// (membership in the closed `Role` enum), which a MoonBit `match` already
+/// guarantees at compile time.
+fn expected_roles(events : Array[Appendable]) -> Array[@llm.Role] {
+  let roles : Array[@llm.Role] = []
+  for event in events {
+    match event.data {
+      @session.UserMessage(_) => roles.push(@llm.User)
+      @session.AssistantMessage(data) =>
+        if data.message.content.length() > 0 {
+          roles.push(@llm.Assistant)
+        }
+      @session.ToolResult(_) => roles.push(@llm.User)
+      _ => ()
+    }
+  }
+  roles
+}
+
+///|
+test "every derived message has the role its event declares (properties.spec.ts:161)" {
   for events in covering_logs() {
     let session = build(events)
     let messages = session.derive_messages()
     let before = session.snapshot_events()
-    for message in messages {
-      assert_true(
-        message.role == @llm.User ||
-        message.role == @llm.Assistant ||
-        message.role == @llm.System,
-      )
-    }
+    assert_eq(roles(messages), expected_roles(events))
+    assert_eq(messages.length(), expected_roles(events).length())
     // Deriving is a pure read: the log is unchanged.
     assert_eq(session.snapshot_events(), before)
   }
+}
+
+///|
+test "derives one message per message-producing event, in order (properties.spec.ts:161)" {
+  // The concrete role sequence for the enumerated message family, so a
+  // derivation that dropped, reordered, or re-roled a node fails here rather
+  // than passing a closed-enum membership test.
+  assert_eq(roles(build(message_family()).derive_messages()), [
+    @llm.User,
+    @llm.Assistant,
+    @llm.Assistant,
+    @llm.User,
+    @llm.User,
+  ])
 }

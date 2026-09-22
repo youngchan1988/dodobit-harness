@@ -298,7 +298,7 @@ test "attaches cwd, lineage, origin, and delegation depth from meta to the heade
 }
 
 ///|
-test "rejects invalid scalar session metadata (session.spec.ts:1440)" {
+test "rejects invalid scalar session metadata (session.spec.ts:1440, :1466)" {
   let store = test_store()
   let base : @session.SessionMetaOptions = {
     cwd: None,
@@ -619,7 +619,7 @@ test "refuses a duplicate message projection and lends the registered one to new
 }
 
 ///|
-test "rejects a session attached elsewhere when this store holds its id (session.spec.ts:1197)" {
+test "rejects a session attached elsewhere when this store holds its id (index.ts:1197)" {
   let first = test_store()
   let second = test_store()
   let stale = detached_session("shared-id")
@@ -652,7 +652,7 @@ test "uses a default clock and a discarding warning sink when none is injected (
 }
 
 ///|
-test "raises the FIRST flush failure after every listener ran (scoped.spec.ts:1177)" {
+test "raises the FIRST flush failure after every listener ran (scoped.spec.ts:140)" {
   let store = test_store()
   let ran : Array[String] = []
   store.on_flush(_session => {
@@ -676,7 +676,7 @@ test "raises the FIRST flush failure after every listener ran (scoped.spec.ts:11
 }
 
 ///|
-test "rejects a stale session object whose id is live on another instance (session.spec.ts:1197)" {
+test "rejects a stale session object whose id is live on another instance (index.ts:1197)" {
   let store = test_store()
   let _ = create_session(store, "live-instance")
   let stale = detached_session("live-instance")
