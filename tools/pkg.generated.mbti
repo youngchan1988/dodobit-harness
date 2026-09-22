@@ -1,0 +1,132 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "username/dodobit-harness/tools"
+
+import {
+  "moonbitlang/core/debug",
+  "username/dodobit-harness/llm",
+  "username/dodobit-harness/util",
+}
+
+// Values
+pub fn assert_object_json_schema(Json) -> Unit raise JsonSchemaError
+
+pub fn assert_supported_json_schema(Json) -> Unit raise JsonSchemaError
+
+pub fn define_content_tool_fixture(ContentToolFixtureOptions) -> ToolDefinition raise
+
+pub fn define_tool(DefineToolOptions) -> ToolDefinition raise
+
+pub fn json_schema_error(Array[String]) -> JsonSchemaError
+
+pub fn json_schema_type_name(JsonSchemaType) -> String
+
+pub fn parameter_schema_spec_to_json_schema(Json) -> Json raise JsonSchemaError
+
+pub fn tool_args_error(Array[String]) -> ToolArgsError
+
+pub fn validate_args(Json, Json) -> Array[String] raise JsonSchemaError
+
+pub fn validate_json_schema_value(Json, Json, path? : String) -> Array[String]
+
+pub fn value_schema_spec_to_json_schema(Json) -> Json raise JsonSchemaError
+
+// Errors
+pub(all) suberror DefineToolError {
+  InvalidTimeout(String)
+}
+
+pub(all) suberror JsonSchemaError {
+  JsonSchemaError(Array[String])
+}
+pub fn JsonSchemaError::code(Self) -> String
+pub fn JsonSchemaError::message(Self) -> String
+pub fn JsonSchemaError::violations(Self) -> Array[String]
+
+pub(all) suberror ToolArgsError {
+  ToolArgsError(Array[String])
+}
+pub fn ToolArgsError::code(Self) -> String
+pub fn ToolArgsError::message(Self) -> String
+pub fn ToolArgsError::violations(Self) -> Array[String]
+
+// Types and methods
+pub(all) struct ContentToolFixtureOptions {
+  name : String
+  description : String
+  parameters : Json
+  timeout_ms : Int?
+  is_concurrency_safe : ((Json) -> Bool)?
+  execute : (Json, ToolRunContext) -> Array[@llm.ContentBlock] raise
+}
+
+pub(all) struct DefineToolOptions {
+  name : String
+  description : String
+  parameters : Json
+  output : ToolOutputDefinition
+  timeout_ms : Int?
+  is_concurrency_safe : ((Json) -> Bool)?
+  execute : (Json, ToolRunContext) -> Json raise
+}
+
+pub(all) enum JsonSchemaType {
+  ObjectT
+  ArrayT
+  StringT
+  NumberT
+  IntegerT
+  BooleanT
+  NullT
+} derive(Eq, @debug.Debug)
+
+pub(all) struct PtcDispatchEventData {
+  root_call_id : @util.Branded[@llm.ToolCallIdTag]
+  parent_call_id : @util.Branded[@llm.ToolCallIdTag]
+  sub_call_id : @util.Branded[@llm.ToolCallIdTag]
+  name : String
+  arguments : Json
+  is_error : Bool
+  content : Array[@llm.ContentBlock]
+  failure : PtcDispatchFailureIdentity?
+} derive(Eq, @debug.Debug)
+pub fn PtcDispatchEventData::to_dispatch_start(Self) -> PtcDispatchStartEventData
+
+pub(all) struct PtcDispatchFailureIdentity {
+  name : String
+  code : String
+  reason : String?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct PtcDispatchStartEventData {
+  root_call_id : @util.Branded[@llm.ToolCallIdTag]
+  parent_call_id : @util.Branded[@llm.ToolCallIdTag]
+  sub_call_id : @util.Branded[@llm.ToolCallIdTag]
+  name : String
+  arguments : Json
+} derive(Eq, @debug.Debug)
+
+pub(all) struct ToolDefinition {
+  name : String
+  description : String
+  parameters : Json
+  output : ToolOutputDefinition
+  execute : (Json, ToolRunContext) -> Json raise
+  timeout_ms : Int?
+  is_concurrency_safe : ((Json) -> Bool)?
+}
+
+pub(all) struct ToolOutputDefinition {
+  schema : Json
+  render : (Json, Json) -> Array[@llm.ContentBlock]
+  presentation_meta : ((Json, Json) -> Json)?
+}
+
+pub(all) struct ToolRunContext {
+  call_id : @util.Branded[@llm.ToolCallIdTag]
+  root_call_id : @util.Branded[@llm.ToolCallIdTag]
+  name : String
+} derive(Eq, @debug.Debug)
+
+// Type aliases
+
+// Traits
