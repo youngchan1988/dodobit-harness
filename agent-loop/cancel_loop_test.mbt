@@ -15,7 +15,8 @@
 /// (`agent/events.mbt:117`), so it cannot declare `raise`; the `try`/`catch`
 /// contains the failure `ReactLoopAgent::cancel` declares and leaves the
 /// notification contained, exactly as the bus's own policy requires.
-/// Source: `cancel.spec.ts:537-541` — `ctx.on('agent/assistant-stream', …)`
+/// Source: `cancel.spec.ts:531-535` — `ctx.on('agent/assistant-stream', …)`,
+/// inside the case at `:520`.
 /// calling `agent.cancel({ kind: 'user' })`.
 fn loop_cancel_on_frame(
   harness : LoopHarness,
@@ -96,7 +97,7 @@ test "announces a fresh create once with source startup (interception.spec.ts:56
     fn(_agent, event) {
       match event {
         @agent.Created(source) => sources.push(source)
-        @agent.TurnStopping(_) => ()
+        @agent.TurnStopping(_, _) => ()
       }
       Ok(())
     },
@@ -123,7 +124,7 @@ test "a creation listener can inject context the first request sees (interceptio
           (agent.driver().inject)(user_message("[preset context]")) catch {
             _ => ()
           }
-        @agent.TurnStopping(_) => ()
+        @agent.TurnStopping(_, _) => ()
       }
       Ok(())
     },

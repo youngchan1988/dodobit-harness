@@ -27,7 +27,7 @@ fn invariant_request(
 }
 
 ///|
-/// The spec's `requestSetup` (`invariant.spec.ts:28-40`): a turn with one user
+/// The spec's `requestSetup` (`invariant.spec.ts:25-36`): a turn with one user
 /// message, a step boundary, and a folded header — and the derivation taken
 /// *before* the step opened, which is the boundary the request must equal.
 fn invariant_setup() -> (@session.Session, Array[@llm.Message]) raise {
@@ -172,9 +172,9 @@ test "rejects a header divergence (invariant.spec.ts:76)" {
 }
 
 ///|
-/// Source: `invariant.spec.ts:97` — "rejects loop requests with no boundary or
-/// header".
-test "rejects a request with no boundary or header (invariant.spec.ts:97)" {
+/// Source: `invariant.spec.ts:81` — "rejects loop requests with no boundary or
+/// header". Its two arms are `:86` (no step/start) and `:88` (no header).
+test "rejects a request with no boundary or header (invariant.spec.ts:81)" {
   let store = @session.SessionStore::new()
   let session = store.create(id=@session.session_id("req-bare"))
   let _ = session.append(@session.TurnStart({ turn: 1, }))
@@ -190,7 +190,7 @@ test "rejects a request with no boundary or header (invariant.spec.ts:97)" {
 }
 
 ///|
-/// Source: `invariant.ts:42-50` — the tools the request carries must equal the
+/// Source: `invariant.ts:46-53` — the tools the request carries must equal the
 /// folded header's tools, with an absent list reading as empty.
 test "compares the tools the request carries against the folded header (invariant.ts:42)" {
   let (session, boundary) = invariant_setup_value()

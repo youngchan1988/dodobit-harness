@@ -1,64 +1,212 @@
 // The loop-level `agent-loop` suites: the `AgentLoop` service itself.
 //
-// Every case cites the spec line it ports. The suites whose subject is the
-// service are `loop.spec.ts`, `scope-lifecycle.spec.ts`, `tool-order.spec.ts`
-// and `cancel.spec.ts`. The cases this stage does not port fall into three
-// groups, declared here rather than dropped silently:
+// Every case cites the spec line it ports. This header carries the **not-ported
+// inventory**, which the stage's brief requires to be written out per case
+// rather than left implicit. The chain-level, de-duplicated roll-up of every
+// stage's deviations is `docs/porting-deviations.zh-CN.md`.
 //
-// **1. The `llm-streaming` runtime is a seam.** `LlmSeam::stream` answers a
-// whole request with a whole chunk array (`agent.mbt` header), so the specs
-// that assert *stream settlement* — which chunks reached the durable
-// `assistant/message`, how a failed attempt is abandoned before a retry, how a
-// throw inside the stream is normalized onto the turn boundary — have no
-// observable intermediate state to assert: `loop.spec.ts:63`, `:110`, `:139`,
+// # 1. The three files the brief names, case by case
+//
+// The brief excludes three spec files by name and requires a stated reason for
+// each. Nothing in this stage's suites referenced them before this revision,
+// which is what the gate flagged; they are enumerated here.
+//
+// ## `tests/resume.spec.ts` (44 cases)
+//
+// **Ported (6).** `:136` "createAgent uses the caller-supplied sessionId" →
+// `persistence_test.mbt`; `:565` "createAgent works without meta (no cwd)";
+// `:574` "resume of a session with no cwd carries an undefined cwd header";
+// `:592` "agent/created fires 'startup' … 'resume'"; `:972` "resume reloads a
+// persisted session: history + turn numbering continue, no duplicate seqs";
+// `:1009` "resume rejects when session persistence is not configured" →
+// `persistence_test.mbt`'s `index.ts:859` case.
+//
+// **Not ported (38), by reason.**
+//
+// (a) *The unported package decides the outcome (20).* `:155` "a created agent
+// stores its seed and live turn durably through its handle"; `:185` "a
+// rejecting final writer close releases the registries, then rejects disposal";
+// `:213` "combines a machine-teardown failure with a close failure into one
+// rejection"; `:233` "agent dispose releases write ownership of its stored
+// session"; `:251` "a stored-session create failure rolls the fresh identity
+// back"; `:266` "a seed append failure closes the fresh write handle and
+// rethrows"; `:293` "a setup failure before publication leaves no stored
+// residue"; `:315` "rollback swallows a rejecting handle close after a prepare
+// failure"; `:341` "a reentrant abort during preparation swallows a rejecting
+// handle close"; `:376` "config create rollback swallows a rejecting close
+// after a publish failure"; `:405` "a seed append failure swallows a rejecting
+// handle close"; `:429` "a resume read failure swallows a rejecting handle
+// close during rollback"; `:451` "resume cannot crash-repair a turn owned by a
+// live agent"; `:472` "resume appends interrupted-turn closers durably through
+// the handle"; `:497` "resume closes an interrupted tool call durably";
+// `:536` "resume over a torn physical tail continues from the committed
+// prefix"; `:676` "a resumed session stores its repair suffix durably before
+// publication"; `:698` "successful resume disposal retires its caller-owned
+// transaction effects"; `:901` "resume of a forked session preserves the
+// lineage…"; `:1266` "a failing exact-id restore over an existing artifact stays
+// loud". Each asserts what a *real* `dsh-session-persistence` backend does with
+// write ownership, leases, a torn physical tail, or artifact layout. The brief
+// says that package is not ported, and `FakePersistence` asserting its own
+// behavior would prove nothing about the loop. The loop's *half* of the
+// rollback contract is asserted where it lives: `:233`'s handle close by
+// `persistence_test.mbt`'s `index.ts:731` case, the rest by the rejecting-setup
+// and non-absence-open cases below.
+//
+// (b) *The caller-abort channel is dropped (10).* `:117`, `:1028`, `:1053`,
+// `:1077`, `:1095`, `:1120`, `:1160`, `:1186`, `:1211`, `:1240`. Every one
+// drives a caller `AbortSignal` into `create`/`resume` — a pre-aborted signal,
+// a non-`Error` abort reason, an abort landing mid-open, a caller signal that
+// aborts itself from inside `setup`. `CreateAgentOptions`/`ResumeAgentOptions`
+// carry no signal in this port (stage 5's decision, restated in `loop.mbt`'s
+// header), so there is no channel for these to reject through.
+//
+// (c) *A pending asynchronous step the port completes before returning (3).*
+// `:769` "owner unload aborts resume setup and cannot publish after the
+// callback settles"; `:804` "owner unload aborts a never-settling persistence
+// open"; `:859` "AgentLoop unload aborts a never-settling persistence open and
+// awaits wrapper settlement". All three need an operation that is still in
+// flight when an unload lands; the port's lifecycle is synchronous end to end.
+//
+// (d) *Not representable (2).* `:614` "resume awaits setup while unpublished,
+// then publishes a fully composed world in order" — the ordering is asserted
+// through a promise chain the port does not have; `:940` is `skipIf(win32)` and
+// its subject is a platform-specific temp-file path.
+//
+// (e) *The loop's half is ported at its equivalent site (3).* `:145`
+// "createAgent rejects a duplicate identity without orphaning a session" →
+// `scope_lifecycle_test.mbt`'s `:657` case; `:714` "resume setup rejection
+// publishes nothing, unwinds, and releases the identity" and `:742` "resume
+// setup commit rejection publishes nothing and releases the identity" →
+// `scope_lifecycle_test.mbt`'s `:884` rejecting-setup case plus `loop.mbt`'s
+// `initialize_agent` rollback, which both paths share.
+//
+// ## `tests/config-session-id.spec.ts` (15 rows; `:328` is two cases)
+//
+// **Ported or covered by an equivalent case (9).** `:53` "applies launcher
+// identities by configured id without changing unmatched entries" →
+// `index.ts:284` case below; `:75` "rejects an empty exact id before publishing
+// an agent" → `persistence_test.mbt`; `:84` "accepts one exact fresh id and
+// rejects it alongside a resume id" → the accepting half by the `index.ts:284`
+// case, the conflicting half by the `index.ts:341` case; `:105` "rejects
+// duplicate exact ids before asynchronous configured startup" → the `:341`
+// case; `:235` "contains a configured fresh-create failure without persistence"
+// → `persistence_test.mbt`; `:256` "contains an exact-id persistence open
+// failure" → `persistence_test.mbt`'s `index.ts:494` case; `:384`
+// "config-driven create uses a fresh `${id}-session-<uuid>` per run" →
+// `persistence_test.mbt` (the token is a counter, declared); `:432`
+// "config-driven resumeSessionId continues a persisted session" →
+// `persistence_test.mbt`; `:479` "config-driven resume of a missing session is
+// contained" → `persistence_test.mbt`, run in the spec's own loop-first order.
+//
+// **Not ported (7), by reason.**
+//
+// (a) *A fiber-level reload overlapping a live lifecycle (3).* `:124` "restores
+// a materialized exact id across an AgentLoop-only reload"; `:153` "waits for a
+// draining exact-id lifecycle during an overlapping reload"; `:200` "cancels an
+// exact-id reload while the prior lifecycle is still draining". All three make
+// a second loop overlap the first's teardown. The port's teardown is
+// synchronous, so `wait_for_draining_configured_identity` has nothing left to
+// await — stated at that function and in `loop.mbt`'s header.
+//
+// (b) *The failure has no representable shape (2).* `:292` "contains startup
+// and observer failures whose string coercion throws" — the port renders
+// failures through `error_chain`, which cannot throw; `:328` "abandons an
+// exact-id open that later resolves/rejects when AgentLoop disposal starts" —
+// there is no pending open to abandon.
+//
+// (c) *The port exposes no assertion surface for it (2).* `:362` "identity-nests
+// the deferred resume fiber under its labeled owner effect" — the `ctx.inject`
+// fiber carries the name `agentLoop.resume(<id>)` but the port has no nesting
+// introspection to assert against; `:507` "suppresses the configured-restore
+// failure report once the loop is disposed" — needs the failure to land after
+// disposal, and a synchronous configured startup has already settled by then.
+//
+// ## `tests/shutdown-drain.spec.ts` (1 case × 2 mount orders)
+//
+// `:54` runs `:52` "persists buffered turn events without an explicit flush
+// before dispose" under `describe.each(['backend-first', 'loop-first'])`. Not
+// ported, in either order, because the assertion is about the *backend's*
+// buffered write path surviving root shutdown — that is the unported package's
+// durability, and no stage ports it. The **`loop-first` mount ordering is
+// expressible now** and is what `persistence_test.mbt`'s "a backend mounted
+// after the loop is visible to later lifecycles" exercises; what that test does
+// not and cannot claim is the buffered-write durability the spec is about.
+//
+// # 2. `agent.spec.ts` and the other service-level suites
+//
+// `agent_test.mbt`'s header states the division: `loop.spec.ts`,
+// `agent.spec.ts`, `cancel.spec.ts`, `interception.spec.ts` and the rest drive
+// the `AgentLoop` service, so they belong to this stage. An earlier revision of
+// this header claimed the remaining `agent.spec.ts` cases were "already ported
+// by stage 11" — that was wrong, and this is the corrected statement.
+//
+// **`agent.spec.ts` (9 cases).** Ported here: `:31` "idle inject() durably
+// stages context without opening a turn" (with `loop.spec.ts:959`'s case);
+// `:44` "inject() preserves an explicitly empty plugin source"; `:55` "emits
+// exact inserted, claimed, and discarded inbox messages"; `:103` "steer() while
+// idle becomes a woken prompt turn"; `:115` "emits one running and idle
+// transition for one completed turn"; `:153` "contains a throwing status
+// listener on both transitions".
+//
+// Not ported (3):
+//
+// - `:93` "idle inject() rejects invalid input before enqueue". The refusal is
+//   the payload's JSON-serializability; the port's `@llm.Message` is a typed
+//   value, so the invalid input the spec constructs cannot be built.
+// - `:129` "whenIdle() resolves immediately without active work" and `:138`
+//   "whenIdle() waits for active work until explicit cancellation". `:129` has
+//   no assertion a synchronous driver can fail (an empty implementation passes
+//   it), so it is dropped rather than kept as a test that proves nothing, and
+//   `:138` — the case that would falsify the degradation — has no state to
+//   observe: `when_idle` is the identity because the driver has already
+//   quiesced when it returns (`agent/types.mbt`'s `when_idle` doc, `agent.mbt`'s
+//   synchronous-driver note).
+//
+// **`loop.spec.ts`'s remaining groups (unchanged from the first delivery).**
+//
+// Group 1 — *the `llm-streaming` runtime is a seam.* `LlmSeam::stream` answers a
+// whole request with a whole chunk array, so the specs asserting stream
+// settlement have no intermediate state to observe: `:63`, `:110`, `:139`,
 // `:172`, `:198`, `:227`, `:848`, `:1516`, `:1580`, `:1712`;
 // `request-error.spec.ts`, `request-freeze.spec.ts` and
 // `request-reconstruction.spec.ts` in their entirety, whose subject is the
-// adapter/`PreparedLlmCall` surface (`agent.ts:391`, `:542`) that no stage of
-// this chain ports.
+// adapter/`PreparedLlmCall` surface (`agent.ts:391`, `:542`). The seam's own
+// drops — including `stream`'s missing signal — are declared in `agent.mbt`'s
+// header.
 //
-// **2. The abort windows are promise interleavings.** A cancel that lands
-// between two `await`s — mid-stream, in the stopping window, between a claim
-// and its step — has no instant to land on in a synchronous driver, which is
-// the degradation `loop.mbt`'s header states. The listener-driven cancels *are*
-// reachable and are ported (`cancel_loop_test.mbt`); the timing-driven ones —
-// `loop.spec.ts:906`, `:931`, `:1005`, `:1130`, `:1232`, `:1739`,
-// `cancel.spec.ts:77`, `:105`, `:131`, `:156`, `:178`, `:202`, `:223`, `:246`,
-// `:265`, `:294`, `:313`, `:348`, `:386`, `:407`, `:462`, `:577`, `:602`,
-// `:626`, `:661`, `:688`, `:706`, `:736`, `:772`, `:801`, `:824`, `:855`,
+// Group 2 — *abort windows are promise interleavings.* A cancel that lands
+// between two `await`s has no instant to land on in a synchronous driver. The
+// listener-driven cancels *are* reachable and are ported (`cancel_loop_test.mbt`);
+// the timing-driven ones — `loop.spec.ts:906`, `:931`, `:1005`, `:1130`,
+// `:1232`, `:1739`, `cancel.spec.ts:77`, `:105`, `:131`, `:156`, `:178`, `:202`,
+// `:223`, `:246`, `:265`, `:294`, `:313`, `:348`, `:386`, `:407`, `:462`, `:577`,
+// `:602`, `:626`, `:661`, `:688`, `:706`, `:736`, `:772`, `:801`, `:824`, `:855`,
 // `:878`, `:906`, `:953`, `:975` — are not.
 //
-// **3. The subject belongs to another stage.** A case whose assertions are
-// about the render pipeline, the runtime-context projection, or tool-call
-// batching is ported by the stage that owns that part: `loop.spec.ts:512`,
-// `:536`, `:552`, `:591`, `:618`, `:638` (system-prompt, stage 4);
-// `loop.spec.ts:672`, `:730`, `:765`, `:799`, `:823` (`runtime-context.ts`,
-// stage 11); the tool-order cases (system-prompt's `orders.mbt`, reached
-// through the service — ported in `tool_order_test.mbt` because the loop's
-// config surface is what they exercise). The remaining `loop.spec.ts` and
-// `agent.spec.ts` cases assert `ReactLoopAgent` behavior that stage 11 already
-// ports in `agent_test.mbt`; the loop reaches that class through exactly the
-// same `LoopDeps` (`loop.mbt:prepare`), and what is *unique* to the loop — the
-// construction path, the registries, the scope, the teardown — is what the
-// cases below and `scope_lifecycle_test.mbt` cover.
+// Group 3 — *the subject belongs to another stage.* `loop.spec.ts:512`, `:536`,
+// `:552`, `:591`, `:618`, `:638` (system-prompt, stage 4); `:672`, `:730`,
+// `:765`, `:799`, `:823` (`runtime-context.ts`, stage 11). The tool-order cases
+// are ported in `tool_order_test.mbt` because the loop's config surface is what
+// they exercise.
 //
 // The maintenance cases (`loop.spec.ts:317`, `:336`, `:367`, `:388`, `:412`)
-// belong to group 1's neighbouring degradation: `runMaintenance` is synchronous
-// and cannot overlap a turn, so the refusals they assert cannot arise.
+// sit beside group 1: `runMaintenance` is synchronous and cannot overlap a turn,
+// so the refusals they assert cannot arise.
 //
 // `scope-lifecycle.spec.ts`'s unload-timing cases (`:92`, `:131`, `:184`,
 // `:455`, `:487`, `:542`, `:570`, `:594`, `:745`, `:790`, `:840`, `:1073`,
 // `:1087`, `:1118`, `:1149`, `:1052`) are group 2: they land an unload in the
-// middle of an asynchronous setup or scope minting that the port completes
-// before returning.
+// middle of an asynchronous setup or scope minting the port completes before
+// returning.
 //
-// # Why `create` and not `ctx.agentLoop.create`
+// # 3. Why `create` and not `ctx.agentLoop.create`
 //
 // The specs reach the service through `await ctx.agentLoop.create(...)`
 // (`tool-order.spec.ts:63`). The port's service is resolved by name and the
 // handle is the value the host wrapped (`AgentLoop::from_context`), so the
 // call is `harness.service.create(...)` — the same method, reached through the
 // same service lookup.
+//
 
 ///|
 /// The id one loop-level case creates its agent under.
@@ -160,20 +308,20 @@ test "round-trips tool calls: model requests tool → executes → result in nex
   let seen = harness.llm.seen()
   assert_eq(seen.length(), 2)
   assert_eq(seen[0].tool_names, ["echo"])
-  // The second request carries the tool result the first call produced.
-  assert_true(
-    match turn_end_reason(agent.session()) {
-      Some(@session.Completed) => true
-      _ => false
-    },
-  )
+  // The second request carries the tool result the first call produced:
+  // `loop.spec.ts:497-505` asserts the result reaches the model, not merely
+  // that a `tool/result` event exists. The fixture's `echo` tool answers with
+  // its own name, so that is what the model must have been shown.
+  assert_eq(seen[1].tool_result_texts, ["echo"])
+  assert_eq(seen[0].tool_result_texts, [])
+  assert_eq(turn_end_reason(agent.session()), Some(@session.Completed))
   let types = event_types(agent.session())
   assert_true(types.contains("tool/call"))
   assert_true(types.contains("tool/result"))
 }
 
 ///|
-/// Source: `loop.ts:422-424` and `loop.spec.ts:512` — the three prompt
+/// Source: `index.ts:422-424` and `loop.spec.ts:512` — the three prompt
 /// variables the loop owns resolve against the agent being assembled for.
 test "resolves the provider, model, and cwd prompt variables (index.ts:422)" {
   let harness = loop_harness(prompt_config={
@@ -469,18 +617,6 @@ test "emits one running and one idle transition for a completed turn (agent.spec
 }
 
 ///|
-/// Source: `agent.spec.ts:129` — "whenIdle() resolves immediately without
-/// active work".
-test "whenIdle on an idle agent resolves immediately (agent.spec.ts:129)" {
-  let harness = loop_harness()
-  let agent = loop_create(harness, "when-idle", options=mock_options())
-  // A synchronous driver has already quiesced by the time it returns, so the
-  // call is the identity (`agent/types.mbt` doc for `when_idle`).
-  (agent.driver().when_idle)()
-  assert_eq(agent.status(), @agent.Idle)
-}
-
-///|
 /// Source: `loop.spec.ts:1290` — "surfaces max-tokens as the turn-end reason
 /// when the last step is cut off".
 test "surfaces max-tokens as the turn-end reason when the last step is cut off (loop.spec.ts:1290)" {
@@ -522,21 +658,29 @@ test "agent/pre-step fires once per proposed step before it opens (loop.spec.ts:
 test "agent/turn-stopping can steer another step (loop.spec.ts:1085)" {
   let harness = loop_harness()
   let agent = loop_create(harness, "turn-stopping", options=mock_options())
-  let observed : Array[Int] = []
-  // Latch after the first steering: the stopping edge fires again whenever the
-  // extended turn is about to close, so an unlatched listener would keep the
-  // turn alive against a script that has nothing left to answer with.
+  // Every stopping edge records its turn. Latching the *steer* keeps the turn
+  // alive against a script with nothing left to answer with, but the recording
+  // is not latched: the assertion below is over what the listener actually saw.
+  let stopping_turns : Array[Int] = []
+  let stopping_signals_aborted : Array[Bool] = []
   let steered : Ref[Bool] = { val: false, }
   let _ = harness.agents.on_serial(
     fn(subject, event) {
       match event {
-        @agent.TurnStopping(_) =>
+        @agent.TurnStopping(turn, signal) => {
+          stopping_turns.push(turn)
+          // `agent/turn-stopping` carries the turn's own signal
+          // (`runtime-types.ts:381`), so the listener can read the boundary it
+          // is being asked about. The listener itself cannot assert (its
+          // signature is total), so it records and the case asserts.
+          stopping_signals_aborted.push(signal.is_aborted())
           if !steered.val {
             steered.val = true
             (subject.driver().steer)(user_message("[loop again]")) catch {
               _ => ()
             }
           }
+        }
         @agent.Created(_) => ()
       }
       Ok(())
@@ -546,7 +690,25 @@ test "agent/turn-stopping can steer another step (loop.spec.ts:1085)" {
   harness.llm.push(text_response("first"))
   harness.llm.push(text_response("second"))
   loop_followup(harness, agent, "go")
-  assert_eq(observed, [])
+  // The stopping edge ran at least once, and every time it ran it was turn 1's
+  // boundary: the steer extended the open turn rather than opening another.
+  assert_true(stopping_turns.length() > 0)
+  let mut same_turn = true
+  for turn in stopping_turns {
+    if turn != 1 {
+      same_turn = false
+    }
+  }
+  assert_true(same_turn)
+  // The signal the payload carried was the live turn's: an aborted one would
+  // mean the boundary was reported after cancellation.
+  let mut all_live = true
+  for aborted in stopping_signals_aborted {
+    if aborted {
+      all_live = false
+    }
+  }
+  assert_true(all_live)
   assert_eq(harness.llm.seen().length(), 2)
   assert_eq(turn_end_reason(agent.session()), Some(@session.Completed))
   // Both responses landed in the same turn: the steer did not open a new one.
@@ -626,4 +788,168 @@ test "a launcher resume identity replaces the configured keys (index.ts:284)" {
   )
   assert_eq(agents[0].session_id, None)
   assert_eq(agents[0].resume_session_id, Some(loop_agent_id("launcher-resume")))
+}
+
+///|
+/// Source: `agent.ts:291-293` — a rejected proposal assigns the blocked ending
+/// and returns from `turn()` itself, so `:345`'s
+/// `if (!this.inbox.hasPending) return false` is skipped and queued work is not
+/// claimed by a turn that never opened a step.
+test "a rejected proposal ends the turn without claiming queued work (interception.spec.ts:368)" {
+  let harness = loop_harness()
+  let agent = loop_create(harness, "rejected", options=mock_options())
+  let _ = harness.agents.on_pre_step(
+    fn(_agent, _payload, _next) { @agent.Reject },
+    harness.ctx,
+  )
+  harness.llm.push(text_response("never sent"))
+  // Queue two prompts without waking, then wake once: the single turn the
+  // driver opens must claim the first and leave the second where it is.
+  (agent.driver().send)(user_message("first"), @session.NextTurn, false)
+  (agent.driver().send)(user_message("second"), @session.NextTurn, false)
+  loop_followup(harness, agent, "wake")
+  let types = event_types(agent.session())
+  assert_eq(types.filter(fn(name) { name == "turn/start" }).length(), 1)
+  assert_eq(types.filter(fn(name) { name == "turn/end" }).length(), 1)
+  assert_eq(turn_end_reason(agent.session()), Some(@session.Blocked))
+  assert_eq(harness.llm.seen().length(), 0)
+  // Two of the three queued prompts survive: the rejected turn claimed only
+  // its own.
+  assert_eq(agent.inbox().next_turn().length(), 2)
+}
+
+///|
+/// Source: `agent.ts:580-582` — the `series` arm logs `reason: 'series'` and
+/// writes **no** `startsSeries`, while the `change` arm above it
+/// (`:575-579`) does write one when the step asked for a new series. The flag
+/// is "absent means false" (`session/types.mbt:37`), so the port writes `false`
+/// and the durable payload matches TS.
+test "an unchanged header with a requested series logs the series reason (agent.ts:580)" {
+  let harness = loop_harness()
+  loop_register_tool(harness, "echo")
+  let agent = loop_create(harness, "series", options=mock_options())
+  let _ = harness.agents.on_pre_step(
+    fn(_agent, payload, next) {
+      if payload.step == 2 {
+        // The second step asks for a new series without changing the header, so
+        // the `series` arm is the one that logs.
+        @agent.Enter({
+          messages: [user_message("[series context]")],
+          starts_request_series: true,
+        })
+      } else {
+        next()
+      }
+    },
+    harness.ctx,
+  )
+  harness.llm.push(tool_response("call-1", "echo", "{}"))
+  harness.llm.push(text_response("done"))
+  loop_followup(harness, agent, "go")
+  let headers : Array[(@session.RequestHeaderReason, Bool)] = []
+  for event in agent.session().snapshot_events() {
+    match event.data {
+      @session.RequestHeader(data) =>
+        headers.push((data.reason, data.starts_series))
+      _ => ()
+    }
+  }
+  assert_eq(headers.length(), 2)
+  assert_eq(headers[0], (@session.Initial, false))
+  assert_eq(headers[1], (@session.Series, false))
+}
+
+///|
+/// Source: `agent.spec.ts:44` — "inject() preserves an explicitly empty plugin
+/// source". The plugin label is data, so an empty one survives the durable
+/// round trip rather than being normalized away.
+test "inject preserves an explicitly empty plugin source (agent.spec.ts:44)" {
+  let harness = loop_harness()
+  let agent = loop_create(harness, "empty-source", options=mock_options())
+  (agent.driver().inject)(plugin_message("", "[unattributed]"))
+  let pending = agent.inbox().next_step()
+  assert_eq(pending.length(), 1)
+  assert_eq(pending[0].source, @llm.Plugin("", @llm.Undeclared))
+}
+
+///|
+/// Source: `agent.spec.ts:55` — "emits exact inserted, claimed, and discarded
+/// inbox messages". The notification bus reports the message itself at each
+/// inbox boundary.
+test "reports inserted, claimed, and discarded inbox messages (agent.spec.ts:55)" {
+  let harness = loop_harness()
+  let agent = loop_create(harness, "inbox-notes", options=mock_options())
+  let staged = plugin_message("plugin-x", "[staged]")
+  (agent.driver().inject)(staged)
+  assert_true(
+    match harness.notes {
+      [@agent.InboxInserted(message)] => message.id == staged.id
+      _ => false
+    },
+  )
+  // The next turn claims it, and the claim is reported.
+  harness.llm.push(text_response("hello"))
+  loop_followup(harness, agent, "go")
+  let mut claimed = false
+  for notification in harness.notes {
+    match notification {
+      @agent.InboxClaimed(message, _) =>
+        if message.id == staged.id {
+          claimed = true
+        }
+      _ => ()
+    }
+  }
+  assert_true(claimed)
+  // An idle clear discards the current pending work, and that is reported too.
+  let discarded = plugin_message("plugin-y", "[discard me]")
+  (agent.driver().inject)(discarded)
+  (agent.driver().cancel)(@session.User, @agent.CancelOptions::discard_inbox())
+  let mut seen_discarded = false
+  for notification in harness.notes {
+    match notification {
+      @agent.InboxDiscarded(message) =>
+        if message.id == discarded.id {
+          seen_discarded = true
+        }
+      _ => ()
+    }
+  }
+  assert_true(seen_discarded)
+}
+
+///|
+/// Source: `agent.spec.ts:103` — "steer() while idle becomes a woken prompt
+/// turn". Steering is step-boundary input, but an idle driver has no open step,
+/// so it opens a turn rather than waiting for one.
+test "steer while idle becomes a woken prompt turn (agent.spec.ts:103)" {
+  let harness = loop_harness()
+  let agent = loop_create(harness, "idle-steer", options=mock_options())
+  harness.llm.push(text_response("steered"))
+  (agent.driver().steer)(user_message("[steer]"))
+  assert_eq(harness.llm.seen().length(), 1)
+  assert_eq(turn_end_reason(agent.session()), Some(@session.Completed))
+  assert_eq(agent.status(), @agent.Idle)
+}
+
+///|
+/// Source: `agent.spec.ts:153` — "contains a throwing status listener on both
+/// transitions". A listener that refuses is contained: the lifecycle still
+/// reaches `idle` and the turn still completes.
+test "contains a refusing status listener on both transitions (agent.spec.ts:153)" {
+  let harness = loop_harness()
+  let agent = loop_create(harness, "throwing-status", options=mock_options())
+  let _ = harness.agents.on_notification(
+    fn(_agent, notification) {
+      match notification {
+        @agent.Status(_) => Err("status listener refused")
+        _ => Ok(())
+      }
+    },
+    harness.ctx,
+  )
+  harness.llm.push(text_response("hello"))
+  loop_followup(harness, agent, "go")
+  assert_eq(agent.status(), @agent.Idle)
+  assert_eq(turn_end_reason(agent.session()), Some(@session.Completed))
 }

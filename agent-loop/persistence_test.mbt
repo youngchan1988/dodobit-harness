@@ -50,6 +50,12 @@ fn FakePersistence::seed(
 }
 
 ///|
+/// Whether this backend holds a stored identity.
+fn FakePersistence::holds(self : FakePersistence, id : String) -> Bool {
+  self.log.contains(id)
+}
+
+///|
 /// The stored log for one identity, or `[]`.
 fn FakePersistence::events(
   self : FakePersistence,
@@ -191,6 +197,12 @@ test "renders the persistence refusals with the TS messages (errors.ts:12)" {
   assert_eq(
     @agent_loop.SessionPersistenceError::SessionReadOnlyError(id, "append").message(),
     "session \"missing\": append is not available on a read handle",
+  )
+  // `errors.ts:68-77` — the closed-handle refusal names the refused operation,
+  // which is why the variant carries it.
+  assert_eq(
+    @agent_loop.SessionPersistenceError::SessionHandleClosedError(id, "append").message(),
+    "session \"missing\": append on a closed handle",
   )
 }
 
@@ -345,4 +357,320 @@ test "config restore reports a non-absence backend failure (index.ts:494)" {
     harness.warnings[0].contains("is already owned by an active write handle"),
   )
   assert_true(harness.sessions.get(id) is None)
+}
+
+///|
+/// Source: `index.ts:430` / `:859` and `shutdown-drain.spec.ts:54`'s
+/// `loop-first` ordering — every read of the persistence service is a call-site
+/// `ctx.get`, so a backend mounted *after* the loop constructed is visible to
+/// every later lifecycle.
+test "a backend mounted after the loop is visible to later lifecycles (index.ts:430)" {
+  let backend = FakePersistence::new()
+  let harness = loop_harness()
+  let id = loop_agent_id("late-mount")
+  // Before the mount there is no backend, which is the `:859` refusal.
+  assert_eq(
+    persistence_refusal(fn() raise {
+      harness.agents.resume_agent(@agent.ResumeAgentOptions::of(id))
+    }),
+    "cannot resume: session persistence is not configured (load a dsh-session-persistence backend)",
+  )
+  harness.mount_persistence(backend.backend())
+  // The same call now resolves the backend, because the lookup happens at the
+  // call site rather than in the constructor.
+  let scratch = @session.SessionStore::new()
+  let stored = scratch.create(id~)
+  let _ = stored.append(@session.TurnStart({ turn: 1, }))
+  let _ = stored.append(
+    @session.TurnEnd({ turn: 1, reason: @session.Completed, }),
+  )
+  backend.seed(
+    id,
+    stored.header,
+    @session.session_log_offset(0).unwrap(),
+    stored.snapshot_events(),
+  )
+  let handle = harness.agents.resume_agent(@agent.ResumeAgentOptions::of(id))
+  assert_eq(handle.agent().id().value, "late-mount")
+  // A plain create takes the write path the same live lookup opened.
+  let _ = loop_create(harness, "late-created", options=mock_options())
+  assert_true(backend.holds("late-created"))
+}
+
+///|
+/// Source: `resume.spec.ts:136` — "createAgent uses the caller-supplied
+/// sessionId (not `${id}-session`)". The factory path takes the identity it is
+/// handed; only the config-driven path mints one.
+test "createAgent uses the caller-supplied sessionId (resume.spec.ts:136)" {
+  let harness = loop_harness()
+  let handle = loop_create_via_factory(harness, "caller-supplied")
+  assert_eq(handle.agent().id().value, "caller-supplied")
+  assert_eq(handle.agent().session().id().value, "caller-supplied")
+  // The generated identity the config path mints does not exist.
+  assert_true(
+    harness.sessions.get(@session.session_id("main-session-fresh-1")) is None,
+  )
+}
+
+///|
+/// Source: `resume.spec.ts:592` — "agent/created fires 'startup' for createAgent
+/// and 'resume' for resume()".
+test "agent/created reports startup for a create and resume for a resume (resume.spec.ts:592)" {
+  let backend = FakePersistence::new()
+  let harness = loop_harness(persistence=backend.backend())
+  let sources : Array[@agent.SessionStartSource] = []
+  let _ = harness.agents.on_serial(
+    fn(_agent, event) {
+      match event {
+        @agent.Created(source) => sources.push(source)
+        @agent.TurnStopping(_, _) => ()
+      }
+      Ok(())
+    },
+    harness.ctx,
+  )
+  let _ = loop_create_via_factory(harness, "start-sess")
+  assert_eq(sources, [@agent.Startup])
+  // A stored identity for the resume half.
+  let id = loop_agent_id("resumed-sess")
+  let scratch = @session.SessionStore::new()
+  let stored = scratch.create(id~)
+  let _ = stored.append(@session.TurnStart({ turn: 1, }))
+  let _ = stored.append(
+    @session.TurnEnd({ turn: 1, reason: @session.Completed, }),
+  )
+  backend.seed(
+    id,
+    stored.header,
+    @session.session_log_offset(0).unwrap(),
+    stored.snapshot_events(),
+  )
+  let _ = harness.agents.resume_agent(@agent.ResumeAgentOptions::of(id))
+  assert_eq(sources, [@agent.Startup, @agent.Resume])
+}
+
+///|
+/// Source: `config-session-id.spec.ts:384` — "config-driven create uses a fresh
+/// `${id}-session-<uuid>` per run (restart-safe)". The port's token is a
+/// counter rather than a uuid (`loop.mbt` header), so the *pattern* differs and
+/// is declared; what the case protects is that a second run over the same
+/// config mints a different identity rather than colliding with the first.
+test "config-driven create mints a fresh session identity per run (config-session-id.spec.ts:384)" {
+  let config : @agent_loop.AgentLoopConfig = {
+    max_parallel_tool_calls: None,
+    agents: [@agent_loop.ConfiguredAgent::new(id="cfg", options=mock_options())],
+  }
+  let first = loop_harness(config~)
+  let first_live = first.sessions.list()
+  assert_eq(first_live.length(), 1)
+  let first_id = first_live[0].id().value
+  assert_true(first_id.contains("cfg-session-"))
+  // The config label itself is not an identity the loop publishes.
+  assert_true(first.sessions.get(@session.session_id("cfg")) is None)
+  let second = loop_harness(config~)
+  let second_live = second.sessions.list()
+  assert_eq(second_live.length(), 1)
+  // A fresh identity per run: a fixed `${id}-session` would collide here.
+  assert_true(second_live[0].id().value != first_id)
+}
+
+///|
+/// Source: `config-session-id.spec.ts:432` — "config-driven resumeSessionId
+/// continues a persisted session". The deferred arm runs through `ctx.inject`
+/// (`index.ts:444-454`), so the mounted backend is what makes it runnable.
+test "config-driven resumeSessionId continues a persisted session (config-session-id.spec.ts:432)" {
+  let backend = FakePersistence::new()
+  let id = loop_agent_id("cfg-persisted")
+  let scratch = @session.SessionStore::new()
+  let stored = scratch.create(id~)
+  let _ = stored.append(@session.TurnStart({ turn: 1, }))
+  let _ = stored.append(
+    @session.TurnEnd({ turn: 1, reason: @session.Completed, }),
+  )
+  backend.seed(
+    id,
+    stored.header,
+    @session.session_log_offset(0).unwrap(),
+    stored.snapshot_events(),
+  )
+  let harness = loop_harness(
+    config={
+      max_parallel_tool_calls: None,
+      agents: [
+        @agent_loop.ConfiguredAgent::new(
+          id="cfg",
+          resume_session_id=id,
+          options=mock_options(),
+        ),
+      ],
+    },
+    persistence=backend.backend(),
+  )
+  assert_true(harness.agents.get(id) is Some(_))
+  // The resumed session carries the stored prefix plus the seed-end marker.
+  assert_eq(event_types(loop_session_value(harness, id)), [
+    "turn/start", "turn/end", "session/end-seed",
+  ])
+}
+
+///|
+/// The live session for one id, or a loud failure.
+fn loop_session_value(
+  harness : LoopHarness,
+  id : @session.SessionId,
+) -> @session.Session {
+  match harness.sessions.get(id) {
+    Some(session) => session
+    None => abort("the loop did not leave a live session")
+  }
+}
+
+///|
+/// Source: `config-session-id.spec.ts:75` — "rejects an empty exact id before
+/// publishing an agent". The refusal is the zod `min(1)` message (`:368`), which
+/// the port states in its own validation because it has no declarative schema.
+test "rejects an empty exact session id before publishing (config-session-id.spec.ts:75)" {
+  let refused = loop_harness_try(config={
+    max_parallel_tool_calls: None,
+    agents: [
+      @agent_loop.ConfiguredAgent::new(id="main", session_id=loop_agent_id("")),
+    ],
+  })
+  assert_eq(refused, "expected string length >= 1")
+}
+
+///|
+/// Source: `resume.spec.ts:565` — "createAgent works without meta (no cwd)".
+test "createAgent works without meta and leaves cwd unset (resume.spec.ts:565)" {
+  let harness = loop_harness()
+  let handle = loop_create_via_factory(harness, "no-meta")
+  assert_eq(handle.agent().session().header.cwd, None)
+}
+
+///|
+/// Source: `resume.spec.ts:574` — "resume of a session with no cwd carries an
+/// undefined cwd header".
+test "resume of a session with no cwd carries no cwd header (resume.spec.ts:574)" {
+  let backend = FakePersistence::new()
+  let id = loop_agent_id("no-cwd")
+  let scratch = @session.SessionStore::new()
+  let stored = scratch.create(id~)
+  assert_eq(stored.header.cwd, None)
+  let _ = stored.append(@session.TurnStart({ turn: 1, }))
+  let _ = stored.append(
+    @session.TurnEnd({ turn: 1, reason: @session.Completed, }),
+  )
+  backend.seed(
+    id,
+    stored.header,
+    @session.session_log_offset(0).unwrap(),
+    stored.snapshot_events(),
+  )
+  let harness = loop_harness(persistence=backend.backend())
+  let handle = harness.agents.resume_agent(@agent.ResumeAgentOptions::of(id))
+  assert_eq(handle.agent().session().header.cwd, None)
+}
+
+///|
+/// Source: `resume.spec.ts:972` — "resume reloads a persisted session: history +
+/// turn numbering continue, no duplicate seqs". The resumed driver reads its
+/// turn counter out of the `turnBoundary` cell the stored log folds to
+/// (`agent.ts:108`), which is exactly what the loop registers at `index.ts:416`.
+test "resume continues turn numbering and sequence numbers (resume.spec.ts:972)" {
+  let backend = FakePersistence::new()
+  let id = loop_agent_id("continued")
+  let scratch = @session.SessionStore::new()
+  let stored = scratch.create(id~)
+  let _ = stored.append(@session.TurnStart({ turn: 1, }))
+  let _ = stored.append(
+    @session.TurnEnd({ turn: 1, reason: @session.Completed, }),
+  )
+  backend.seed(
+    id,
+    stored.header,
+    @session.session_log_offset(0).unwrap(),
+    stored.snapshot_events(),
+  )
+  let harness = loop_harness(persistence=backend.backend())
+  let handle = harness.agents.resume_agent(@agent.ResumeAgentOptions::of(id))
+  let agent = handle.agent()
+  harness.llm.push(text_response("resumed"))
+  loop_followup(harness, agent, "carry on")
+  // The stored turn was 1, so the live turn is 2 — the counter continued rather
+  // than restarting — and every sequence number is strictly increasing.
+  let turns : Array[Int] = []
+  let seqs : Array[Int] = []
+  for event in agent.session().snapshot_events() {
+    match event.data {
+      @session.TurnStart(data) => turns.push(data.turn)
+      _ => ()
+    }
+    seqs.push(event.seq.value)
+  }
+  assert_eq(turns, [1, 2])
+  let mut increasing = true
+  for index = 1; index < seqs.length(); index = index + 1 {
+    if seqs[index] <= seqs[index - 1] {
+      increasing = false
+    }
+  }
+  assert_true(increasing)
+}
+
+///|
+/// Source: `config-session-id.spec.ts:235` — "contains a configured fresh-create
+/// failure without persistence". A relative cwd fails session preparation
+/// (`session/session.mbt:299` validates the header's `cwd`), and the failure is
+/// reported rather than raised out of the constructor.
+test "contains a configured fresh-create failure without persistence (config-session-id.spec.ts:235)" {
+  let harness = loop_harness(config={
+    max_parallel_tool_calls: None,
+    agents: [
+      @agent_loop.ConfiguredAgent::new(
+        id="main",
+        cwd="relative",
+        options=mock_options(),
+      ),
+    ],
+  })
+  assert_eq(harness.agents.list().length(), 0)
+  assert_eq(harness.sessions.list().length(), 0)
+  assert_true(harness.warnings.length() == 1)
+  assert_true(harness.warnings[0].contains("config-driven restore"))
+  assert_true(harness.warnings[0].contains("absolute path"))
+}
+
+///|
+/// Source: `config-session-id.spec.ts:479` — "config-driven resume of a missing
+/// session is contained: logs a warning, no agent, no crash". The spec mounts
+/// the loop *before* the persistence backend, so the deferred `ctx.inject` arm
+/// (`index.ts:444-454`) is what runs — the ordering
+/// `shutdown-drain.spec.ts:54` calls `loop-first`.
+test "contains a config-driven resume of a missing session (config-session-id.spec.ts:479)" {
+  let backend = FakePersistence::new()
+  let missing = loop_agent_id("does-not-exist")
+  let harness = loop_harness(config={
+    max_parallel_tool_calls: None,
+    agents: [
+      @agent_loop.ConfiguredAgent::new(
+        id="main",
+        resume_session_id=missing,
+        options=mock_options(),
+      ),
+    ],
+  })
+  // Nothing happened at construction: with no backend the fiber never loads,
+  // and an un-runnable fiber reports nothing.
+  assert_eq(harness.warnings.length(), 0)
+  assert_eq(harness.agents.list().length(), 0)
+  // Mounting the backend afterwards runs the deferred resume, which fails
+  // because the identity is absent — contained as a report, not a crash.
+  harness.mount_persistence(backend.backend())
+  assert_true(harness.warnings.length() == 1)
+  assert_true(
+    harness.warnings[0].contains(
+      "config-driven resume of \"does-not-exist\" failed",
+    ),
+  )
+  assert_eq(harness.agents.list().length(), 0)
 }

@@ -5,7 +5,8 @@
 // cases here are the ones whose subject is the service rather than the driver:
 // scope tagging, ownership of the projection units, rollback when a lifecycle
 // step is refused, and the ordering a caller observes. The cases that depend on
-// real fiber-unload timing are listed in `loop_deviations_test.mbt`.
+// real fiber-unload timing are enumerated in `loop_test.mbt`'s file header,
+// which carries this stage's not-ported inventory.
 
 ///|
 /// Source: `scope-lifecycle.spec.ts:236` — "tags agent.ctx with the Agent scope
@@ -123,7 +124,7 @@ test "a refusing creation listener rolls the agent back (scope-lifecycle.spec.ts
     fn(_agent, event) {
       match event {
         @agent.Created(_) => Err("creation listener refused")
-        @agent.TurnStopping(_) => Ok(())
+        @agent.TurnStopping(_, _) => Ok(())
       }
     },
     harness.ctx,
@@ -169,7 +170,7 @@ test "setup runs before the creation announcement (scope-lifecycle.spec.ts:363)"
     fn(_agent, event) {
       match event {
         @agent.Created(_) => order.push("announce")
-        @agent.TurnStopping(_) => ()
+        @agent.TurnStopping(_, _) => ()
       }
       Ok(())
     },
