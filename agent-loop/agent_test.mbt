@@ -66,7 +66,7 @@ struct DriverRequest {
   assistant_texts : Array[String]
   /// The text of every tool result the request carried, so a case can assert
   /// that a tool the model asked for reaches the *next* request — the half of
-  /// `loop.spec.ts:497-505` that `message_count` alone cannot see.
+  /// `loop.spec.ts:497-504` that `message_count` alone cannot see.
   tool_result_texts : Array[String]
 }
 
@@ -553,22 +553,29 @@ test "notifies turn-stopping before closing a turn (agent.ts:317)" {
 }
 
 ///|
-/// Source: `agent.ts:298-301` — a wake whose message was cleared still owns
-/// the turn boundary but spends no model call.
-test "closes a no-step turn when the claimed input is empty (agent.ts:298)" {
+/// Source: `agent.ts:298-301` — "a removed waking message or an enter decision
+/// rewritten to empty still owns the initial turn boundary, but it spends no
+/// model call": the turn ends completed without opening a step.
+///
+/// The branch is reached by an `enter` decision that admits nothing, which is
+/// the shape the source names. An earlier revision of this case reached the
+/// *reject* branch instead and said so in a comment, which left `:298-301`
+/// uncovered at this level; the loop suite has the sibling case for
+/// `:291-293`.
+test "closes a no-step turn when the initial decision admits nothing (agent.ts:298)" {
   let harness = driver_harness(options=mock_options())
   harness.llm.push(text_response("never sent"))
   harness.agents.with_initiator(harness.agent, fn() raise {
-    // A pre-step listener that empties the step is the shape the spec drives;
-    // the port reaches the same branch by rejecting the step outright.
     let _ = harness.agents.on_pre_step(
-      fn(_agent, _payload, _next) { @agent.Reject },
+      fn(_agent, _payload, _next) {
+        @agent.Enter({ messages: [], starts_request_series: false, })
+      },
       harness.agent.ctx(),
     )
     harness.driver.followup(user_message("go"))
   })
   assert_eq(harness.llm.seen().length(), 0)
-  assert_eq(turn_end_reason(harness.session), Some(@session.Blocked))
+  assert_eq(turn_end_reason(harness.session), Some(@session.Completed))
   let kinds = event_types(harness.session)
   assert_eq(kinds.filter(fn(kind) { kind == "step/start" }).length(), 0)
   assert_eq(kinds.filter(fn(kind) { kind == "turn/end" }).length(), 1)

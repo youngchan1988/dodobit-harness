@@ -11,7 +11,8 @@
 // each. Nothing in this stage's suites referenced them before this revision,
 // which is what the gate flagged; they are enumerated here.
 //
-// ## `tests/resume.spec.ts` (44 cases)
+// ## `tests/resume.spec.ts` (45 declaration sites: 44 `it(` plus `:940`'s
+// `it.skipIf`, one case with a platform guard)
 //
 // **Ported (6).** `:136` "createAgent uses the caller-supplied sessionId" →
 // `persistence_test.mbt`; `:565` "createAgent works without meta (no cwd)";
@@ -21,66 +22,88 @@
 // `:1009` "resume rejects when session persistence is not configured" →
 // `persistence_test.mbt`'s `index.ts:859` case.
 //
-// **Not ported (38), by reason.**
+// **Not ported (39), by reason.**
 //
-// (a) *The unported package decides the outcome (20).* `:155` "a created agent
-// stores its seed and live turn durably through its handle"; `:185` "a
-// rejecting final writer close releases the registries, then rejects disposal";
-// `:213` "combines a machine-teardown failure with a close failure into one
-// rejection"; `:233` "agent dispose releases write ownership of its stored
-// session"; `:251` "a stored-session create failure rolls the fresh identity
-// back"; `:266` "a seed append failure closes the fresh write handle and
-// rethrows"; `:293` "a setup failure before publication leaves no stored
-// residue"; `:315` "rollback swallows a rejecting handle close after a prepare
-// failure"; `:341` "a reentrant abort during preparation swallows a rejecting
-// handle close"; `:376` "config create rollback swallows a rejecting close
-// after a publish failure"; `:405` "a seed append failure swallows a rejecting
-// handle close"; `:429` "a resume read failure swallows a rejecting handle
-// close during rollback"; `:451` "resume cannot crash-repair a turn owned by a
-// live agent"; `:472` "resume appends interrupted-turn closers durably through
-// the handle"; `:497` "resume closes an interrupted tool call durably";
-// `:536` "resume over a torn physical tail continues from the committed
-// prefix"; `:676` "a resumed session stores its repair suffix durably before
+// (a) *The unported package decides the outcome (22).* `:117` "normalizes a
+// non-`Error` resume publication failure for rollback and releases the write
+// handle" — the failure is injected from a `session/created` listener, and a
+// non-`Error` rejection has no carrier here because the port's failures are
+// typed; `:155` "a created agent stores its seed and live turn durably through
+// its handle"; `:185` "a rejecting final writer close releases the registries,
+// then rejects disposal"; `:213` "combines a machine-teardown failure with a
+// close failure into one rejection"; `:233` "agent dispose releases write
+// ownership of its stored session"; `:251` "a stored-session create failure
+// rolls the fresh identity back"; `:266` "a seed append failure closes the fresh
+// write handle and rethrows"; `:293` "a setup failure before publication leaves
+// no stored residue"; `:315` "rollback swallows a rejecting handle close after a
+// prepare failure"; `:341` "a reentrant abort during preparation swallows a
+// rejecting handle close"; `:376` "config create rollback swallows a rejecting
+// close after a publish failure"; `:405` "a seed append failure swallows a
+// rejecting handle close"; `:429` "a resume read failure swallows a rejecting
+// handle close during rollback"; `:451` "resume cannot crash-repair a turn owned
+// by a live agent"; `:472` "resume appends interrupted-turn closers durably
+// through the handle"; `:497` "resume closes an interrupted tool call durably";
+// `:536` "resume over a torn physical tail continues from the committed prefix";
+// `:676` "a resumed session stores its repair suffix durably before
 // publication"; `:698` "successful resume disposal retires its caller-owned
 // transaction effects"; `:901` "resume of a forked session preserves the
-// lineage…"; `:1266` "a failing exact-id restore over an existing artifact stays
+// lineage…"; `:940` "a pending idle inject() survives persist + resume without a
+// synthetic turn" — its `it.skipIf(win32)` guards the *fixture's* temp-file
+// path, not the subject, which is a persist+resume round trip through a real
+// backend; `:1266` "a failing exact-id restore over an existing artifact stays
 // loud". Each asserts what a *real* `dsh-session-persistence` backend does with
-// write ownership, leases, a torn physical tail, or artifact layout. The brief
-// says that package is not ported, and `FakePersistence` asserting its own
-// behavior would prove nothing about the loop. The loop's *half* of the
-// rollback contract is asserted where it lives: `:233`'s handle close by
-// `persistence_test.mbt`'s `index.ts:731` case, the rest by the rejecting-setup
-// and non-absence-open cases below.
+// write ownership, leases, a torn physical tail, persistence across a resume, or
+// artifact layout. The brief says that package is not ported, and
+// `FakePersistence` asserting its own behavior would prove nothing about the
+// loop. The loop's *half* of the rollback contract is asserted where it lives:
+// `:233`'s handle close by `persistence_test.mbt`'s `index.ts:731` case, the
+// rest by the rejecting-setup and non-absence-open cases below.
 //
-// (b) *The caller-abort channel is dropped (10).* `:117`, `:1028`, `:1053`,
-// `:1077`, `:1095`, `:1120`, `:1160`, `:1186`, `:1211`, `:1240`. Every one
-// drives a caller `AbortSignal` into `create`/`resume` — a pre-aborted signal,
-// a non-`Error` abort reason, an abort landing mid-open, a caller signal that
-// aborts itself from inside `setup`. `CreateAgentOptions`/`ResumeAgentOptions`
-// carry no signal in this port (stage 5's decision, restated in `loop.mbt`'s
-// header), so there is no channel for these to reject through.
+// (b) *The caller-abort channel is dropped (7).* `:1028` "rejects create() with
+// a pre-aborted signal, including a non-Error reason"; `:1053` "a non-Error
+// abort reason arriving during setup is wrapped for the caller"; `:1077`
+// "rejects when setup synchronously aborts its caller signal"; `:1095` "resume
+// with a pre-aborted caller signal rejects out of the load race"; `:1120` "an
+// abort landing between crash repair and publication refuses resume,
+// normalized"; `:1160` "an aborted create closes the write handle its abandoned
+// backend create later resolves"; `:1240` "a non-Error mid-open abort reason is
+// wrapped for the resume caller". Every one drives a caller `AbortSignal` into
+// `create`/`resume`, and `CreateAgentOptions`/`ResumeAgentOptions` carry no
+// signal in this port (stage 5's decision, restated in `loop.mbt`'s header), so
+// there is no channel for these to reject through.
 //
-// (c) *A pending asynchronous step the port completes before returning (3).*
-// `:769` "owner unload aborts resume setup and cannot publish after the
-// callback settles"; `:804` "owner unload aborts a never-settling persistence
-// open"; `:859` "AgentLoop unload aborts a never-settling persistence open and
-// awaits wrapper settlement". All three need an operation that is still in
-// flight when an unload lands; the port's lifecycle is synchronous end to end.
+// (c) *A lifecycle state or operation that is still in flight (5).* `:769`
+// "owner unload aborts resume setup and cannot publish after the callback
+// settles"; `:804` "owner unload aborts a never-settling persistence open";
+// `:859` "AgentLoop unload aborts a never-settling persistence open and awaits
+// wrapper settlement"; `:1186` "closes the resume write handle when the loop
+// becomes inactive before setup" — it swaps the ownership's `isActive` out from
+// under a running setup rather than aborting a signal; `:1211` "factory teardown
+// during a hung resume open rejects promptly and closes the late handle". None
+// of these carries a signal; each needs a window in which a *live* unload lands
+// on an operation the port completes before returning.
 //
-// (d) *Not representable (2).* `:614` "resume awaits setup while unpublished,
-// then publishes a fully composed world in order" — the ordering is asserted
-// through a promise chain the port does not have; `:940` is `skipIf(win32)` and
-// its subject is a platform-specific temp-file path.
+// (d) *No representable landing (2).* `:614` "resume awaits setup while
+// unpublished, then publishes a fully composed world in order" — the ordering is
+// asserted through a promise chain the port does not have; `:1300` "suppresses a
+// configured-resume failure that lands after teardown" — the report is
+// suppressed because the deferral outlives disposal, and a synchronous
+// configured startup has already settled by then.
+// `config-session-id.spec.ts:507` is the same shape in the sibling file.
 //
 // (e) *The loop's half is ported at its equivalent site (3).* `:145`
-// "createAgent rejects a duplicate identity without orphaning a session" →
-// `scope_lifecycle_test.mbt`'s `:657` case; `:714` "resume setup rejection
-// publishes nothing, unwinds, and releases the identity" and `:742` "resume
-// setup commit rejection publishes nothing and releases the identity" →
-// `scope_lifecycle_test.mbt`'s `:884` rejecting-setup case plus `loop.mbt`'s
-// `initialize_agent` rollback, which both paths share.
-//
-// ## `tests/config-session-id.spec.ts` (15 rows; `:328` is two cases)
+// "createAgent rejects a duplicate identity without orphaning a session" — the
+// duplicate path, ported from `scope-lifecycle.spec.ts:657` as
+// `scope_lifecycle_test.mbt`'s "create leaves no lifecycle state when session
+// preparation fails"; `:714` "resume setup rejection publishes nothing, unwinds,
+// and releases the identity" and `:742` "resume setup commit rejection publishes
+// nothing and releases the identity" — the rejecting-setup rollback both share,
+// ported from `scope-lifecycle.spec.ts:884` as `scope_lifecycle_test.mbt`'s "a
+// rejecting setup publishes nothing and unwinds the unpublished scope", plus
+// `loop.mbt`'s `initialize_agent`.
+
+// ## `tests/config-session-id.spec.ts` (16 rows; `:328`'s `it.each` holds two
+// cases, and all 16 rows are accounted for below)
 //
 // **Ported or covered by an equivalent case (9).** `:53` "applies launcher
 // identities by configured id without changing unmatched entries" →
@@ -123,8 +146,9 @@
 //
 // ## `tests/shutdown-drain.spec.ts` (1 case × 2 mount orders)
 //
-// `:54` runs `:52` "persists buffered turn events without an explicit flush
-// before dispose" under `describe.each(['backend-first', 'loop-first'])`. Not
+// The file is one case: `describe.each(['backend-first', 'loop-first'])` at
+// `:51` and the `it` at `:52`, "persists buffered turn events without an
+// explicit flush before dispose". Not
 // ported, in either order, because the assertion is about the *backend's*
 // buffered write path surviving root shutdown — that is the unported package's
 // durability, and no stage ports it. The **`loop-first` mount ordering is
@@ -309,7 +333,7 @@ test "round-trips tool calls: model requests tool → executes → result in nex
   assert_eq(seen.length(), 2)
   assert_eq(seen[0].tool_names, ["echo"])
   // The second request carries the tool result the first call produced:
-  // `loop.spec.ts:497-505` asserts the result reaches the model, not merely
+  // `loop.spec.ts:497-504` asserts the result reaches the model, not merely
   // that a `tool/result` event exists. The fixture's `echo` tool answers with
   // its own name, so that is what the model must have been shown.
   assert_eq(seen[1].tool_result_texts, ["echo"])
@@ -952,4 +976,39 @@ test "contains a refusing status listener on both transitions (agent.spec.ts:153
   loop_followup(harness, agent, "go")
   assert_eq(agent.status(), @agent.Idle)
   assert_eq(turn_end_reason(agent.session()), Some(@session.Completed))
+}
+
+///|
+/// Source: `agent.ts:298-301` — the **second** `return false` from `turn()`, the
+/// sibling of the rejection the case above covers: a step-0 decision that
+/// admits no messages assigns the completed ending and leaves `turn()` itself,
+/// so `:345`'s pending check is skipped and the driver stops rather than
+/// claiming the work still queued behind the turn it just closed.
+///
+/// No included spec drives step 0 specifically (the nearest,
+/// `interception.spec.ts:209`, rewrites a *later* step and so exercises
+/// `:295`'s `break`), which is why this case is built from the source's own
+/// scenario: two prompts queued without waking, one wake, and a pre-step
+/// listener that empties the initial decision.
+test "a step-0 empty decision ends the turn without claiming queued work (agent.ts:298)" {
+  let harness = loop_harness()
+  let agent = loop_create(harness, "empty-initial", options=mock_options())
+  let _ = harness.agents.on_pre_step(
+    fn(_agent, _payload, _next) {
+      @agent.Enter({ messages: [], starts_request_series: false, })
+    },
+    harness.ctx,
+  )
+  harness.llm.push(text_response("never sent"))
+  (agent.driver().send)(user_message("first"), @session.NextTurn, false)
+  (agent.driver().send)(user_message("second"), @session.NextTurn, false)
+  loop_followup(harness, agent, "wake")
+  let types = event_types(agent.session())
+  assert_eq(types.filter(fn(name) { name == "turn/start" }).length(), 1)
+  assert_eq(types.filter(fn(name) { name == "turn/end" }).length(), 1)
+  assert_eq(types.filter(fn(name) { name == "step/start" }).length(), 0)
+  assert_eq(turn_end_reason(agent.session()), Some(@session.Completed))
+  assert_eq(harness.llm.seen().length(), 0)
+  // The two prompts behind the closed turn are untouched.
+  assert_eq(agent.inbox().next_turn().length(), 2)
 }

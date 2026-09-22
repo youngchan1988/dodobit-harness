@@ -180,7 +180,7 @@ fn loop_harness(
 /// Mount a persistence backend on a live harness — *after* the loop
 /// constructed.
 ///
-/// This is `shutdown-drain.spec.ts:54`'s `loop-first` ordering, and it works
+/// This is `shutdown-drain.spec.ts:51`'s `describe.each(['backend-first', 'loop-first'])` and the `it` at `:52`: the `loop-first` ordering, and it works
 /// because every read of the service is a call-site lookup
 /// (`loop.mbt:AgentLoop::persistence`) rather than a value captured by the
 /// constructor.

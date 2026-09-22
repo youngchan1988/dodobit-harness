@@ -47,7 +47,7 @@
 // reads are call-site lookups rather than a value captured by the constructor,
 // so a backend mounted *after* the loop constructed is visible to every later
 // lifecycle — `AgentLoop::persistence` is that read and
-// `shutdown-drain.spec.ts:54`'s `loop-first` half is that ordering. The
+// `shutdown-drain.spec.ts:51`'s `loop-first` half (the `it` is `:52`) is that ordering. The
 // deferred `resumeSessionId` arm keeps the same property through
 // `ctx.inject` (`:444-454`): the fiber loads when the service appears, and an
 // absent service reports nothing, exactly as an un-runnable fiber does.
@@ -649,7 +649,7 @@ pub(all) struct AgentLoopDeps[V] {
   /// A resolver rather than a value because every TS read is a call-site
   /// `ctx.get('sessionPersistence')` (`:430`, `:732`, `:860`), never a captured
   /// handle — so a backend mounted *after* the loop constructed is visible to
-  /// every later lifecycle. `shutdown-drain.spec.ts:54`'s `loop-first` half is
+  /// every later lifecycle. `shutdown-drain.spec.ts:51`'s `loop-first` half is
   /// that ordering.
   persistence : (V) -> SessionPersistence?
   /// Unwrap the launcher identities this context holds under

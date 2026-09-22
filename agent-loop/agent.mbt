@@ -819,6 +819,13 @@ fn[V] ReactLoopAgent::turn(self : ReactLoopAgent[V]) -> Bool raise {
       // fall through to that check and open turn N+1.
       return false
     }
+    Ok(EmptyInitialDecision) => {
+      self.append_turn_end(turn, @session.Completed)
+      // `:298-301` — the same `return false` shape as the reject above, for the
+      // step-0 decision that admitted no messages: the turn is completed and
+      // the driver stops without consulting the inbox.
+      return false
+    }
     Ok(TurnEnded(reason)) => self.append_turn_end(turn, reason)
     Err(error) => {
       let ending = if signal.is_aborted() {
@@ -847,16 +854,32 @@ fn[V] ReactLoopAgent::turn(self : ReactLoopAgent[V]) -> Bool raise {
 ///|
 /// How one drive pass ended.
 ///
-/// The TS body (`:284-322`) reaches its step loop's exits through two different
-/// statements: a rejected proposal does `return false` from `turn()` itself
-/// (`:291-293`), while every other exit only sets `turnEnds` and lets the loop
-/// fall out to the pending check at `:345`. The port states that difference in
-/// the type rather than in a flag, so `turn` cannot conflate them.
+/// The TS body (`:286-344`) leaves its step loop through **three** statements,
+/// and the distinction is not cosmetic: two of them are `return false` from
+/// `turn()` *itself*, which skips the pending check at `:345` and stops the
+/// driver, while everything else only sets `turnEnds` and falls out to that
+/// check.
+///
+/// - `:291-293` — a rejected proposal: `turnEnds = {kind:'blocked'}; return false`.
+/// - `:298-301` — a step-0 decision that admitted no messages: `turnEnds =
+///   {kind:'completed'}; return false`. Its comment says why it still owns the
+///   turn boundary, but the `return` is the same shape as the reject's.
+/// - everything else (`:295`, `:305-330`, `:332-343`) sets `turnEnds` and lets
+///   the loop finish, so `:345` decides whether the driver rolls over.
+///
+/// The port states the difference in the type rather than in a flag, so `turn`
+/// cannot conflate them — which is exactly the mistake an earlier revision
+/// made when it read the TS exits as only two.
 priv enum DriveOutcome {
   /// The proposal was rejected: the turn ends blocked and the driver stops
   /// without claiming queued work. Source: `:291-293`.
   ProposalRejected
-  /// The turn ran to one of its endings. Source: `:322`, `:327-343`.
+  /// The first step admitted no messages: the turn ends completed and the
+  /// driver stops without claiming queued work, spending no model call.
+  /// Source: `:298-301`.
+  EmptyInitialDecision
+  /// The turn ran to an ending that falls out to the pending check at `:345`.
+  /// Source: `:322`, `:327-343`.
   TurnEnded(@session.TurnEndReason)
 }
 
@@ -884,7 +907,9 @@ fn[V] ReactLoopAgent::drive_turn(
         } else if self.phase.val.step == 0 && entered.messages.length() == 0 {
           // A removed waking message or an enter decision rewritten to empty
           // still owns the initial turn boundary, but it spends no model call.
-          return TurnEnded(@session.Completed)
+          // `:298-301` returns from `turn()` itself here, so this is the second
+          // short-circuit, not an ending that falls through to `:345`.
+          return EmptyInitialDecision
         } else {
           signal_check(signal)
           let _ = self.session().append(StepStart({ turn, step, }))

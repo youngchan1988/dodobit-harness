@@ -360,8 +360,8 @@ test "config restore reports a non-absence backend failure (index.ts:494)" {
 }
 
 ///|
-/// Source: `index.ts:430` / `:859` and `shutdown-drain.spec.ts:54`'s
-/// `loop-first` ordering — every read of the persistence service is a call-site
+/// Source: `index.ts:430` / `:859` and `shutdown-drain.spec.ts:51` (`describe.each`) / `:52`
+/// (`it`) and its `loop-first` ordering — every read of the persistence service is a call-site
 /// `ctx.get`, so a backend mounted *after* the loop constructed is visible to
 /// every later lifecycle.
 test "a backend mounted after the loop is visible to later lifecycles (index.ts:430)" {
@@ -645,7 +645,8 @@ test "contains a configured fresh-create failure without persistence (config-ses
 /// session is contained: logs a warning, no agent, no crash". The spec mounts
 /// the loop *before* the persistence backend, so the deferred `ctx.inject` arm
 /// (`index.ts:444-454`) is what runs — the ordering
-/// `shutdown-drain.spec.ts:54` calls `loop-first`.
+/// `shutdown-drain.spec.ts:51`'s `describe.each` calls `loop-first`; the case
+/// itself is the `it` at `:52`.
 test "contains a config-driven resume of a missing session (config-session-id.spec.ts:479)" {
   let backend = FakePersistence::new()
   let missing = loop_agent_id("does-not-exist")
