@@ -243,3 +243,60 @@ test "renders every declared payload variant for diagnosis (types.ts:409)" {
   assert_true(rendered.contains("adapter_defaults"))
   assert_true(rendered.contains("\"a\""))
 }
+
+///|
+test "carries epoch-millisecond event timestamps beyond 32 bits (types.ts:480)" {
+  // The gate's finding: a plausible `Date.now()` (~1.76e12) does not fit the
+  // 32-bit `Int` this field was first ported as, while the doc comment still
+  // claimed milliseconds. This states the shape outright; every fixture event
+  // also defaults to `fixture_time`, so the whole suite pins it.
+  let stamped = event(
+    0,
+    @session.UserMessage(user_message("m", "u")),
+    time=1760000000000L,
+  )
+  assert_eq(stamped.time, 1760000000000L)
+  // The value the old type could hold, for contrast.
+  assert_true(stamped.time > 2147483647L)
+  assert_eq(user_event(0).time, fixture_time)
+  assert_true(fixture_time > 2147483647L)
+}
+
+///|
+test "carries epoch-millisecond storage timestamps beyond 32 bits (types.ts:102)" {
+  // `SessionHeader.createdAt` is documented as Unix epoch milliseconds too, so
+  // it is in the same domain as the event timestamp.
+  let header : @session.SessionHeader = {
+    version: @session.SESSION_FORMAT_VERSION,
+    id: @session.session_id("stamped"),
+    created_at: 1760000000000L,
+    cwd: None,
+    parent_session: None,
+    is_seeded: false,
+    origin: None,
+    delegation_depth: None,
+    agent_preset: None,
+  }
+  assert_eq(header.created_at, 1760000000000L)
+  let meta : @session.SessionMetaOptions = {
+    cwd: None,
+    parent_session: None,
+    created_at: Some(1760000000000L),
+    is_seeded: None,
+    origin: None,
+    delegation_depth: None,
+    agent_preset: None,
+  }
+  assert_eq(meta.created_at, Some(1760000000000L))
+}
+
+///|
+test "keeps an epoch-millisecond timestamp on a committed event (types.ts:480)" {
+  let events = [turn_start_event(0), user_event(1)]
+  assert_eq(events[1].time, fixture_time)
+  // The fold carries the event records through unchanged, so the widened
+  // timestamp survives a replay.
+  let result = folded(events)
+  assert_eq(result.nodes, seqs([1]))
+  assert_eq(events[result.nodes[0].value].time, fixture_time)
+}

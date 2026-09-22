@@ -95,16 +95,26 @@ fn sources(values : Array[Int]?) -> Array[@session.SessionSeq]? {
 }
 
 ///|
+/// The timestamp every fixture event carries unless a case supplies its own.
+///
+/// A realistic `Date.now()`: ~1.76e12, far beyond what MoonBit's 32-bit `Int`
+/// can hold. It is the DEFAULT rather than a one-off, so the widened
+/// `SessionEvent.time` is pinned by the whole suite instead of a single case —
+/// the shape the gate found untested.
+let fixture_time : Int64 = 1760000000000L
+
+///|
 fn event(
   at : Int,
   data : @session.SessionEventData,
+  time? : Int64 = fixture_time,
   op? : @session.SurfaceOp,
   source_event_seqs? : Array[Int],
   ignorable? : Bool = false,
 ) -> @session.SessionEvent {
   {
     seq: seq(at),
-    time: at,
+    time,
     data,
     ignorable,
     surface_op: op,

@@ -33,6 +33,13 @@
 //   restriction is enforced at runtime too.
 // - The `declare module '@deepseek-ai/dsh-typert-protocol'` augmentation has no
 //   runtime counterpart; it becomes `SessionNotFoundDetail`, a plain record.
+// - TS spells four flags `?: true` — "absent, or exactly `true`": `ignorable`,
+//   `interrupted`, `starts_series`, `inherited`. Each is a `Bool` here, with
+//   `false` read as the absent case. This is an exact encoding rather than a
+//   superset: the TS type admits only two states, and `false` is not one of
+//   them, so {`false`, `true`} maps one-to-one onto {absent, `true`} and no
+//   accepted value is lost or invented. The convention is "absent means
+//   `false`", and `true` is the only present value any writer may set.
 // - `EpochHeader` cannot derive `Eq` or `Debug`: `@llm.ToolSchema` carries a raw
 //   `Json` and the header comparison the TS performs is a JSON-text comparison,
 //   not the structural equality `derive` would emit. Both are written out by
@@ -184,7 +191,11 @@ pub(all) struct SessionHeader {
   id : SessionId
   /// Non-negative safe-integer Unix epoch milliseconds when the session was
   /// created.
-  created_at : Int
+  ///
+  /// `Int64`: `Date.now()` is ~1.75e12, which MoonBit's 32-bit `Int` cannot
+  /// hold. See `SessionEvent.time` for why the widened type is an exact integer
+  /// rather than the TS `number`'s `Double` counterpart.
+  created_at : Int64
   /// Absolute working directory the session was created in, if any.
   cwd : String?
   /// The session this one was forked from (seed lineage), if any.
@@ -209,7 +220,8 @@ pub(all) struct SessionHeader {
 pub(all) struct SessionMetaOptions {
   cwd : String?
   parent_session : SessionId?
-  created_at : Int?
+  /// Unix epoch milliseconds, in the same domain as `SessionHeader.created_at`.
+  created_at : Int64?
   is_seeded : Bool?
   origin : SessionOrigin?
   delegation_depth : Int?
@@ -681,7 +693,16 @@ pub(all) struct SessionEvent {
   /// Monotonic sequence number within the session.
   seq : SessionSeq
   /// Unix epoch milliseconds.
-  time : Int
+  ///
+  /// `Int64`. TS types this `number` (`types.ts:480`) and the port first used
+  /// 32-bit `Int`, which cannot hold a real timestamp while the comment above
+  /// still claimed milliseconds; the gate caught the contradiction. The widened
+  /// type is an exact integer rather than `Double` because every accepted TS
+  /// value is an integer — the TS layer that admits a time rejects a
+  /// non-safe-integer one at runtime (see `llm/assistant-stream.mbt`'s header),
+  /// so an integer type states that at the type level instead of re-checking it
+  /// at every construction site.
+  time : Int64
   data : SessionEventData
   /// Marks an event a reader may safely skip when it does not recognize the
   /// type. A reader meeting an unrecognized type without this marker MUST refuse

@@ -23,7 +23,7 @@ pub fn assemble_assistant_stream(Array[AssistantStreamRecord], BlockAssembler) -
 
 pub fn assistant_stream_chunks(Array[AssistantStreamRecord], RawChunkType) -> Array[StreamChunk]
 
-pub fn assistant_stream_first_token_time(Array[AssistantStreamRecord]) -> Int?
+pub fn assistant_stream_first_token_time(Array[AssistantStreamRecord]) -> Int64?
 
 pub fn assistant_stream_has_visible_content(Array[AssistantStreamRecord]) -> Bool
 
@@ -89,9 +89,9 @@ pub fn request_image_handle_text(ImageAttachmentRef, version_width~ : Int, versi
 
 pub fn required_image_offload(Array[Message], LlmImageRequestBudget, (ImageBlock) -> Int) -> Int
 
-pub fn run_first_token_time(AssistantStreamRun) -> Int?
+pub fn run_first_token_time(AssistantStreamRun) -> Int64?
 
-pub fn run_first_visible_time(AssistantStreamRun) -> Int?
+pub fn run_first_visible_time(AssistantStreamRun) -> Int64?
 
 pub fn text_only_image_text(ImageAttachmentRef) -> String
 
@@ -112,13 +112,13 @@ pub fn AssistantStreamAccumulator::snapshot(Self) -> Array[AssistantStreamRecord
 
 pub(all) enum AssistantStreamRecord {
   Run(AssistantStreamRun)
-  Chunk(Int, StreamChunk)
+  Chunk(Int64, StreamChunk)
 } derive(Eq, @debug.Debug)
 
 pub(all) enum AssistantStreamRun {
-  TextRun(Int, Int, Array[Int], Array[String])
-  ReasoningRun(Int, Int, Array[Int], Array[String])
-  ToolCallRun(Int, Int, Array[Int], @util.Branded[ToolCallIdTag], String?, Array[String])
+  TextRun(Int64, Int, Array[Int64], Array[String])
+  ReasoningRun(Int64, Int, Array[Int64], Array[String])
+  ToolCallRun(Int64, Int, Array[Int64], @util.Branded[ToolCallIdTag], String?, Array[String])
 } derive(Eq, @debug.Debug)
 
 pub struct BlockAssembler {
@@ -316,7 +316,7 @@ pub(all) struct TextBlock {
 } derive(Eq, @debug.Debug)
 
 pub(all) struct TimedStreamChunk {
-  time : Int
+  time : Int64
   chunk : StreamChunk
 } derive(Eq, @debug.Debug)
 

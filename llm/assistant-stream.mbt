@@ -4,9 +4,18 @@
 // Ported from deepseek-harness `packages/llm/llm/src/assistant-stream.ts`.
 //
 // Deviations from the TS source, documented deliberately:
-// - Timestamps are MoonBit `Int` (32-bit) rather than TS safe integers
-//   (53-bit); the safeGap round-trip check has no overflow to detect at this
-//   width, so packing accepts any representable gap.
+// - Timestamps are `Int64`. TS types them `number`; the port first used 32-bit
+//   `Int`, which cannot hold the epoch-millisecond timestamps the field
+//   documents, and the gate caught the contradiction. `Int64` was chosen over
+//   `Double` because TS's `number` domain is wider than its ACCEPTED domain:
+//   `push` rejects a non-safe-integer time at runtime
+//   (`tests/assistant-stream.spec.ts:150` passes `time: 0.5` and expects a
+//   throw), and an exact integer type keeps that guard unreachable — the same
+//   "typed input makes the TS runtime validators unreachable" policy the rest
+//   of this port already declares. It also makes gap arithmetic exact, where
+//   the TS source relies on staying inside 2^53. The residual is that a time
+//   beyond 2^53 is representable here and would be rejected there; see
+//   `is_safe_integer`.
 // - The typed enum makes the TS runtime validators (validateRecord /
 //   exactKeys / stringArray) unreachable; deep validation belongs to the
 //   future JSON durable-boundary layer that decodes records.
@@ -17,7 +26,8 @@
 /// One model chunk paired with its original Session timestamp.
 /// Source: `assistant-stream.ts` `TimedStreamChunk`.
 pub(all) struct TimedStreamChunk {
-  time : Int
+  /// Session timestamp in Unix epoch milliseconds.
+  time : Int64
   chunk : StreamChunk
 } derive(Eq, Debug)
 
@@ -27,9 +37,9 @@ pub(all) struct TimedStreamChunk {
 /// fragments; ToolCallRun adds the call id and optional name.
 /// Source: `assistant-stream.ts` `AssistantStreamRun`.
 pub(all) enum AssistantStreamRun {
-  TextRun(Int, Int, Array[Int], Array[String])
-  ReasoningRun(Int, Int, Array[Int], Array[String])
-  ToolCallRun(Int, Int, Array[Int], ToolCallId, String?, Array[String])
+  TextRun(Int64, Int, Array[Int64], Array[String])
+  ReasoningRun(Int64, Int, Array[Int64], Array[String])
+  ToolCallRun(Int64, Int, Array[Int64], ToolCallId, String?, Array[String])
 } derive(Eq, Debug)
 
 ///|
@@ -37,7 +47,7 @@ pub(all) enum AssistantStreamRun {
 /// Source: `assistant-stream.ts` `AssistantStreamRecord`.
 pub(all) enum AssistantStreamRecord {
   Run(AssistantStreamRun)
-  Chunk(Int, StreamChunk)
+  Chunk(Int64, StreamChunk)
 } derive(Eq, Debug)
 
 ///|
@@ -150,13 +160,13 @@ pub fn chunk_has_visible_text(chunk : StreamChunk) -> Bool {
 /// Source: `assistant-stream.ts` `MutableRecord` run arm.
 priv struct RunState {
   kind : RunKind
-  time0 : Int
+  time0 : Int64
   index : Int
-  dt : Array[Int]
+  dt : Array[Int64]
   fragments : Array[String]
   tool_call_id : ToolCallId?
   name : String?
-  mut last_time : Int
+  mut last_time : Int64
 }
 
 ///|
@@ -169,7 +179,7 @@ priv enum RunKind {
 ///|
 priv enum MutableRecord {
   Run(RunState)
-  Raw(Int, StreamChunk)
+  Raw(Int64, StreamChunk)
 }
 
 ///|
@@ -186,17 +196,31 @@ pub fn AssistantStreamAccumulator::new() -> AssistantStreamAccumulator {
 }
 
 ///|
-/// The gap between two member times when representable; TS `safeGap` at
-/// 53-bit width becomes a 32-bit overflow check here. A non-representable
-/// gap starts a new run exactly as in the TS source.
-fn safe_gap(previous : Int, next : Int) -> Int? {
+/// Whether a value is exactly representable as a JSON number.
+///
+/// `Number.isSafeInteger`, which the TS gap check calls: at most 2^53 - 1 in
+/// magnitude. Beyond that bound consecutive doubles are no longer consecutive
+/// integers, so a gap could not round-trip through JSON. An exact integer type
+/// also makes this the widest ACCEPTED timestamp, which is where the port is
+/// marginally more permissive than TS — see the file header.
+fn is_safe_integer(value : Int64) -> Bool {
+  value >= -9007199254740991L && value <= 9007199254740991L
+}
+
+///|
+/// The gap between two member times when representable.
+/// Source: `assistant-stream.ts:94` `safeGap`. A non-representable gap starts a
+/// new run exactly as in the TS source.
+///
+/// The earlier 32-bit port replaced this with a two's-complement overflow test,
+/// which only existed because `Int` cannot hold an epoch-millisecond timestamp;
+/// widening the timestamps lets the round-trip check stand as written.
+fn safe_gap(previous : Int64, next : Int64) -> Int64? {
   let gap = next - previous
-  // Subtraction overflowed iff operand signs differ and the result sign
-  // differs from `next` (the standard two's-complement overflow test).
-  if ((previous ^ next) & (previous ^ gap)) < 0 {
-    None
-  } else {
+  if is_safe_integer(gap) && previous + gap == next {
     Some(gap)
+  } else {
+    None
   }
 }
 
@@ -283,7 +307,7 @@ fn AssistantStreamAccumulator::push_delta(
   previous : MutableRecord?,
   index : Int,
   kind : RunKind,
-  time : Int,
+  time : Int64,
   text : String,
   timed : TimedStreamChunk,
 ) -> TimedStreamChunk {
@@ -418,7 +442,7 @@ pub fn expand_assistant_stream(
 /// a name-bearing tool-call run starts at its first position, otherwise the
 /// first non-empty fragment. Source: `assistant-stream.ts`
 /// `runFirstTokenTime`.
-pub fn run_first_token_time(run : AssistantStreamRun) -> Int? {
+pub fn run_first_token_time(run : AssistantStreamRun) -> Int64? {
   match run {
     ToolCallRun(time0, _, _, _, name, _) =>
       match name {
@@ -433,7 +457,7 @@ pub fn run_first_token_time(run : AssistantStreamRun) -> Int? {
 /// Time of the first position of one packed run that `is_visible_chunk`
 /// accepts: the first non-whitespace text or reasoning fragment. A tool-call
 /// run has none. Source: `assistant-stream.ts` `runFirstVisibleTime`.
-pub fn run_first_visible_time(run : AssistantStreamRun) -> Int? {
+pub fn run_first_visible_time(run : AssistantStreamRun) -> Int64? {
   match run {
     ToolCallRun(_, _, _, _, _, _) => None
     _ => first_run_member_time(run, has_non_whitespace)
@@ -446,7 +470,7 @@ pub fn run_first_visible_time(run : AssistantStreamRun) -> Int? {
 fn first_run_member_time(
   run : AssistantStreamRun,
   predicate : (String) -> Bool,
-) -> Int? {
+) -> Int64? {
   let (time0, dt, fragments) = match run {
     TextRun(time0, _, dt, texts) => (time0, dt, texts)
     ReasoningRun(time0, _, dt, texts) => (time0, dt, texts)
@@ -470,7 +494,7 @@ fn first_run_member_time(
 /// `assistant-stream.ts` `assistantStreamFirstTokenTime`.
 pub fn assistant_stream_first_token_time(
   stream : Array[AssistantStreamRecord],
-) -> Int? {
+) -> Int64? {
   for record in stream {
     let time = match record {
       Chunk(time, chunk) =>

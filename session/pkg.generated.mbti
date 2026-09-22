@@ -141,7 +141,7 @@ pub(all) struct SessionEndSeedData {
 
 pub(all) struct SessionEvent {
   seq : @util.BrandedNumber[SessionSeqTag]
-  time : Int
+  time : Int64
   data : SessionEventData
   ignorable : Bool
   surface_op : SurfaceOp?
@@ -171,7 +171,7 @@ pub impl @debug.Debug for SessionEventData
 pub(all) struct SessionHeader {
   version : Int
   id : @util.Branded[SessionIdTag]
-  created_at : Int
+  created_at : Int64
   cwd : String?
   parent_session : @util.Branded[SessionIdTag]?
   is_seeded : Bool
@@ -198,7 +198,7 @@ pub(all) struct SessionMessageProjectionContext {
 pub(all) struct SessionMetaOptions {
   cwd : String?
   parent_session : @util.Branded[SessionIdTag]?
-  created_at : Int?
+  created_at : Int64?
   is_seeded : Bool?
   origin : SessionOrigin?
   delegation_depth : Int?
