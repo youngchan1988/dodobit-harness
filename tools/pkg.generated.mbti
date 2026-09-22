@@ -8,13 +8,29 @@ import {
 }
 
 // Values
+pub const ESCALATION_GUIDANCE : String = " A sandbox escalation approves this complete program for one execution only. Nested tools retain their own policies and approvals. Request wider access only after evidence of a denial. Earlier effects may already have completed: inspect them before explicitly retrying. Programs are never replayed automatically."
+
+pub const RUN_CODE_DESCRIPTION_PARAM_DESCRIPTION : String = "Clear, concise description of what this program does in active voice, 5-10 words (shown in the UI). Examples: \"Count TODO markers across packages\"; \"Read failing test and its fixture\"; \"Rename config key in every cordis.yml\"."
+
+pub const RUN_CODE_NAME : String = "run_code"
+
 pub fn assert_object_json_schema(Json) -> Unit raise JsonSchemaError
 
 pub fn assert_supported_json_schema(Json) -> Unit raise JsonSchemaError
 
+pub fn code_run_failed_error(String) -> CodeRunFailedError
+
+pub fn control_parameters(PtcRuntimeSeam?) -> Map[String, Json]
+
 pub fn define_content_tool_fixture(ContentToolFixtureOptions) -> ToolDefinition raise
 
 pub fn define_tool(DefineToolOptions) -> ToolDefinition raise
+
+pub fn escalation_guidance(PtcRuntimeSeam?) -> String
+
+pub fn flavor_of(PtcSdkLanguage) -> RunCodeFlavor
+
+pub fn json_normalize_args(Json?) -> JsonNormalizedArgs raise
 
 pub fn json_schema_error(Array[String]) -> JsonSchemaError
 
@@ -22,7 +38,29 @@ pub fn json_schema_type_name(JsonSchemaType) -> String
 
 pub fn parameter_schema_spec_to_json_schema(Json) -> Json raise JsonSchemaError
 
+pub fn ptc_runtime_seam(language~ : String, execution_instructions? : String, timeout? : PtcTimeoutBudget, sandbox_mode? : String) -> PtcRuntimeSeam
+
+pub fn python_flavor() -> RunCodeFlavor
+
+pub fn render_value(Json) -> String
+
+pub fn resolve_flavor(() -> PtcRuntimeSeam?) -> RunCodeFlavor raise
+
+pub fn run_code_controls() -> Map[String, Json]
+
+pub fn run_code_description(() -> PtcRuntimeSeam?) -> String raise
+
+pub fn run_code_flavors() -> Map[String, RunCodeFlavor]
+
+pub fn run_code_output(() -> PtcRuntimeSeam?) -> ToolOutputDefinition raise
+
+pub fn run_code_output_schema() -> Json raise
+
+pub fn run_code_parameters(() -> PtcRuntimeSeam?) -> Json raise
+
 pub fn tool_args_error(Array[String]) -> ToolArgsError
+
+pub fn typescript_flavor() -> RunCodeFlavor
 
 pub fn validate_args(Json, Json) -> Array[String] raise JsonSchemaError
 
@@ -31,6 +69,13 @@ pub fn validate_json_schema_value(Json, Json, path? : String) -> Array[String]
 pub fn value_schema_spec_to_json_schema(Json) -> Json raise JsonSchemaError
 
 // Errors
+pub(all) suberror CodeRunFailedError {
+  CodeRunFailedError(String)
+}
+pub fn CodeRunFailedError::code(Self) -> String
+pub fn CodeRunFailedError::message(Self) -> String
+pub fn CodeRunFailedError::name(Self) -> String
+
 pub(all) suberror DefineToolError {
   InvalidTimeout(String)
 }
@@ -69,6 +114,11 @@ pub(all) struct DefineToolOptions {
   execute : (Json, ToolRunContext) -> Json raise
 }
 
+pub(all) struct JsonNormalizedArgs {
+  dispatched : Json
+  logged : Json
+} derive(Eq, @debug.Debug)
+
 pub(all) enum JsonSchemaType {
   ObjectT
   ArrayT
@@ -103,6 +153,29 @@ pub(all) struct PtcDispatchStartEventData {
   sub_call_id : @util.Branded[@llm.ToolCallIdTag]
   name : String
   arguments : Json
+} derive(Eq, @debug.Debug)
+
+pub(all) struct PtcRuntimeSeam {
+  language : String
+  execution_instructions : String?
+  timeout : PtcTimeoutBudget?
+  sandbox_mode : String?
+} derive(Eq, @debug.Debug)
+
+pub(all) enum PtcSdkLanguage {
+  TypeScript
+  Python
+} derive(Eq, @debug.Debug)
+pub fn PtcSdkLanguage::name(Self) -> String
+
+pub(all) struct PtcTimeoutBudget {
+  default_ms : Int
+  max_ms : Int
+} derive(Eq, @debug.Debug)
+
+pub(all) struct RunCodeFlavor {
+  description : String
+  code_description : String
 } derive(Eq, @debug.Debug)
 
 pub(all) struct ToolDefinition {
