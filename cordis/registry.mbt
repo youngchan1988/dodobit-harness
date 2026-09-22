@@ -7,7 +7,7 @@
 // store behind `ctx.get` / `ctx.set` / `ctx.provide`, lines 208-305).
 // `registry.ts`'s plugin half — `RegistryService.plugin` / `inject`, plugin
 // runtimes and `DisposableList<Fiber>` — constructs fibers, so it lands in
-// stage 3 with `Fiber`.
+// stage 3, in `fiber.mbt` alongside `Fiber`.
 //
 // Deviations from the TS source:
 // - Service values are the module type parameter `V` instead of `any`: a
@@ -132,23 +132,62 @@ pub(all) enum RegistryError {
   /// second field identifies the holding owner; TS names the holding fiber,
   /// which stage 2 represents by its owner id.
   AlreadyProvided(String, Int)
-  /// `cannot get required service "x"` — `reflect.ts:159-161`, reported here
-  /// for a dependency declaration that is not satisfied. Stage 3 replaces this
-  /// static verdict with the fiber wait it stands in for.
+  /// `cannot get required service "x"` — `reflect.ts:159-161`, reported by
+  /// `Context::require` for a declaration that is not satisfied right now. A
+  /// `Fiber` does not report this: it stays `PENDING` until the service
+  /// appears, which is the wait `require` stands in for.
   MissingDependency(String)
 } derive(Eq, Debug)
 
 ///|
 /// A registered service implementation.
-/// Source: `reflect.ts:116-125` `Impl` — `fiber` is the owning context's owner
-/// id until `Fiber` is ported, and `check` is the optional availability
-/// predicate a service may declare (`service.ts:14-15`). TS also carries the
-/// registered `name`; the store is keyed by label and every caller supplies the
-/// name, so the record does not repeat it.
+/// Source: `reflect.ts:116-125` `Impl` — `owner` is the owning context's owner
+/// id, standing in for TS's `fiber` reference (a MoonBit context has no identity
+/// to compare), and `check` is the optional availability predicate a service may
+/// declare (`service.ts:14-15`).
+///
+/// `name` is the registered service name, needed by `names_of` so a fiber can
+/// report which services it provides (`fiber.ts:590-594`); `state` reads the
+/// providing fiber's lifecycle state, which is what `strict` filtering
+/// consults (`reflect.ts:241`). A registration made by a context that owns no
+/// fiber passes no `state` and is therefore always visible.
+///
+/// `state` is a read-back predicate rather than the state itself, because the
+/// provider's fiber keeps running after the registration: the store must see
+/// the state as it is at read time, not as it was at registration time.
 priv struct Impl[V] {
+  name : String
   value : V
   owner : Int
+  state : (() -> FiberState)?
   check : (() -> Bool)?
+}
+
+///|
+/// Whether a dependent may see this implementation.
+/// Source: `reflect.ts:237-243` `_getImpl` — an implementation whose fiber is
+/// not `ACTIVE` is invisible, so a service stays hidden while its provider is
+/// loading or unloading.
+fn[V] Impl::live(self : Impl[V]) -> Bool {
+  match self.state {
+    Some(state) => state() == Active
+    None => true
+  }
+}
+
+///|
+/// Whether a dependent may load against this implementation.
+/// Source: `fiber.ts:597-609` `_checkImpl` — live, and its `check` predicate
+/// passes. TS also treats a predicate that throws as unavailable; there is no
+/// exception to catch here, so a predicate that aborts propagates instead.
+fn[V] Impl::available(self : Impl[V]) -> Bool {
+  if !self.live() {
+    return false
+  }
+  match self.check {
+    Some(check) => check()
+    None => true
+  }
 }
 
 ///|
@@ -171,13 +210,50 @@ pub fn[V] ServiceStore::new() -> ServiceStore[V] {
 ///|
 /// Read the service registered under `label`.
 /// Source: `reflect.ts:237-243` `_getImpl` — an unregistered label reads as
-/// `None`. The `strict` fiber-state gate of the TS version needs `FiberState`
-/// and arrives with `Fiber` in stage 3.
-pub fn[V] ServiceStore::get(self : ServiceStore[V], label : String) -> V? {
+/// `None`. `strict` (TS's default) additionally hides an implementation whose
+/// providing fiber is not `ACTIVE`.
+pub fn[V] ServiceStore::get(
+  self : ServiceStore[V],
+  label : String,
+  strict? : Bool = true,
+) -> V? {
   match self.impls.get(label) {
-    Some(held) => Some(held.value)
+    Some(held) => if !strict || held.live() { Some(held.value) } else { None }
     None => None
   }
+}
+
+///|
+/// The live implementation registered under `label`, or `None`.
+/// Source: `reflect.ts:237-243` `_getImpl` with `strict` on — the record itself
+/// rather than its value, because the fiber that reads it needs the providing
+/// owner's id to build its dependency epoch (`fiber.ts:614-622`).
+fn[V] ServiceStore::live_impl(
+  self : ServiceStore[V],
+  label : String,
+) -> Impl[V]? {
+  match self.impls.get(label) {
+    Some(held) => if held.live() { Some(held) } else { None }
+    None => None
+  }
+}
+
+///|
+/// The names registered by `owner`, in registration order.
+/// Source: `fiber.ts:590-594` — `_updateState` scans the reflect store for the
+/// implementations this fiber owns so it can notify their dependents when the
+/// fiber enters or leaves `ACTIVE`.
+fn[V] ServiceStore::names_of(
+  self : ServiceStore[V],
+  owner : Int,
+) -> Array[String] {
+  let names : Array[String] = []
+  for _, held in self.impls {
+    if held.owner == owner {
+      names.push(held.name)
+    }
+  }
+  names
 }
 
 ///|
@@ -196,22 +272,17 @@ pub fn[V] ServiceStore::size(self : ServiceStore[V]) -> Int {
 }
 
 ///|
-/// Whether the service registered under `label` reports itself available.
-/// Source: `fiber.ts:597-609` `_checkImpl` — a service with no `check`
-/// predicate is always available, otherwise the predicate decides whether
-/// dependents may load against it. TS also treats a predicate that throws as
-/// unavailable; there is no exception to catch here, so a predicate that aborts
-/// propagates instead.
+/// Whether the service registered under `label` is one a dependent may load
+/// against.
+/// Source: `fiber.ts:597-609` `_checkImpl` — the providing fiber must be
+/// `ACTIVE` and the service's `check` predicate, when it declares one, must
+/// pass.
 pub fn[V] ServiceStore::available(
   self : ServiceStore[V],
   label : String,
 ) -> Bool {
   match self.impls.get(label) {
-    Some(held) =>
-      match held.check {
-        Some(check) => check()
-        None => true
-      }
+    Some(held) => held.available()
     None => false
   }
 }
@@ -219,19 +290,21 @@ pub fn[V] ServiceStore::available(
 ///|
 /// Register `value` as the service `name` under `label`, owned by `owner`.
 /// Source: `reflect.ts:288-292` — the duplicate check is against the label's
-/// current occupant, and the error reports that occupant.
+/// current occupant, and the error reports that occupant. `state` is the
+/// providing fiber's lifecycle state, read back by `strict` filtering.
 pub fn[V] ServiceStore::provide(
   self : ServiceStore[V],
   label : String,
   name : String,
   value : V,
   owner : Int,
+  state? : () -> FiberState,
   check? : () -> Bool,
 ) -> Result[Unit, RegistryError] {
   match self.impls.get(label) {
     Some(existing) => Err(AlreadyProvided(name, existing.owner))
     None => {
-      self.impls[label] = { value, owner, check, }
+      self.impls[label] = { name, value, owner, state, check, }
       Ok(())
     }
   }
@@ -252,7 +325,13 @@ pub fn[V] ServiceStore::set(
     None => Err(NotProvided(name))
     Some(held) =>
       if held.owner == owner {
-        self.impls[label] = { value, owner, check: held.check, }
+        self.impls[label] = {
+          name: held.name,
+          value,
+          owner,
+          state: held.state,
+          check: held.check,
+        }
         Ok(())
       } else {
         Err(NotOwner(name))

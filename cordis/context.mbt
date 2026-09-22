@@ -24,20 +24,22 @@
 //   lookup walks the same parent links TS walked with `Object.create`.
 // - `accessor` / `mixin` (`reflect.ts:345-390`) are proxy machinery — they
 //   project a service onto `ctx.<key>` — and are replaced by explicit calls.
-//   `events` / `logger` / `registry` as context services are not installed
-//   here: stage 1's buses are per-domain records, and the plugin registry needs
-//   `Fiber`.
+//   `events` / `logger` as context services are not installed here: stage 1's
+//   buses are per-domain records. `registry` is installed in stage 3 as the
+//   `PluginRegistry` field below, because it constructs fibers.
 // - `fiber.effect` (`fiber.ts:427-460`) becomes `Context::effect` plus an
 //   owner-scoped disposal stack. The owner is shared by `extend`ed children,
 //   exactly as the prototype chain shares the parent's `fiber`
-//   (`context.ts:101`), and `Context::dispose` is the stage-2 stand-in for
-//   `fiber.dispose()`.
+//   (`context.ts:101`), and `Context::dispose` is the context-level stand-in
+//   for `fiber.dispose()`.
+// - Stage 3 gives the owner the two things a fiber needs from its context: the
+//   lifecycle `state` that gates `get` / `available` (`reflect.ts:241`,
+//   `fiber.ts:597-609`) and the display `name` that `fiber.name` walks
+//   (`fiber.ts:336-343`). A fiber's own context is a child that carries a fresh
+//   owner, so the disposal stack and the state are exactly that fiber's.
 // - `provide` also records the property in `reflect.props` and rejects a name
 //   already declared as an accessor (`reflect.ts:279-284`); with no accessors
 //   there is nothing to collide with.
-// - `get`'s `strict` flag has no stage-2 analogue: it gates on
-//   `impl.fiber.state !== ACTIVE` (`reflect.ts:241`), and there is no fiber
-//   state to consult before stage 3.
 
 ///|
 /// A disposer: the teardown callback a registration hands back.
@@ -141,18 +143,51 @@ fn fresh_label(name : String) -> String {
 }
 
 ///|
-/// Identity and disposal stack of the unit that owns registrations.
-/// TS hangs both on `Fiber`; until `Fiber` is ported the root context creates
-/// one and every `extend`ed child shares it, mirroring the prototype chain
-/// through which a child reads its parent's `fiber` (`context.ts:101`).
+/// Identity, lifecycle state and disposal stack of the unit that owns
+/// registrations.
+/// TS hangs all three on `Fiber`; the root context creates one and every
+/// `extend`ed child shares it, mirroring the prototype chain through which a
+/// child reads its parent's `fiber` (`context.ts:101`). A plugin fiber hands its
+/// own context a *fresh* owner (`fiber.ts:236` `parent.extend({ fiber: this })`),
+/// which is what makes the disposal stack and the state that fiber's.
+///
+/// The two `Ref` fields are the fiber's shared identity: a fiber holds the same
+/// `Owner` value as its context, so writing the state through either handle is
+/// visible to both.
 priv struct Owner {
   id : Int
+  /// `FiberState` — `Active` for a context that owns no fiber (the root), the
+  /// fiber's state otherwise. Source: `fiber.ts:194` `state`.
+  state : Ref[FiberState]
+  /// Display name of the fiber mounted on this owner, `""` when none.
+  /// Source: `fiber.ts:339` `fiber.runtime?.name`, read by `fiber.name`.
+  name : Ref[String]
   disposers : Array[Disposable]
 }
 
 ///|
-fn Owner::new() -> Owner {
-  { id: next_owner_id(), disposers: [], }
+/// The owner of a context that mounts no fiber: the root.
+/// Source: `fiber.ts:320-332` — the root fiber is `ACTIVE` from the start, so a
+/// root context's services and effects are live immediately.
+fn Owner::root() -> Owner {
+  {
+    id: next_owner_id(),
+    state: { val: Active, },
+    name: { val: "", },
+    disposers: [],
+  }
+}
+
+///|
+/// The owner of one plugin fiber, starting `PENDING` like the fiber itself.
+/// Source: `fiber.ts:194` — `public state = FiberState.PENDING`.
+fn Owner::plugin(name : String) -> Owner {
+  {
+    id: next_owner_id(),
+    state: { val: Pending, },
+    name: { val: name, },
+    disposers: [],
+  }
 }
 
 ///|
@@ -220,20 +255,22 @@ pub struct Context[V] {
   priv isolate : Scope[String]
   priv intercept : Scope[Config]
   priv store : ServiceStore[V]
+  priv registry : PluginRegistry[V]
 }
 
 ///|
-/// Create the root context and its service store.
-/// Source: `context.ts:71-84` — TS also installs `fiber`, `reflect`, `registry`,
-/// `events` and `logger` here; the store replaces `reflect`, and the remaining
-/// services arrive in later stages.
+/// Create the root context, its service store and its plugin registry.
+/// Source: `context.ts:71-84` — TS also installs `fiber`, `reflect`, `events`
+/// and `logger` here; the store replaces `reflect`, and the registry is shared
+/// by every context descending from this one, as `ctx.registry` is.
 pub fn[V] Context::new() -> Context[V] {
   {
     parent: None,
-    owner: Owner::new(),
+    owner: Owner::root(),
     isolate: Scope::root(),
     intercept: Scope::root(),
     store: ServiceStore::new(),
+    registry: PluginRegistry::new(),
   }
 }
 
@@ -264,7 +301,69 @@ pub fn[V] Context::extend_scope(self : Context[V]) -> Context[V] {
     isolate: self.isolate,
     intercept: self.intercept,
     store: self.store,
+    registry: self.registry,
   }
+}
+
+///|
+/// Create a child context owned by `owner` instead of inheriting this one's.
+/// Source: `fiber.ts:236` — `parent.extend({ fiber: this })`: TS shadows the
+/// inherited `fiber` property with the child fiber, so the child's `effect` and
+/// `provide` register against the child fiber's disposal stack. Passing a fresh
+/// `Owner` here is that shadowing; every other scope is inherited unchanged.
+fn[V] Context::extend_owned(self : Context[V], owner : Owner) -> Context[V] {
+  {
+    parent: Some(self),
+    owner,
+    isolate: self.isolate,
+    intercept: self.intercept,
+    store: self.store,
+    registry: self.registry,
+  }
+}
+
+///|
+/// This context's parent, or `None` for the root.
+/// Source: `context.ts:101` — the prototype link `fiber.name` walks.
+fn[V] Context::parent(self : Context[V]) -> Context[V]? {
+  self.parent
+}
+
+///|
+/// The display name of the fiber that owns this context, `""` when none.
+fn[V] Context::owner_name(self : Context[V]) -> String {
+  self.owner.name.val
+}
+
+///|
+/// The plugin registry every context of this application shares.
+/// Source: `context.ts:32` — `ctx.registry`, mixed onto every context by
+/// `reflect.ts:221`.
+pub fn[V] Context::registry(self : Context[V]) -> PluginRegistry[V] {
+  self.registry
+}
+
+///|
+/// The lifecycle state of the fiber that owns this context.
+/// Source: `fiber.ts:194` — `ctx.fiber.state`; the root context reports
+/// `ACTIVE` because it owns no fiber and never unloads.
+pub fn[V] Context::state(self : Context[V]) -> FiberState {
+  self.owner.state.val
+}
+
+///|
+/// Whether the unit owning this context is still live.
+/// Source: `fiber.ts:351-354` `assertActive` — a disposed fiber has no uid.
+fn[V] Context::owner_live(self : Context[V]) -> Bool {
+  self.owner.state.val != Disposed
+}
+
+///|
+/// Register a disposer on this context's owner without wrapping it in an
+/// effect. Used by `Fiber` to mount a child plugin's teardown.
+/// Source: `fiber.ts:265-297` — `parent.fiber.effect(() => { ... return dispose })`.
+fn[V] Context::push_disposer(self : Context[V], dispose : Disposable) -> Unit {
+  self.owner.push(dispose)
 }
 
 ///|
@@ -288,6 +387,7 @@ pub fn[V] Context::isolate(
     isolate: Scope::child(self.isolate, name, label),
     intercept: self.intercept,
     store: self.store,
+    registry: self.registry,
   }
 }
 
@@ -307,6 +407,7 @@ pub fn[V] Context::intercept(
     isolate: self.isolate,
     intercept: Scope::child(self.intercept, name, config),
     store: self.store,
+    registry: self.registry,
   }
 }
 
@@ -331,10 +432,37 @@ fn[V] Context::label_for(self : Context[V], name : String) -> String {
 /// Read a service without the `inject` requirement.
 /// Source: `reflect.ts:233-243` — the entry is looked up by the label `name`
 /// resolves to, and an unprovided name reads as `None` rather than allocating a
-/// label.
-pub fn[V] Context::get(self : Context[V], name : String) -> V? {
+/// label. `strict` (TS's default) hides implementations whose providing fiber is
+/// not `ACTIVE`, which is how a service stays invisible while its provider is
+/// still loading or already unloading (`reflect.ts:241`).
+pub fn[V] Context::get(
+  self : Context[V],
+  name : String,
+  strict? : Bool = true,
+) -> V? {
   match self.isolate.lookup(name) {
-    Some(label) => self.store.get(label)
+    Some(label) => self.store.get(label, strict~)
+    None => None
+  }
+}
+
+///|
+/// The service names this context's owner has registered.
+/// Source: `fiber.ts:590-594` — `_updateState` scans the reflect store for the
+/// implementations one fiber owns, so it can wake their dependents when the
+/// fiber enters or leaves `ACTIVE`.
+fn[V] Context::provided_names(self : Context[V], owner : Int) -> Array[String] {
+  self.store.names_of(owner)
+}
+
+///|
+/// The live implementation registered for `name`, or `None`.
+/// Source: `reflect.ts:237-243` `_getImpl` — the record itself, not just its
+/// value, because the fiber needs the providing owner's id for its dependency
+/// epoch (`fiber.ts:614-622`).
+fn[V] Context::live_impl(self : Context[V], name : String) -> Impl[V]? {
+  match self.isolate.lookup(name) {
+    Some(label) => self.store.live_impl(label)
     None => None
   }
 }
@@ -370,6 +498,11 @@ pub fn[V] Context::set(
 /// `ctx.fiber.effect(...)`, so the service is unregistered when the returned
 /// disposer runs or the owning fiber unloads, whichever comes first; the same
 /// disposer is pushed onto the owner here.
+///
+/// The registration records the owner's lifecycle state, so `get` / `available`
+/// hide it until the providing fiber is `ACTIVE` (`reflect.ts:241`), and
+/// unregistering it notifies the dependents waiting on it
+/// (`reflect.ts:299-300`).
 pub fn[V] Context::provide(
   self : Context[V],
   name : String,
@@ -377,18 +510,38 @@ pub fn[V] Context::provide(
   check? : () -> Bool,
 ) -> Result[Disposable, RegistryError] {
   let label = self.label_for(name)
+  let state = self.owner.state
+  let read_state = fn() { state.val }
   let registered = match check {
-    Some(check) => self.store.provide(label, name, value, self.owner.id, check~)
-    None => self.store.provide(label, name, value, self.owner.id)
+    Some(check) =>
+      self.store.provide(
+        label,
+        name,
+        value,
+        self.owner.id,
+        state=read_state,
+        check~,
+      )
+    None =>
+      self.store.provide(label, name, value, self.owner.id, state=read_state)
   }
   match registered {
     Err(error) => Err(error)
     Ok(_) => {
+      // `reflect.ts:294-296`: a registration made by a context that is already
+      // active wakes its dependents immediately; one made mid-load does not,
+      // because the fiber's crossing into `ACTIVE` notifies for it.
+      if self.owner.state.val == Active {
+        self.registry.notify([name], self)
+      }
       let mut live = true
       let dispose = fn() {
         if live {
           live = false
           self.store.remove(label)
+          // Waking the dependents of a withdrawn service is what turns a
+          // running plugin back into PENDING (`reflect.ts:299-300`).
+          self.registry.notify([name], self)
         }
       }
       self.owner.push(dispose)
@@ -434,10 +587,11 @@ pub fn[V] Context::resolve_config(
 }
 
 ///|
-/// Whether `name` resolves to a service that is registered and reports itself
-/// available. Source: `fiber.ts:597-609` `_checkImpl` — a dependency is
-/// satisfied only when the implementation exists and its `check` predicate
-/// passes.
+/// Whether `name` resolves to a service whose providing fiber is `ACTIVE` and
+/// whose `check` predicate passes.
+/// Source: `fiber.ts:597-609` `_checkImpl` — a dependency is satisfied only
+/// when the implementation exists, its fiber is active, and its availability
+/// predicate passes.
 fn[V] Context::available(self : Context[V], name : String) -> Bool {
   match self.isolate.lookup(name) {
     Some(label) => self.store.available(label)
@@ -448,8 +602,8 @@ fn[V] Context::available(self : Context[V], name : String) -> Bool {
 ///|
 /// The required services this context does not satisfy, in declaration order.
 /// Source: `primer:11` — a plugin that names required services only loads while
-/// those services exist; `fiber.ts:597-609` adds the availability predicate to
-/// "exists".
+/// those services exist; `fiber.ts:597-609` adds the providing fiber's state and
+/// the availability predicate to "exists".
 pub fn[V] Context::missing(self : Context[V], inject : Inject) -> Array[String] {
   inject.names().filter(fn(name) { !self.available(name) })
 }
@@ -458,8 +612,9 @@ pub fn[V] Context::missing(self : Context[V], inject : Inject) -> Array[String] 
 /// Report the first unsatisfied dependency of a declaration.
 /// Source: `primer:11` with `reflect.ts:159-161` — a fiber waits for the
 /// service and reports `cannot get required service "x"` when one is read while
-/// inactive. With no fiber to suspend (stage 3), the wait degrades to this
-/// static verdict, which the delivery notes record as the stage-2 deviation.
+/// inactive. `Context::require` keeps the stage-2 static verdict for callers
+/// that want a yes/no answer; `Fiber` is the thing that actually waits, by
+/// staying `PENDING` until the dependency appears.
 pub fn[V] Context::require(
   self : Context[V],
   inject : Inject,
@@ -497,8 +652,13 @@ pub fn[V] Context::effect(
 
 ///|
 /// Unwind every registration owned by this context's owner, newest first.
-/// Source: `fiber.ts` `dispose()` — the stage-2 stand-in for `fiber.dispose()`;
-/// `extend`ed children share the owner, as they share the parent's fiber.
+/// Source: `fiber.ts:675-696` `_unload` draining the disposal stack.
+///
+/// This is the context-level drain, kept for contexts that own no fiber (the
+/// root, and any context a host builds with `Context::new`). A plugin's context
+/// is owned by a `Fiber`; use `Fiber::dispose` there, which drains the same
+/// stack and additionally runs the fiber's state transition and detaches it from
+/// its plugin runtime.
 pub fn[V] Context::dispose(self : Context[V]) -> Unit {
   self.owner.dispose()
 }

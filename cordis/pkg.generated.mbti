@@ -27,17 +27,19 @@ pub struct Context[V] {
 pub fn[V] Context::dispose(Self[V]) -> Unit
 pub fn[V] Context::effect(Self[V], (EffectScope) -> Unit) -> () -> Unit
 pub fn[V] Context::extend_scope(Self[V]) -> Self[V]
-pub fn[V] Context::get(Self[V], String) -> V?
+pub fn[V] Context::get(Self[V], String, strict? : Bool) -> V?
 pub fn[V] Context::has(Self[V], String) -> Bool
 pub fn[V] Context::intercept(Self[V], String, Config) -> Self[V]
 pub fn[V] Context::isolate(Self[V], String, label? : String) -> Self[V]
 pub fn[V] Context::missing(Self[V], Inject) -> Array[String]
 pub fn[V] Context::new() -> Self[V]
 pub fn[V] Context::provide(Self[V], String, V, check? : () -> Bool) -> Result[() -> Unit, RegistryError]
+pub fn[V] Context::registry(Self[V]) -> PluginRegistry[V]
 pub fn[V] Context::require(Self[V], Inject) -> Result[Unit, RegistryError]
 pub fn[V] Context::resolve_config(Self[V], String, base? : Config, head? : Config) -> Config
 pub fn[V] Context::same_scope(Self[V], Self[V], String) -> Bool
 pub fn[V] Context::set(Self[V], String, V) -> Result[Unit, RegistryError]
+pub fn[V] Context::state(Self[V]) -> FiberState
 
 pub(all) enum DispatchMode {
   Emit
@@ -73,12 +75,67 @@ pub(all) enum EventValue {
   Str(String)
 } derive(Eq, @debug.Debug)
 
+pub struct Fiber[V] {
+  // private fields
+}
+pub fn[V] Fiber::assert_active(Self[V]) -> Result[Unit, FiberError]
+pub fn[V] Fiber::await_result(Self[V]) -> Result[Unit, FiberError]
+pub fn[V] Fiber::config(Self[V]) -> Config
+pub fn[V] Fiber::ctx(Self[V]) -> Context[V]
+pub fn[V] Fiber::dispose(Self[V]) -> Unit
+pub fn[V] Fiber::effect(Self[V], (EffectScope) -> Unit) -> Result[() -> Unit, FiberError]
+pub fn[V] Fiber::error(Self[V]) -> FiberError?
+pub fn[V] Fiber::inject(Self[V]) -> Inject
+pub fn[V] Fiber::name(Self[V]) -> String
+pub fn[V] Fiber::restart(Self[V]) -> Result[Unit, FiberError]
+pub fn[V] Fiber::state(Self[V]) -> FiberState
+pub fn[V] Fiber::uid(Self[V]) -> Int?
+pub fn[V] Fiber::update(Self[V], Config) -> Result[Unit, FiberError]
+
+pub(all) enum FiberError {
+  InactiveEffect
+  ConfigIssues(Array[String])
+  Startup(String)
+} derive(Eq, @debug.Debug)
+
+pub(all) enum FiberEvent {
+  Mounted
+  StatusChanged(FiberState)
+  Disposed
+} derive(Eq, @debug.Debug)
+
+pub(all) enum FiberState {
+  Pending
+  Loading
+  Active
+  Failed
+  Unloading
+  Disposed
+} derive(Eq, @debug.Debug)
+
 pub(all) enum Inject {
   Names(Array[String])
   Configs(Array[(String, Config?)])
 }
 pub fn Inject::names(Self) -> Array[String]
 pub fn Inject::resolve(Self) -> Array[(String, Config?)]
+
+pub struct Plugin[V] {
+  // private fields
+}
+pub fn[V] Plugin::new(String, (Context[V], Config) -> Unit raise, inject? : Inject, validate? : (Config) -> Result[Config, Array[String]]) -> Self[V]
+
+pub struct PluginRegistry[V] {
+  // private fields
+}
+pub fn[V] PluginRegistry::delete(Self[V], Plugin[V]) -> Bool
+pub fn[V] PluginRegistry::fibers(Self[V]) -> Array[Fiber[V]]
+pub fn[V] PluginRegistry::inject(Self[V], Context[V], Inject, (Context[V], Config) -> Unit raise, name? : String) -> Result[Fiber[V], FiberError]
+pub fn[V] PluginRegistry::new() -> Self[V]
+pub fn[V] PluginRegistry::on_event(Self[V], (Fiber[V], FiberEvent) -> Unit) -> Unit
+pub fn[V] PluginRegistry::on_service(Self[V], (String) -> Unit) -> Unit
+pub fn[V] PluginRegistry::plugin(Self[V], Context[V], Plugin[V], config? : Config) -> Result[Fiber[V], FiberError]
+pub fn[V] PluginRegistry::size(Self[V]) -> Int
 
 pub(all) enum RegistryError {
   NotProvided(String)
@@ -102,9 +159,9 @@ pub struct ServiceStore[V] {
 }
 pub fn[V] ServiceStore::available(Self[V], String) -> Bool
 pub fn[V] ServiceStore::contains(Self[V], String) -> Bool
-pub fn[V] ServiceStore::get(Self[V], String) -> V?
+pub fn[V] ServiceStore::get(Self[V], String, strict? : Bool) -> V?
 pub fn[V] ServiceStore::new() -> Self[V]
-pub fn[V] ServiceStore::provide(Self[V], String, String, V, Int, check? : () -> Bool) -> Result[Unit, RegistryError]
+pub fn[V] ServiceStore::provide(Self[V], String, String, V, Int, state? : () -> FiberState, check? : () -> Bool) -> Result[Unit, RegistryError]
 pub fn[V] ServiceStore::remove(Self[V], String) -> Unit
 pub fn[V] ServiceStore::set(Self[V], String, String, V, Int) -> Result[Unit, RegistryError]
 pub fn[V] ServiceStore::size(Self[V]) -> Int
