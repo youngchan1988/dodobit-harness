@@ -6,12 +6,12 @@
 // Ported from deepseek-harness `packages/core/tools/src/index.ts` — the
 // execution half. The registry half (`:641-1332`) is `registry.mbt`. The
 // functions below carry their TS source line: `execute` (`:1348`),
-// `completeScheduledExecution` (`:1354`), `createExecution` (`:1370`),
+// `completeScheduledExecution` (`:1352`), `createExecution` (`:1370`),
 // `prepareExecution` (`:1470`), `dispatchToolBody` (`:1541`),
-// `dispatchScheduledExecution` (`:1583`), `finalizeScheduledExecution`
-// (`:1613`), `finishScheduledExecution` (`:1634`), `applyFinalContent`
+// `dispatchScheduledExecution` (`:1578`), `finalizeScheduledExecution`
+// (`:1618`), `finishScheduledExecution` (`:1640`), `applyFinalContent`
 // (`:1658`), `notifyResult` (`:1666`), `serviceAsk` (`:1698`), `postExecute`
-// (`:1751`), `markCanonical` (`:1793`), `createSuccessResult` (`:1802`),
+// (`:1751`), `markCanonical` (`:1796`), `createSuccessResult` (`:1802`),
 // `normalizeDispatchResult` (`:1835`), `materializeFinalResult` (`:1856`),
 // `createExecutionToken` (`:1875`), `toolErrorResult` (`:1879`), and the
 // result / decision / approval vocabulary at `:470-599` and `:760-800`.
@@ -22,18 +22,22 @@
 // `fuseToolSignals` (`:1898-1925`), `isAborted` (`:1890`),
 // `toolAbortedResult` (`:1928`), `toolAbortedBeforeDispatchResult` (`:1942`),
 // `callerCancelled` (`:1519`), `cancellationResult` (`:1527`),
-// `cancellationStates` (`:812`), `ToolExecutionInput.signal`, and the two
-// canonical error codes `TOOL_ABORTED` / `TOOL_ABORTED_BEFORE_DISPATCH`
-// (`:466`, `:469`) have no counterpart in a synchronous model. The
-// consequence is that the four points where the TS pipeline re-checks
-// cancellation — after `createExecution`, after the pre-execute gate, after
-// the around-dispatch chain, and after post-execute — collapse into one
-// straight-line path, and `PreToolDecision.cancel` has no result to select,
-// so that arm is deleted too. Every affected spec case is listed in the
-// delivery note rather than summarized here.
+// `cancellationStates` (`:810` — `:812` is `contentFinalizers`, the
+// neighbouring field), `ToolExecutionInput.signal`,
+// `ApprovalRequest.signal` (`:1720`, the `signal: exec.signal` the approval
+// request forwards), and the two canonical error codes `TOOL_ABORTED` /
+// `TOOL_ABORTED_BEFORE_DISPATCH` (`:466`, `:469`) have no counterpart in a
+// synchronous model. The consequence is that the four points where the TS
+// pipeline re-checks cancellation — after `createExecution`, after the
+// pre-execute gate, after the around-dispatch chain, and after post-execute —
+// collapse into one straight-line path, and `PreToolDecision.cancel` has no
+// result to select, so that arm is deleted too. Every affected spec case is
+// enumerated below, not summarized.
 //
 // **The staged scheduler is collapsed into one call.** `ToolRuntimeScheduler`'s
-// four methods (`prepare` / `dispatch` / `finalize` / `finish`, `:463`) exist
+// four methods (`prepare` / `dispatch` / `finalize` / `finish`, declared at
+// `:450` / `:452` / `:454` / `:456` in the interface at `:448-457`; `:463` is
+// the `TOOL_RUNTIME_SCHEDULER` symbol the interface is reached through) exist
 // in TS so the agent loop's parallel scheduler can interleave the ordered
 // policy stages around overlapping dispatches. Nothing schedules here, so the
 // stages survive as the private functions below and `execute` composes them;
@@ -43,8 +47,9 @@
 //
 // **`markCanonical` is a field, not a WeakMap.** TS keys a
 // `WeakMap<object, ToolExecutionToken>` by RESULT OBJECT IDENTITY
-// (`:1793`), which is what tells a delegated core result apart from a result
-// some other dispatch minted. MoonBit has no object identity to test, so the
+// (`:1793` declares the table, `:1796` the marking method), which is what
+// tells a delegated core result apart from a result some other dispatch
+// minted. MoonBit has no object identity to test, so the
 // mark rides the result as a private field. The semantics are identical: a
 // result carries the token of the dispatch that normalized it, and
 // `normalize_dispatch_result` re-derives anything whose token is not its own.
@@ -73,8 +78,94 @@
 // lossless JSON" / "value snapshot failed", and (c) "output.render returned
 // non-lossless JSON" / a throwing projector cannot arise. What remains
 // reachable of the output contract is the schema check, which is what
-// `createSuccessResult` enforces. The deleted cases are listed in the delivery
-// note.
+// `createSuccessResult` enforces.
+//
+// # Spec cases this stage deletes, enumerated
+//
+// The stage's delivery contract is that deleted cases are listed one by one
+// rather than summarized, so the four groups follow. Line numbers are the
+// `it(` lines in `packages/core/tools/tests/` at the revision this stage
+// ports.
+//
+// **A. Cancellation, signal fusion, and async timing — 19 cases in
+// `tools.spec.ts`.** Each drives `AbortController` (or `await`s a signal
+// change) and asserts on a fused signal, an `ABORTED*` code, or the order two
+// unsettled promises resolve in. A synchronous pipeline has no such state to
+// observe, and the two codes have no port.
+//
+// - `:797` returns ABORTED_BEFORE_DISPATCH when caller cancellation overtakes approval
+// - `:1110` skips dispatch when caller cancellation arrives while pre-execute awaits
+// - `:1142` maps an explicit pre-execute cancellation to the canonical before-dispatch result
+// - `:1168` preserves a pre-execute denial that settles after cancellation
+// - `:1200` preserves an async pre-execute failure that settles after cancellation
+// - `:1232` rechecks caller cancellation after an async around-dispatch wrapper delegates
+// - `:1270` skips dispatch when an around wrapper supplies an already-aborted signal
+// - `:1301` uses ABORTED_BEFORE_DISPATCH when cancellation overtakes a wrapper short-circuit
+// - `:1345` replaces a late wrapper success with ABORTED and preserves deferred contexts
+// - `:1382` replaces a late post-execute success with ABORTED and preserves contexts
+// - `:1428` preserves an around-dispatch failure that settles after cancellation
+// - `:1460` preserves a tool-owned failure after the body observes cancellation
+// - `:1490` preserves a post-policy failure that settles after cancellation
+// - `:1516` fuses caller cancellation back into a wrapper replacement for the running body
+// - `:1560` restores the required caller signal after around dispatch
+// - `:1585` waits for an uncooperative started body before returning ABORTED
+// - `:1621` materializes a pre-aborted call and publishes one result without entering pipeline phases
+// - `:1676` lets argument materialization failure win over a pre-aborted signal
+// - `:1782` re-fuses the caller signal with an around-dispatch replacement for the body
+//
+// **B. Inputs and values a typed carrier cannot express — 9 cases (4 of them
+// with two variants each) in `tools.spec.ts`.** Each needs a value the
+// declared types exclude: a non-lossless `Json`, a getter that drifts or
+// throws, a stand-in that violates a closed union, or an object whose
+// mutation is observable.
+//
+// - `:136` normalizes a contract-violating non-cloneable result before final notification
+// - `:162` finalizes errors discovered while snapshotting non-content result fields
+// - `:266` classifies a throwing body snapshot as invalid tool output
+// - `:288` contains a throwing output.render / output.presentationMeta projector as one failed call (2 variants)
+// - `:316` contains a throwing output.render / output.presentationMeta snapshot as one failed call (2 variants)
+// - `:465` contains a non-JSON post-execute failure projection as a safe final error
+// - `:648` normalizes a hostile thrown value whose inspection and coercion both throw
+// - `:856` turns a rogue outcome from a NON-conforming approval stand-in into an isError result
+// - `:1739` freezes core dispatch outcomes before around and post listeners can observe them
+//
+// **C. `scoped.spec.ts` — 7 cases plus half of one.** The same two causes,
+// reached through the argument snapshot instead of a result.
+//
+// - `:62` keeps final-result observers synchronous (a type-level assertion; the port makes it structural — the listener returns `Unit`)
+// - `:440` normalizes non-cloneable arguments and still publishes one scoped final outcome (its scoped/global fan-out half is covered by `:677`)
+// - `:506` reads a stateful parent accessor once
+// - `:545` uses one input snapshot for the normalized error shell
+// - `:590` normalizes a throwing arguments accessor
+// - `:618` rejects cloneable non-JSON arguments (2 variants)
+// - `:655` reads nested arguments once into the executed snapshot
+// - `:677`'s synchronous half is covered (fan-out, `emit` mode, failure containment and reporting); the half that needs an async `tools/execute` listener plus a microtask flush is deleted
+//
+// **D. Out of this stage's range, and left where they belong.**
+//
+// - `tests/execution-signal-types.spec.ts:97` `requires an exact AbortSignal at
+//   every readonly tool view` — the file's only case, a pure `expectTypeOf`
+//   assertion that `signal` is `AbortSignal` on `ToolExecutionInput`,
+//   `ToolExecution`, `ToolRunContext` and `ToolDispatchExecution`. All four
+//   carriers lose `signal` under the cancellation deviation, so the whole
+//   `describe` has no subject. Deleted, not deferred.
+// - `tools.spec.ts:2066` `register() returns the EXACT effect disposer: a
+//   composite yield nests the teardown in order` — no execution pipeline runs
+//   in it: the probe is `ctx.tools.register`'s disposer placed through a Cordis
+//   fiber `effect` generator, and the async part is fiber teardown order. That
+//   is the registry / Cordis-effect surface, not this stage's. NOT covered by
+//   this stage; stage 8's suite does not carry a counterpart either, so it is
+//   currently uncovered by the chain — recorded here for a registry follow-up
+//   rather than claimed by stage 9.
+//
+// **A throwing guard is unconstructible.** TS calls `guardReason(exec)` from
+// inside `prepareExecution`'s `try` (`:1496`), so a guard that throws lands in
+// the catch at `:1513-1515` as a `final-result` — a failure that SKIPS
+// post-execute. The port's `ToolGuard` (`registry.mbt:297`) is
+// `(ToolExecution) -> String?`, a total function with no error effect, so no
+// registered guard can raise and that branch has no subject. A guard that
+// wants to deny returns a reason; there is no failure channel to accidentally
+// take.
 //
 // **Lazy getters cannot drift.** TS snapshots `ToolExecutionInput` field by
 // field, so a getter that returns a different value on each read (or throws)
@@ -1639,6 +1730,19 @@ fn[V] ToolRuntime::post_execute_stage(
     match decision {
       Block(feedback, contexts) => {
         let message = failure_message_from_content(feedback)
+        // TS omits the key entirely when the blocking decision supplied no
+        // context (`:1763`), and the `accept` arm below collapses an empty
+        // list the same way; passing `Some([])` through would be a third
+        // encoding of "no contexts" that no consumer can tell apart.
+        let contexts = match contexts {
+          Some(entries) =>
+            if entries.length() == 0 {
+              None
+            } else {
+              Some(entries)
+            }
+          None => None
+        }
         Failed({
           canonical_for: Some(execution.token),
           content: feedback,

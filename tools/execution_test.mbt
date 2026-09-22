@@ -8,8 +8,9 @@
 // `scoped.spec.ts`'s execution block follows under its own heading.
 //
 // Cases the port deletes — cancellation, result-object identity, and inputs a
-// `Json`-typed field cannot express — are listed in the delivery note rather
-// than quietly dropped. Nothing here is renamed away from its source line.
+// `Json`-typed field cannot express — are enumerated in `execution.mbt`'s file
+// header (and repeated in the stage-9 delivery note) rather than quietly
+// dropped. Nothing here is renamed away from its source line.
 
 ///|
 /// The `text` member of one object value, or `""`.
@@ -1900,4 +1901,32 @@ test "contains a failing tools/result observer with no sink installed (index.ts:
   assert_false(result.is_error())
   assert_eq(result_texts(result), ["ran:t"])
   assert_eq(after, 1)
+}
+
+///|
+test "an empty context list is absent, not an empty list, on both decisions (index.ts:1763)" {
+  // TS omits `additionalContexts` when the decision supplies none, and the
+  // pipeline collapses an empty list the same way on both arms — otherwise
+  // "no contexts" would have two encodings a consumer has to tell apart.
+  let (block_ctx, block_runtime) = mount()
+  ignore(block_ctx)
+  let _ = expect_ok(block_runtime.register(string_tool("t")))
+  let _ = block_runtime.register_post_execute(fn(_payload, _next) {
+    @tools.post_decision_block([text("blocked")], additional_contexts=[])
+  })
+  let blocked = block_runtime.execute(execute_input("blocked", "t", jobj({})))
+  assert_true(blocked.is_error())
+  assert_eq(blocked.additional_contexts(), None)
+
+  let (accept_ctx, accept_runtime) = mount()
+  ignore(accept_ctx)
+  let _ = expect_ok(accept_runtime.register(string_tool("t")))
+  let _ = accept_runtime.register_post_execute(fn(_payload, _next) {
+    @tools.post_decision_accept_content([text("ran:t")], additional_contexts=[])
+  })
+  let accepted = accept_runtime.execute(
+    execute_input("accepted", "t", jobj({})),
+  )
+  assert_false(accepted.is_error())
+  assert_eq(accepted.additional_contexts(), None)
 }
