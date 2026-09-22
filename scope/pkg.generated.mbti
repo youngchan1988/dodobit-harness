@@ -1,0 +1,131 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "username/dodobit-harness/scope"
+
+import {
+  "moonbitlang/core/debug",
+  "username/dodobit-harness/cordis",
+}
+
+// Values
+pub fn bind_scope_parent(ScopeKey, ScopeKey) -> Result[ScopeParentBinding, ScopeError]
+
+pub fn check_scoped_dispatch(String, DispatchReceiver, ScopeKey?) -> Result[Unit, ScopedDispatchError]
+
+pub fn[V] create_scope(@cordis.Context[V], ScopeKey, parent? : ScopeKey) -> Result[Scope[V], ScopeError]
+
+pub fn scope_chain_of(ScopeKey?) -> Array[ScopeKey]
+
+pub fn[V] scope_of(@cordis.Context[V]) -> ScopeKey?
+
+pub fn scope_parent_of(ScopeKey) -> ScopeKey?
+
+pub fn[V] scope_target(((@cordis.Context[V]) -> Bool)?, ScopeKey?) -> ScopeCarrier[V]
+
+pub fn scoped_subject_of(String) -> ScopedSubject?
+
+// Errors
+
+// Types and methods
+pub struct AnonymousEntries[V] {
+  // private fields
+}
+pub fn[V] AnonymousEntries::append(Self[V], V) -> () -> Unit
+pub fn[V] AnonymousEntries::is_empty(Self[V]) -> Bool
+pub fn[V] AnonymousEntries::new() -> Self[V]
+pub fn[V] AnonymousEntries::values(Self[V]) -> ValueCursor[Int, V]
+
+pub struct DispatchReceiver {
+  // private fields
+}
+pub fn DispatchReceiver::carrier(ScopeKey?) -> Self
+pub fn DispatchReceiver::is_carrier(Self) -> Bool
+pub fn DispatchReceiver::key(Self) -> ScopeKey?
+pub fn DispatchReceiver::none() -> Self
+pub fn[V] DispatchReceiver::of(ScopeCarrier[V]?) -> Self
+
+pub struct EntryCursor[V] {
+  // private fields
+}
+pub fn[V] EntryCursor::next(Self[V]) -> (String, V)?
+pub fn[V] EntryCursor::to_array(Self[V]) -> Array[(String, V)]
+
+pub struct NameCursor[V] {
+  // private fields
+}
+pub fn[V] NameCursor::next(Self[V]) -> String?
+pub fn[V] NameCursor::to_array(Self[V]) -> Array[String]
+
+pub struct NamedEntries[V] {
+  // private fields
+}
+pub fn[V] NamedEntries::entries(Self[V]) -> EntryCursor[V]
+pub fn[V] NamedEntries::get(Self[V], String) -> V?
+pub fn[V] NamedEntries::has(Self[V], String) -> Bool
+pub fn[V] NamedEntries::insert(Self[V], String, V) -> Result[() -> Unit, String]
+pub fn[V] NamedEntries::is_empty(Self[V]) -> Bool
+pub fn[V] NamedEntries::keys(Self[V]) -> NameCursor[V]
+pub fn[V] NamedEntries::new((String) -> String) -> Self[V]
+pub fn[V] NamedEntries::values(Self[V]) -> ValueCursor[String, V]
+
+pub struct Scope[V] {
+  // private fields
+}
+pub fn[V] Scope::ctx(Self[V]) -> @cordis.Context[V]
+pub fn[V] Scope::dispose(Self[V]) -> Unit
+pub fn[V] Scope::raw_disposer(Self[V]) -> () -> Unit
+
+pub struct ScopeCarrier[V] {
+  // private fields
+}
+pub fn[V] ScopeCarrier::admits(Self[V], @cordis.Context[V]) -> Bool
+pub fn[V] ScopeCarrier::filter(Self[V]) -> (@cordis.Context[V]) -> Bool
+pub fn[V] ScopeCarrier::key(Self[V]) -> ScopeKey?
+
+pub(all) enum ScopeError {
+  Cycle
+  AlreadyBound
+  Mount(@cordis.FiberError)
+} derive(Eq, @debug.Debug)
+
+pub struct ScopeKey {
+  // private fields
+} derive(Eq, Hash, @debug.Debug)
+pub fn ScopeKey::new() -> Self
+
+pub struct ScopeParentBinding {
+  // private fields
+}
+pub fn ScopeParentBinding::rebind(Self, ScopeKey) -> Result[Unit, ScopeError]
+
+pub(all) enum ScopedDispatchError {
+  MissingCarrier(String)
+  SubjectMismatch(String)
+} derive(Eq, @debug.Debug)
+
+pub struct ScopedLayers[L] {
+  // private fields
+}
+pub fn[L] ScopedLayers::chain_layers(Self[L], ScopeKey?) -> Array[L]
+pub fn[L : ScopeLayer, V] ScopedLayers::effect(Self[L], @cordis.Context[V], (L) -> Result[() -> Unit, String], notify? : Bool) -> Result[() -> Unit, String]
+pub fn[L] ScopedLayers::global(Self[L]) -> L
+pub fn[L, V] ScopedLayers::merge(Self[L], ScopeKey?, (L) -> NamedEntries[V]) -> Map[String, V]
+pub fn[L] ScopedLayers::new((ScopeKey?) -> Result[L, String], () -> Result[Unit, String]) -> Result[Self[L], String]
+pub fn[L] ScopedLayers::peek(Self[L], ScopeKey?) -> L?
+
+pub(all) enum ScopedSubject {
+  Subject
+  Presence
+} derive(Eq, @debug.Debug)
+
+pub struct ValueCursor[K, V] {
+  // private fields
+}
+pub fn[K : Eq + Hash, V] ValueCursor::next(Self[K, V]) -> V?
+pub fn[K : Eq + Hash, V] ValueCursor::to_array(Self[K, V]) -> Array[V]
+
+// Type aliases
+
+// Traits
+pub(open) trait ScopeLayer {
+  fn is_empty(Self) -> Bool
+}
