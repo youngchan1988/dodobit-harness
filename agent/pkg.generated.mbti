@@ -1,0 +1,380 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "username/dodobit-harness/agent"
+
+import {
+  "moonbitlang/core/debug",
+  "username/dodobit-harness/cordis",
+  "username/dodobit-harness/llm",
+  "username/dodobit-harness/scope",
+  "username/dodobit-harness/session",
+  "username/dodobit-harness/system-prompt",
+  "username/dodobit-harness/util",
+}
+
+// Values
+pub fn[V] agent_carrier(Agent[V]) -> @scope.ScopeCarrier[V]
+
+pub fn[V] agent_events(AgentRegistry[V], Agent[V], carrier? : @scope.ScopeCarrier[V]) -> AgentEventDispatch[V]
+
+pub let agent_id_field : String
+
+pub let agent_identity_field : String
+
+pub let agent_service : String
+
+pub fn[V] assemble_context_for(Agent[V], signal? : CancelSignal) -> @system-prompt.AssembleContext
+
+pub fn[V] emit_agent_event(AgentRegistry[V], Agent[V], AgentNotification) -> Unit
+
+pub fn[V] emit_serial_agent_event(AgentRegistry[V], Agent[V], AgentSerialEvent) -> Result[Unit, String]
+
+pub fn fold_consumed_work(Array[@session.SessionEvent]) -> ConsumedWork
+
+pub fn inbox_target_label(@session.InboxTarget) -> String
+
+pub fn[V] install_model_selection(AgentRegistry[V], @system-prompt.SystemPrompt[V], @cordis.Context[V], ModelSelectionRef) -> () -> Unit
+
+// Errors
+pub(all) suberror AgentRegistryError {
+  NoFactory
+  FactoryAlreadyRegistered
+  FactoryFailed(String)
+  CreatedListenerFailed(String)
+  AgentIdMismatch(String, String)
+  AgentAlreadyRegistered(String)
+  AgentNotLive(String)
+  AgentAlreadyAnnounced(String)
+  InitiatorScopeDisposed
+  NoInitiatingAgent
+}
+pub fn AgentRegistryError::message(Self) -> String
+pub impl Show for AgentRegistryError
+
+// Types and methods
+pub struct Agent[V] {
+  id : @util.Branded[@session.SessionIdTag]
+  options : AgentOptions
+  session : @session.Session
+  inbox : Inbox
+  ctx : @cordis.Context[V]
+  // private fields
+}
+pub fn[V] Agent::ctx(Self[V]) -> @cordis.Context[V]
+pub fn[V] Agent::driver(Self[V]) -> AgentDriver
+pub fn[V] Agent::id(Self[V]) -> @util.Branded[@session.SessionIdTag]
+pub fn[V] Agent::identity(Self[V]) -> Int
+pub fn[V] Agent::inbox(Self[V]) -> Inbox
+pub fn[V] Agent::new(id~ : @util.Branded[@session.SessionIdTag], session~ : @session.Session, ctx~ : @cordis.Context[V], options? : AgentOptions, inbox? : Inbox, driver? : AgentDriver) -> Self[V]
+pub fn[V] Agent::options(Self[V]) -> AgentOptions
+pub fn[V] Agent::session(Self[V]) -> @session.Session
+pub fn[V] Agent::set_status(Self[V], AgentStatus) -> Unit
+pub fn[V] Agent::status(Self[V]) -> AgentStatus
+
+pub(all) struct AgentDriver {
+  cancel : (@session.AgentCancelCause, CancelOptions) -> Unit
+  when_idle : () -> Unit
+  run_maintenance : (() -> Unit) -> Unit
+  send : (@llm.Message, @session.InboxTarget, Bool) -> Unit
+  followup : (@llm.Message) -> Unit
+  steer : (@llm.Message) -> Unit
+  inject : (@llm.Message) -> Unit
+}
+pub fn AgentDriver::unattached() -> Self
+
+pub struct AgentEventBus[V, P] {
+  // private fields
+}
+pub fn[V, P] AgentEventBus::await_serial(Self[V, P], @scope.ScopeCarrier[V], Agent[V], P) -> Result[Unit, String]
+pub fn[V, P] AgentEventBus::new() -> Self[V, P]
+pub fn[V, P] AgentEventBus::notify(Self[V, P], String, @scope.ScopeCarrier[V], Agent[V], P, warning? : (String, String) -> String) -> Unit
+pub fn[V, P] AgentEventBus::on(Self[V, P], (Agent[V], P) -> Result[Unit, String], @cordis.Context[V], prepend? : Bool, global? : Bool) -> () -> Bool
+pub fn[V, P] AgentEventBus::set_warning_sink(Self[V, P], (String) -> Unit) -> Unit
+
+pub struct AgentEventDispatch[V] {
+  registry : AgentRegistry[V]
+  agent : Agent[V]
+  carrier : @scope.ScopeCarrier[V]
+}
+pub fn[V] AgentEventDispatch::await_serial(Self[V], AgentSerialEvent) -> Result[Unit, String]
+pub fn[V] AgentEventDispatch::carrier(Self[V]) -> @scope.ScopeCarrier[V]
+pub fn[V] AgentEventDispatch::emit(Self[V], AgentNotification) -> Unit
+pub fn[V] AgentEventDispatch::waterfall_pre_step(Self[V], PreStepPayload, () -> PreStepDecision) -> Result[PreStepDecision, String]
+pub fn[V] AgentEventDispatch::waterfall_request(Self[V], RequestPayload, () -> @llm.LlmCallConfig) -> Result[@llm.LlmCallConfig, String]
+pub fn[V] AgentEventDispatch::waterfall_request_error(Self[V], RequestErrorPayload, () -> RequestErrorAction?) -> Result[RequestErrorAction?, String]
+
+pub struct AgentFactory[V] {
+  create_agent : (@cordis.Context[V], CreateAgentOptions[V]) -> Result[AgentHandle[V], String]
+  resume_agent : (@cordis.Context[V], ResumeAgentOptions[V]) -> Result[AgentHandle[V], String]
+}
+pub fn[V] AgentFactory::new(create_agent~ : (@cordis.Context[V], CreateAgentOptions[V]) -> Result[AgentHandle[V], String], resume_agent~ : (@cordis.Context[V], ResumeAgentOptions[V]) -> Result[AgentHandle[V], String]) -> Self[V]
+
+pub struct AgentHandle[V] {
+  agent : Agent[V]
+  dispose : () -> Unit
+}
+pub fn[V] AgentHandle::agent(Self[V]) -> Agent[V]
+pub fn[V] AgentHandle::dispose(Self[V]) -> Unit
+pub fn[V] AgentHandle::new(agent~ : Agent[V], dispose~ : () -> Unit) -> Self[V]
+
+pub(all) enum AgentNotification {
+  Disposed
+  Status(AgentStatus)
+  InboxInserted(@llm.Message)
+  InboxClaimed(@llm.Message, Int)
+  InboxDiscarded(@llm.Message)
+  AssistantStream(AssistantStreamFrame)
+  Error(Int, Int, String)
+} derive(Eq, @debug.Debug)
+pub fn AgentNotification::event_name(Self) -> String
+
+pub(all) struct AgentOptions {
+  provider : String?
+  model : String?
+  reasoning_effort : @util.Branded[@llm.ReasoningEffortIdTag]?
+  max_tokens : Int?
+} derive(Eq, @debug.Debug)
+pub fn AgentOptions::none() -> Self
+
+pub struct AgentRegistry[V] {
+  // private fields
+}
+pub fn[V] AgentRegistry::announce(Self[V], Agent[V], SessionStartSource) -> Unit raise AgentRegistryError
+pub fn[V] AgentRegistry::create(Self[V], CreateAgentOptions[V]) -> AgentHandle[V] raise AgentRegistryError
+pub fn[V] AgentRegistry::current_initiator(Self[V]) -> Agent[V]? raise AgentRegistryError
+pub fn[V] AgentRegistry::enter(Self[V], Agent[V], Agent[V]?) -> (() -> Unit) raise AgentRegistryError
+pub fn[V] AgentRegistry::from_context(@cordis.Context[V], (V) -> Self[V]?) -> Self[V]?
+pub fn[V] AgentRegistry::get(Self[V], @util.Branded[@session.SessionIdTag]) -> Agent[V]?
+pub fn[V] AgentRegistry::is_owned_by(Self[V], @util.Branded[@session.SessionIdTag], Agent[V]) -> Bool
+pub fn[V] AgentRegistry::list(Self[V]) -> Array[Agent[V]]
+pub fn[V] AgentRegistry::new(@cordis.Context[V]) -> Self[V]
+pub fn[V] AgentRegistry::on_notification(Self[V], (Agent[V], AgentNotification) -> Result[Unit, String], @cordis.Context[V], prepend? : Bool, global? : Bool) -> () -> Bool
+pub fn[V] AgentRegistry::on_pre_step(Self[V], (Agent[V], PreStepPayload, () -> PreStepDecision) -> PreStepDecision, @cordis.Context[V], prepend? : Bool, global? : Bool) -> () -> Bool
+pub fn[V] AgentRegistry::on_request(Self[V], (Agent[V], RequestPayload, () -> @llm.LlmCallConfig) -> @llm.LlmCallConfig, @cordis.Context[V], prepend? : Bool, global? : Bool) -> () -> Bool
+pub fn[V] AgentRegistry::on_request_error(Self[V], (Agent[V], RequestErrorPayload, () -> RequestErrorAction?) -> RequestErrorAction?, @cordis.Context[V], prepend? : Bool, global? : Bool) -> () -> Bool
+pub fn[V] AgentRegistry::on_serial(Self[V], (Agent[V], AgentSerialEvent) -> Result[Unit, String], @cordis.Context[V], prepend? : Bool, global? : Bool) -> () -> Bool
+pub fn[V] AgentRegistry::provide(Self[V], (Self[V]) -> V) -> Result[() -> Unit, @cordis.RegistryError]
+pub fn[V] AgentRegistry::register_agent(Self[V], Agent[V]) -> (() -> Unit) raise AgentRegistryError
+pub fn[V] AgentRegistry::require_initiator(Self[V]) -> Agent[V] raise AgentRegistryError
+pub fn[V] AgentRegistry::resume_agent(Self[V], ResumeAgentOptions[V]) -> AgentHandle[V] raise AgentRegistryError
+pub fn[V] AgentRegistry::roots(Self[V]) -> Array[Agent[V]]
+pub fn[V] AgentRegistry::set_factory(Self[V], AgentFactory[V]) -> (() -> Unit) raise AgentRegistryError
+pub fn[V] AgentRegistry::set_warning_sink(Self[V], (String) -> Unit) -> Unit
+pub fn[V, T] AgentRegistry::with_initiator(Self[V], Agent[V], () -> T raise) -> T raise
+pub fn[V, T] AgentRegistry::without_initiator(Self[V], () -> T raise) -> T raise
+
+pub(all) enum AgentSerialEvent {
+  Created(SessionStartSource)
+  TurnStopping(Int)
+} derive(Eq, @debug.Debug)
+pub fn AgentSerialEvent::event_name(Self) -> String
+
+pub struct AgentSetupCommit {
+  commit : () -> Result[Unit, String]
+}
+pub fn AgentSetupCommit::new(commit~ : () -> Result[Unit, String]) -> Self
+pub fn AgentSetupCommit::run(Self) -> Result[Unit, String]
+
+pub(all) enum AgentStatus {
+  Idle
+  Running
+} derive(Eq, @debug.Debug)
+pub fn AgentStatus::label(Self) -> String
+
+pub struct AgentWaterfall[V, P, R] {
+  // private fields
+}
+pub fn[V, P, R] AgentWaterfall::dispatch(Self[V, P, R], String, @scope.ScopeCarrier[V], Agent[V], P, () -> R) -> Result[R, String]
+pub fn[V, P, R] AgentWaterfall::new() -> Self[V, P, R]
+pub fn[V, P, R] AgentWaterfall::on(Self[V, P, R], (Agent[V], P, () -> R) -> R, @cordis.Context[V], prepend? : Bool, global? : Bool) -> () -> Bool
+
+pub(all) enum AssistantStreamFrame {
+  Start(StreamStartFrame)
+  Chunk(StreamChunkFrame)
+  End(StreamEndFrame)
+} derive(Eq, @debug.Debug)
+
+pub(all) struct CancelOptions {
+  keep_inbox : Bool
+} derive(Eq, @debug.Debug)
+pub fn CancelOptions::discard_inbox() -> Self
+
+pub struct CancelSignal {
+  // private fields
+} derive(@debug.Debug)
+pub fn CancelSignal::abort(Self) -> Unit
+pub fn CancelSignal::is_aborted(Self) -> Bool
+pub fn CancelSignal::new() -> Self
+
+pub(all) enum CommittedEventType {
+  AssistantMessage
+  AssistantAttempt
+} derive(Eq, @debug.Debug)
+
+pub(all) struct ConsumedWork {
+  end : @session.SessionEvent?
+  dropped_unrun : Bool
+} derive(Eq, @debug.Debug)
+
+pub(all) struct CreateAgentOptions[V] {
+  session_id : @util.Branded[@session.SessionIdTag]
+  parent_agent : Agent[V]?
+  meta : @session.SessionMetaOptions?
+  inherited_event_count : @util.BrandedNumber[@session.SessionLogOffsetTag]?
+  seed : Array[@session.SessionEvent]?
+  agent_options : AgentOptions?
+  setup : ((@cordis.Context[V], Agent[V]) -> Result[AgentSetupCommit?, String])?
+}
+pub fn[V] CreateAgentOptions::of(@util.Branded[@session.SessionIdTag]) -> Self[V]
+
+pub(all) struct EnterStep {
+  messages : Array[@llm.Message]
+  starts_request_series : Bool
+} derive(Eq, @debug.Debug)
+
+pub(all) struct Inbox {
+  next_turn : () -> Array[@llm.Message]
+  next_step : () -> Array[@llm.Message]
+  clear : () -> Unit
+  append : (@session.InboxTarget, @llm.Message) -> Unit
+  prepend : (@session.InboxTarget, @llm.Message) -> Unit
+  replace : (@util.Branded[@llm.MessageIdTag], @llm.Message) -> Bool
+  remove : (@util.Branded[@llm.MessageIdTag]) -> Bool
+  splice : (@session.InboxTarget, Int, Int, Array[@llm.Message]) -> Array[@llm.Message]
+}
+pub fn Inbox::append(Self, @session.InboxTarget, @llm.Message) -> Unit
+pub fn Inbox::clear(Self) -> Unit
+pub fn Inbox::empty() -> Self
+pub fn Inbox::new(next_turn~ : () -> Array[@llm.Message], next_step~ : () -> Array[@llm.Message], clear~ : () -> Unit, append~ : (@session.InboxTarget, @llm.Message) -> Unit, prepend~ : (@session.InboxTarget, @llm.Message) -> Unit, replace~ : (@util.Branded[@llm.MessageIdTag], @llm.Message) -> Bool, remove~ : (@util.Branded[@llm.MessageIdTag]) -> Bool, splice~ : (@session.InboxTarget, Int, Int, Array[@llm.Message]) -> Array[@llm.Message]) -> Self
+pub fn Inbox::next_step(Self) -> Array[@llm.Message]
+pub fn Inbox::next_turn(Self) -> Array[@llm.Message]
+pub fn Inbox::prepend(Self, @session.InboxTarget, @llm.Message) -> Unit
+pub fn Inbox::remove(Self, @util.Branded[@llm.MessageIdTag]) -> Bool
+pub fn Inbox::replace(Self, @util.Branded[@llm.MessageIdTag], @llm.Message) -> Bool
+pub fn Inbox::splice(Self, @session.InboxTarget, Int, Int, Array[@llm.Message]) -> Array[@llm.Message]
+
+pub(all) struct InboxState {
+  next_turn : Array[@llm.Message]
+  next_step : Array[@llm.Message]
+} derive(Eq, @debug.Debug)
+
+pub(all) struct InboxWireState {
+  next_turn : Array[Json]
+  next_step : Array[Json]
+} derive(Eq, @debug.Debug)
+
+pub(all) enum InitiatorState {
+  Active
+  Closing
+  Disposed
+} derive(Eq, @debug.Debug)
+
+pub(all) struct ModelSelection {
+  provider : String
+  model : String
+  reasoning_effort : @util.Branded[@llm.ReasoningEffortIdTag]?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct ModelSelectionRef {
+  mut current : ModelSelection?
+  mut assembled : ModelSelection?
+}
+pub fn ModelSelectionRef::new() -> Self
+
+pub(all) enum PreStepDecision {
+  Reject
+  Enter(EnterStep)
+} derive(Eq, @debug.Debug)
+
+pub(all) struct PreStepPayload {
+  turn : Int
+  step : Int
+  messages : Array[@llm.Message]
+  signal : CancelSignal
+}
+
+pub(all) enum RequestErrorAction {
+  Retry
+} derive(Eq, @debug.Debug)
+
+pub(all) struct RequestErrorPayload {
+  turn : Int
+  step : Int
+  provider : String
+  failure : @llm.LlmFailure
+  retry_policy : Json?
+  signal : CancelSignal
+}
+
+pub(all) struct RequestPayload {
+  turn : Int
+  step : Int
+  signal : CancelSignal
+}
+
+pub(all) struct ResumeAgentOptions[V] {
+  resume_session_id : @util.Branded[@session.SessionIdTag]
+  parent_agent : Agent[V]?
+  agent_options : AgentOptions?
+  setup : ((@cordis.Context[V], Agent[V]) -> Result[AgentSetupCommit?, String])?
+}
+pub fn[V] ResumeAgentOptions::of(@util.Branded[@session.SessionIdTag]) -> Self[V]
+
+pub(all) enum SessionStartSource {
+  Startup
+  Resume
+  Clear
+  Compact
+} derive(Eq, @debug.Debug)
+
+pub(all) struct StepBoundary {
+  kind : StepBoundaryKind
+  seq : @util.BrandedNumber[@session.SessionSeqTag]
+} derive(Eq, @debug.Debug)
+
+pub(all) enum StepBoundaryKind {
+  BoundaryStart
+  BoundaryEnd
+} derive(Eq, @debug.Debug)
+
+pub(all) struct StreamChunkFrame {
+  attempt_id : @util.Branded[@llm.LlmAttemptIdTag]
+  revision : Int
+  index : Int
+  time : Int64
+  chunk : @llm.StreamChunk
+} derive(Eq, @debug.Debug)
+
+pub(all) struct StreamEndFrame {
+  attempt_id : @util.Branded[@llm.LlmAttemptIdTag]
+  revision : Int
+  index : Int
+  outcome : StreamOutcome
+} derive(Eq, @debug.Debug)
+
+pub(all) enum StreamOutcome {
+  Committed(CommittedEventType, @util.BrandedNumber[@session.SessionSeqTag])
+  Abandoned
+} derive(Eq, @debug.Debug)
+
+pub(all) struct StreamStartFrame {
+  attempt_id : @util.Branded[@llm.LlmAttemptIdTag]
+  revision : Int
+  turn : Int
+  step : Int
+} derive(Eq, @debug.Debug)
+
+pub(all) struct TurnBoundaryProjection {
+  open_turn_start_seq : @util.BrandedNumber[@session.SessionSeqTag]?
+  last_step_start_seq : @util.BrandedNumber[@session.SessionSeqTag]?
+  last_step_boundary : StepBoundary?
+  last_turn : Int
+} derive(Eq, @debug.Debug)
+
+// Type aliases
+pub type AgentSetup[V] = (@cordis.Context[V], Agent[V]) -> Result[AgentSetupCommit?, String]
+
+pub using @session {type InboxSplicedData}
+
+pub using @session {type InboxTarget}
+
+// Traits

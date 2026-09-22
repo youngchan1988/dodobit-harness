@@ -593,6 +593,57 @@ pub(all) struct SessionEndSeedData {
 } derive(Eq, Debug)
 
 ///|
+/// One of the two ordered pending-message lists owned by an agent.
+/// Source: `packages/core/agent/src/types.ts:30` `InboxTarget`.
+///
+/// Declared here rather than in `agent/` because `agent/inbox/spliced` is a
+/// member of this module's `SessionEventMap`, and a MoonBit `SessionEventData`
+/// is one closed enum no other package can extend. TS reopens the map from
+/// `packages/core/agent/src/types.ts:80-95` via `declare module`; the port
+/// declares the vocabulary and the payload at the enum they belong to, and
+/// `agent/` re-exports both (see `agent/types.mbt`).
+pub(all) enum InboxTarget {
+  /// Prompts awaiting individual turns.
+  NextTurn
+  /// Input awaiting the next step boundary.
+  NextStep
+} derive(Eq, Hash, Debug)
+
+///|
+/// The wire spelling of one pending list.
+/// Source: `types.ts:30` — the TS union's literal members, which are also the
+/// payload field names of `InboxState`.
+pub fn InboxTarget::label(self : InboxTarget) -> String {
+  match self {
+    NextTurn => "next-turn"
+    NextStep => "next-step"
+  }
+}
+
+///|
+/// Payload of `agent/inbox/spliced`.
+/// Source: `packages/core/agent/src/types.ts:87-94`.
+///
+/// One normalized mutation of an agent's durable pending-message lists, applied
+/// by the session-projection registry before `Session.append()` returns.
+pub(all) struct InboxSplicedData {
+  /// The pending list that changed.
+  target : InboxTarget
+  /// Splice position. TS types it `number`; a pending list index is one of the
+  /// two `SessionLogOffset`-free counters the inbox owns, so `Int` is exact.
+  start : Int
+  /// Maximum number of messages the splice removed. `None` records a pure
+  /// insertion, which is how the fold tells an append from a claim.
+  removed_count : Int?
+  /// Messages inserted at the resolved position.
+  inserted : Array[@llm.Message]
+  /// The TS `outcome?: 'canceled'` marker. TS keeps it a string so a backend
+  /// can add another outcome; `canceled` is the only one this build declares,
+  /// and a bool cannot silently absorb an unknown value.
+  canceled : Bool
+} derive(Eq, Debug)
+
+///|
 /// The appendable event payloads of the session log.
 ///
 /// TS spells this `SessionEventMap` and makes it merge-extensible; the port
@@ -633,6 +684,10 @@ pub(all) enum SessionEventData {
   RequestContextRecord(RequestContext)
   /// Marks the end of a constructor seed. Log-only.
   SessionEndSeed(SessionEndSeedData)
+  /// One normalized mutation of an agent's durable pending-message lists,
+  /// declared by the agent package. Log-only: it produces no model-visible
+  /// message, but it is the inbox's own account of the work it consumed.
+  AgentInboxSpliced(InboxSplicedData)
   /// A type this build does not model: a plugin-owned extension event, or a
   /// known-but-unmodelled event another package declares. Carries the raw type
   /// name and an opaque payload.
@@ -660,6 +715,7 @@ pub impl Debug for SessionEventData with fn to_repr(self) {
     RequestHeader(data) => variant("RequestHeader", Repr(data))
     RequestContextRecord(data) => variant("RequestContextRecord", Repr(data))
     SessionEndSeed(data) => variant("SessionEndSeed", Repr(data))
+    AgentInboxSpliced(data) => variant("AgentInboxSpliced", Repr(data))
     Extension(name, payload) =>
       Repr::ctor("Extension", [
         (None, Repr::string(name)),
@@ -733,6 +789,7 @@ pub fn SessionEvent::event_type(self : SessionEvent) -> String {
     RequestHeader(_) => "request/header"
     RequestContextRecord(_) => "request/context"
     SessionEndSeed(_) => "session/end-seed"
+    AgentInboxSpliced(_) => "agent/inbox/spliced"
     Extension(name, _) => name
   }
 }

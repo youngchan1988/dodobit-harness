@@ -123,6 +123,20 @@ pub(all) struct EpochHeader {
 pub impl Eq for EpochHeader
 pub impl @debug.Debug for EpochHeader
 
+pub(all) struct InboxSplicedData {
+  target : InboxTarget
+  start : Int
+  removed_count : Int?
+  inserted : Array[@llm.Message]
+  canceled : Bool
+} derive(Eq, @debug.Debug)
+
+pub(all) enum InboxTarget {
+  NextTurn
+  NextStep
+} derive(Eq, Hash, @debug.Debug)
+pub fn InboxTarget::label(Self) -> String
+
 pub(all) enum PrepareSessionOptions {
   Created(CreateSessionOptions)
   Restored(RestoredSessionOptions)
@@ -205,6 +219,7 @@ pub(all) enum SessionEventData {
   RequestHeader(RequestHeaderData)
   RequestContextRecord(RequestContext)
   SessionEndSeed(SessionEndSeedData)
+  AgentInboxSpliced(InboxSplicedData)
   Extension(String, Json)
 } derive(Eq)
 pub impl @debug.Debug for SessionEventData
