@@ -47,12 +47,11 @@
 //   `ToolExecution` and `ToolExecutionResult`. Both are execution-pipeline
 //   vocabulary; stage 9 owns them.
 // - `presentCall` / `presentResult` return `ToolCallView` / `ToolResultView`,
-//   the render-intent unions of `presentation.ts`; stage 8 owns that module.
-//   Their *DSL* behavior — soft-validate and fall back rather than raising,
-//   because a UI replays arbitrary logged arguments — is ported for the one
-//   callback whose signature needs nothing from a later stage:
-//   `isConcurrencySafe`. The same soft-validation rule returns with the two
-//   presenters when stage 8 lands them.
+//   the render-intent unions of `presentation.ts`; stage 8 owns that module and
+//   has landed it, so both callbacks are ported here with the identical
+//   soft-validation rule `isConcurrencySafe` already carries: validate first
+//   and fall back to `None` rather than raising, because a UI replays arbitrary
+//   logged arguments (`schema.ts:600-612`).
 
 ///|
 /// Invalid model-generated arguments for a typed tool.
@@ -607,9 +606,11 @@ pub fn validate_args(
 /// Options for `define_tool`. Source: `schema.ts:483` `DefineToolOptions`.
 ///
 /// `execute` raises rather than returning a rejecting promise — the port's
-/// synchronous stand-in for the TS async body. `isConcurrencySafe` is the one
-/// optional callback whose signature needs no vocabulary from a later stage;
-/// see the file header for the two that do.
+/// synchronous stand-in for the TS async body. The three optional callbacks
+/// with a signature a UI reads (`isConcurrencySafe`, `presentCall`,
+/// `presentResult`) are all present; `finalizeContent` is the one whose
+/// signature needs the execution pipeline's vocabulary, and `schema.mbt`'s file
+/// header says why it waits for stage 9.
 pub(all) struct DefineToolOptions {
   /// Tool name (must be unique).
   name : String
@@ -624,6 +625,12 @@ pub(all) struct DefineToolOptions {
   timeout_ms : Int?
   /// Pure classifier for sibling overlap.
   is_concurrency_safe : ((Json) -> Bool)?
+  /// Pure pending-state presenter, validated softly.
+  /// Source: `schema.ts:538` `presentCall`.
+  present_call : ((Json) -> ToolCallView?)?
+  /// Pure completed-state presenter, validated softly.
+  /// Source: `schema.ts:544` `presentResult`.
+  present_result : ((Json, ToolResult) -> ToolResultView?)?
   /// Execute the tool after argument validation.
   execute : (Json, ToolRunContext) -> Json raise Error
 }
@@ -678,5 +685,27 @@ pub fn define_tool(options : DefineToolOptions) -> ToolDefinition raise Error {
     execute,
     timeout_ms: options.timeout_ms,
     is_concurrency_safe,
+    present_call: match options.present_call {
+      Some(user) =>
+        Some(fn(args : Json) -> ToolCallView? {
+          if validate_json_schema_value(parameters, args, path="").length() > 0 {
+            None
+          } else {
+            user(args)
+          }
+        })
+      None => None
+    },
+    present_result: match options.present_result {
+      Some(user) =>
+        Some(fn(args : Json, result : ToolResult) -> ToolResultView? {
+          if validate_json_schema_value(parameters, args, path="").length() > 0 {
+            None
+          } else {
+            user(args, result)
+          }
+        })
+      None => None
+    },
   }
 }

@@ -232,16 +232,29 @@ pub(all) struct ToolProviderResult {
   /// The pre-restriction name universe for config validation. `None` defaults
   /// to the schemas' own names.
   known_names : Array[String]?
+  /// A rejection this provider reports instead of a contribution, which fails
+  /// the whole assembly with this message.
+  ///
+  /// TS declares no such field: a provider THROWS and the throw propagates out
+  /// of `assemble`, which is how `dsh-tools` reports a non-native presentation
+  /// mode with no PTC runtime (`tools/index.ts:1030-1036`) or a runtime
+  /// language with no SDK renderer (`:1032`). `ToolProvider` is a plain
+  /// function here, so the port carries the same failure back as data and
+  /// `assemble` raises it — otherwise a misconfigured registry would assemble
+  /// a silently degraded prompt, which is the outcome those checks exist to
+  /// prevent.
+  failure : String?
 }
 
 ///|
-/// Build a provider result; `known_names` defaults to absent.
-/// Source: `index.ts:107-112`.
+/// Build a provider result; `known_names` and `failure` default to absent.
+/// Source: `index.ts:107-112`, plus the port's failure slot (see `failure`).
 pub fn ToolProviderResult::new(
   schemas : Array[@llm.ToolSchema],
   known_names? : Array[String],
+  failure? : String,
 ) -> ToolProviderResult {
-  { schemas, known_names, }
+  { schemas, known_names, failure, }
 }
 
 ///|

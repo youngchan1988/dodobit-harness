@@ -32,9 +32,13 @@
 // stage declares only that much. The registry-owned members of the same TS
 // types (`ToolExecution`'s token/parent/signal/agent, `ToolRunContext`'s
 // `deferContext`/`concludeTurn`, the `ToolExecutionResult` envelope) are not
-// declared here: they are the execution pipeline's, which stage 9 ports, and
-// stage 8 owns `presentation.ts`'s view vocabulary. See `schema.mbt` for which
-// `DefineToolOptions` callbacks that boundary defers.
+// declared here: they are the execution pipeline's, which stage 9 ports. The
+// two presenters ARE declared here — stage 8 landed `presentation.mbt`, so
+// `presentCall` / `presentResult` now have the view vocabulary they return, and
+// they join `ToolDefinition` as optional closures beside every other tool
+// callback. `finalizeContent` stays deferred to stage 9: its `ToolExecution` /
+// `ToolExecutionResult` parameters are the execution pipeline's own. See
+// `schema.mbt` for how `defineTool` wraps the two presenters.
 
 ///|
 /// Payload recorded when one nested PTC mode Tool dispatch starts.
@@ -153,4 +157,15 @@ pub(all) struct ToolDefinition {
   /// Pure synchronous classifier for overlap with sibling tool calls. Only
   /// `true` opts in; absence is exclusive.
   is_concurrency_safe : ((Json) -> Bool)?
+  /// How to present the PENDING state of one call in a UI, derived from the
+  /// call's arguments. Pure and side-effect-free: a UI may call it during live
+  /// streaming AND a session-log replay. Absent falls back to a generic
+  /// presentation.
+  /// Source: `index.ts:271` `presentCall`.
+  present_call : ((Json) -> ToolCallView?)?
+  /// How to present the COMPLETED state, given the same arguments and the
+  /// durable result projection. Absent keeps the pending title and renders the
+  /// raw result content.
+  /// Source: `index.ts:283` `presentResult`.
+  present_result : ((Json, ToolResult) -> ToolResultView?)?
 }

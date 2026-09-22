@@ -448,6 +448,12 @@ pub fn[V] SystemPrompt::assemble(
   let known_names : Map[String, Unit] = Map([])
   for provider in providers {
     let result = provider(context)
+    // A provider that rejects fails the whole assembly, which is what a
+    // throwing TS provider does when it escapes `ctx.systemPrompt.tools`.
+    match result.failure {
+      Some(message) => return Err(message)
+      None => ()
+    }
     let schemas : Array[@llm.ToolSchema] = []
     for schema in result.schemas {
       let parameters = match @util.snapshot_json_value(schema.parameters) {

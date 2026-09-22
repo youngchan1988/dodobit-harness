@@ -28,6 +28,8 @@ fn text_fixture() -> @tools.ToolDefinition raise Error {
     }),
     timeout_ms: None,
     is_concurrency_safe: None,
+    present_call: None,
+    present_result: None,
     execute: fn(args, _exec) {
       let path = match args {
         Object(entries) =>
@@ -112,6 +114,8 @@ test "every modeled block kind survives the fixture's content projection (testin
     parameters: jobj({}),
     timeout_ms: None,
     is_concurrency_safe: None,
+    present_call: None,
+    present_result: None,
     execute: fn(_args, _exec) { blocks },
   })
   let value = (tool.execute)(jobj({}), run_context())
@@ -142,6 +146,8 @@ test "every image media type survives the fixture's content projection (testing.
       parameters: jobj({}),
       timeout_ms: None,
       is_concurrency_safe: None,
+      present_call: None,
+      present_result: None,
       execute: fn(_args, _exec) { blocks },
     })
     let value = (tool.execute)(jobj({}), run_context())
@@ -207,6 +213,8 @@ test "the fixture passes its timeout budget through (testing.ts:33)" {
     parameters: jobj({}),
     timeout_ms: Some(1500),
     is_concurrency_safe: None,
+    present_call: None,
+    present_result: None,
     execute: fn(_args, _exec) { [] },
   })
   assert_eq(tool.timeout_ms, Some(1500))
@@ -223,6 +231,8 @@ test "the fixture closes an empty content array over the array schema (testing.t
     parameters: jobj({}),
     timeout_ms: None,
     is_concurrency_safe: None,
+    present_call: None,
+    present_result: None,
     execute: fn(_args, _exec) { [] },
   })
   let value = (tool.execute)(jobj({}), run_context())

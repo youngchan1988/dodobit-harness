@@ -3,7 +3,10 @@ package "username/dodobit-harness/tools"
 
 import {
   "moonbitlang/core/debug",
+  "username/dodobit-harness/cordis",
   "username/dodobit-harness/llm",
+  "username/dodobit-harness/scope",
+  "username/dodobit-harness/system-prompt",
   "username/dodobit-harness/util",
 }
 
@@ -18,6 +21,8 @@ pub fn assert_object_json_schema(Json) -> Unit raise JsonSchemaError
 
 pub fn assert_supported_json_schema(Json) -> Unit raise JsonSchemaError
 
+pub let change_event : String
+
 pub fn code_run_failed_error(String) -> CodeRunFailedError
 
 pub fn control_parameters(PtcRuntimeSeam?) -> Map[String, Json]
@@ -26,9 +31,23 @@ pub fn define_content_tool_fixture(ContentToolFixtureOptions) -> ToolDefinition 
 
 pub fn define_tool(DefineToolOptions) -> ToolDefinition raise
 
+pub fn diff_call_view(String, Array[FileDiff], locations? : Array[FileLocation]) -> DiffCallView
+
+pub fn diff_result_view(title? : String, diffs~ : Array[FileDiff]) -> DiffResultView
+
 pub fn escalation_guidance(PtcRuntimeSeam?) -> String
 
+pub let execute_event : String
+
+pub fn file_diff(String, String?, String) -> FileDiff
+
+pub fn file_location(String, line? : Int) -> FileLocation
+
 pub fn flavor_of(PtcSdkLanguage) -> RunCodeFlavor
+
+pub fn generic_call_view(String, kind? : ToolCallKind, raw_input? : Json, content? : Array[@llm.ContentBlock], locations? : Array[FileLocation]) -> GenericCallView
+
+pub fn generic_result_view(title? : String, content? : Array[@llm.ContentBlock]) -> GenericResultView
 
 pub fn json_normalize_args(Json?) -> JsonNormalizedArgs raise
 
@@ -38,13 +57,35 @@ pub fn json_schema_type_name(JsonSchemaType) -> String
 
 pub fn parameter_schema_spec_to_json_schema(Json) -> Json raise JsonSchemaError
 
+pub let post_execute_event : String
+
+pub let pre_execute_event : String
+
+pub let ptc_dispatch_log_event : String
+
+pub fn ptc_dispatch_seam((Json, ToolRunContext) -> Json raise) -> PtcDispatchSeam
+
+pub let ptc_only_instruction : String
+
+pub let ptc_only_section_name : String
+
 pub fn ptc_runtime_seam(language~ : String, execution_instructions? : String, timeout? : PtcTimeoutBudget, sandbox_mode? : String) -> PtcRuntimeSeam
 
 pub fn python_flavor() -> RunCodeFlavor
 
+pub fn read_file_line(Int, String) -> ReadFileLine
+
+pub fn read_result_view(title? : String, path~ : String, offset~ : Int, lines~ : Array[ReadFileLine], total_lines~ : Int, lang? : String, content? : Array[@llm.ContentBlock]) -> ReadResultView
+
+pub fn register_sdk_renderer(String, (Array[ToolSdkSchema]) -> String) -> Unit
+
 pub fn render_value(Json) -> String
 
 pub fn resolve_flavor(() -> PtcRuntimeSeam?) -> RunCodeFlavor raise
+
+pub fn resolve_max_parallel_sub_calls(Int?) -> Result[Int, String]
+
+pub let result_event : String
 
 pub fn run_code_controls() -> Map[String, Json]
 
@@ -58,7 +99,35 @@ pub fn run_code_output_schema() -> Json raise
 
 pub fn run_code_parameters(() -> PtcRuntimeSeam?) -> Json raise
 
+pub fn sdk_renderer(String) -> ((Array[ToolSdkSchema]) -> String)?
+
+pub fn sdk_renderer_languages() -> Array[String]
+
+pub let sdk_section_name : String
+
+pub fn search_file_matches(String, Array[SearchLineMatch]) -> SearchFileMatches
+
+pub fn search_line_match(Int, String) -> SearchLineMatch
+
+pub fn search_matches_result_view(title? : String, files~ : Array[SearchFileMatches], truncated~ : Bool, total~ : Int) -> SearchMatchesResultView
+
+pub fn search_paths_result_view(title? : String, paths~ : Array[String], truncated~ : Bool, total~ : Int) -> SearchPathsResultView
+
+pub fn terminal_call_view(String, description? : String, cwd? : String) -> TerminalCallView
+
+pub fn terminal_result_view(title? : String, output? : String, exit_code? : Int, signal? : String) -> TerminalResultView
+
 pub fn tool_args_error(Array[String]) -> ToolArgsError
+
+pub fn tool_execution_input(call_id~ : @util.Branded[@llm.ToolCallIdTag], name~ : String, arguments~ : Json, root_call_id? : @util.Branded[@llm.ToolCallIdTag], schema? : @llm.ToolSchema, agent? : @scope.ScopeKey, parent? : @util.Branded[ToolExecutionTokenTag]) -> ToolExecutionInput
+
+pub fn tool_execution_token(String) -> @util.Branded[ToolExecutionTokenTag]
+
+pub fn tool_result(Array[@llm.ContentBlock], Bool, meta? : Json) -> ToolResult
+
+pub let tool_runtime_scheduler : String
+
+pub let tools_service : String
 
 pub fn typescript_flavor() -> RunCodeFlavor
 
@@ -67,6 +136,12 @@ pub fn validate_args(Json, Json) -> Array[String] raise JsonSchemaError
 pub fn validate_json_schema_value(Json, Json, path? : String) -> Array[String]
 
 pub fn value_schema_spec_to_json_schema(Json) -> Json raise JsonSchemaError
+
+pub fn web_fetch_result_view(title? : String, url~ : String, status_code~ : Int, truncated~ : Bool) -> WebFetchResultView
+
+pub fn web_search_result_view(title? : String, sources~ : Array[WebSource], answer? : String, truncated~ : Bool) -> WebSearchResultView
+
+pub fn web_source(String, title? : String, snippet? : String, published_at? : String) -> WebSource
 
 // Errors
 pub(all) suberror CodeRunFailedError {
@@ -101,6 +176,8 @@ pub(all) struct ContentToolFixtureOptions {
   parameters : Json
   timeout_ms : Int?
   is_concurrency_safe : ((Json) -> Bool)?
+  present_call : ((Json) -> ToolCallView?)?
+  present_result : ((Json, ToolResult) -> ToolResultView?)?
   execute : (Json, ToolRunContext) -> Array[@llm.ContentBlock] raise
 }
 
@@ -111,8 +188,45 @@ pub(all) struct DefineToolOptions {
   output : ToolOutputDefinition
   timeout_ms : Int?
   is_concurrency_safe : ((Json) -> Bool)?
+  present_call : ((Json) -> ToolCallView?)?
+  present_result : ((Json, ToolResult) -> ToolResultView?)?
   execute : (Json, ToolRunContext) -> Json raise
 }
+
+pub(all) struct DiffCallView {
+  title : String
+  diffs : Array[FileDiff]
+  locations : Array[FileLocation]?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct DiffResultView {
+  title : String?
+  diffs : Array[FileDiff]
+} derive(Eq, @debug.Debug)
+
+pub(all) struct FileDiff {
+  path : String
+  old_text : String?
+  new_text : String
+} derive(Eq, @debug.Debug)
+
+pub(all) struct FileLocation {
+  path : String
+  line : Int?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct GenericCallView {
+  title : String
+  kind : ToolCallKind?
+  raw_input : Json?
+  content : Array[@llm.ContentBlock]?
+  locations : Array[FileLocation]?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct GenericResultView {
+  title : String?
+  content : Array[@llm.ContentBlock]?
+} derive(Eq, @debug.Debug)
 
 pub(all) struct JsonNormalizedArgs {
   dispatched : Json
@@ -147,6 +261,10 @@ pub(all) struct PtcDispatchFailureIdentity {
   reason : String?
 } derive(Eq, @debug.Debug)
 
+pub(all) struct PtcDispatchSeam {
+  execute : (Json, ToolRunContext) -> Json raise
+}
+
 pub(all) struct PtcDispatchStartEventData {
   root_call_id : @util.Branded[@llm.ToolCallIdTag]
   parent_call_id : @util.Branded[@llm.ToolCallIdTag]
@@ -173,10 +291,101 @@ pub(all) struct PtcTimeoutBudget {
   max_ms : Int
 } derive(Eq, @debug.Debug)
 
+pub(all) struct ReadFileLine {
+  number : Int
+  text : String
+} derive(Eq, @debug.Debug)
+
+pub(all) struct ReadResultView {
+  title : String?
+  path : String
+  offset : Int
+  lines : Array[ReadFileLine]
+  total_lines : Int
+  lang : String?
+  content : Array[@llm.ContentBlock]?
+} derive(Eq, @debug.Debug)
+
 pub(all) struct RunCodeFlavor {
   description : String
   code_description : String
 } derive(Eq, @debug.Debug)
+
+pub(all) struct SearchFileMatches {
+  path : String
+  matches : Array[SearchLineMatch]
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SearchLineMatch {
+  line_number : Int
+  line : String
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SearchMatchesResultView {
+  title : String?
+  files : Array[SearchFileMatches]
+  truncated : Bool
+  total : Int
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SearchPathsResultView {
+  title : String?
+  paths : Array[String]
+  truncated : Bool
+  total : Int
+} derive(Eq, @debug.Debug)
+
+pub(all) enum SearchResultView {
+  Matches(SearchMatchesResultView)
+  Paths(SearchPathsResultView)
+} derive(Eq, @debug.Debug)
+pub fn SearchResultView::shape(Self) -> String
+
+pub(all) struct TerminalCallView {
+  title : String
+  description : String?
+  cwd : String?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct TerminalResultView {
+  title : String?
+  output : String?
+  exit_code : Int?
+  signal : String?
+} derive(Eq, @debug.Debug)
+
+pub(all) enum ToolCallKind {
+  Read
+  Edit
+  Delete
+  Move
+  Search
+  Execute
+  Fetch
+  Other
+} derive(Eq, @debug.Debug)
+pub fn ToolCallKind::name(Self) -> String
+pub fn ToolCallKind::of_name(String) -> Self?
+
+pub(all) enum ToolCallView {
+  Generic(GenericCallView)
+  Terminal(TerminalCallView)
+  Diff(DiffCallView)
+} derive(Eq, @debug.Debug)
+pub fn ToolCallView::card(Self) -> String
+
+pub struct ToolChangeBus {
+  // private fields
+}
+pub fn ToolChangeBus::emit(Self) -> Result[Unit, String]
+pub fn ToolChangeBus::new() -> Self
+pub fn ToolChangeBus::on(Self, () -> Result[Unit, String]) -> () -> Unit
+
+pub(all) struct ToolConfig {
+  mode : ToolPresentationMode
+  max_parallel_sub_calls : Int
+}
+pub fn ToolConfig::new() -> Self
 
 pub(all) struct ToolDefinition {
   name : String
@@ -186,7 +395,47 @@ pub(all) struct ToolDefinition {
   execute : (Json, ToolRunContext) -> Json raise
   timeout_ms : Int?
   is_concurrency_safe : ((Json) -> Bool)?
+  present_call : ((Json) -> ToolCallView?)?
+  present_result : ((Json, ToolResult) -> ToolResultView?)?
 }
+
+pub(all) struct ToolExecution {
+  call_id : @util.Branded[@llm.ToolCallIdTag]
+  root_call_id : @util.Branded[@llm.ToolCallIdTag]
+  name : String
+  schema : @llm.ToolSchema?
+  arguments : Json
+  agent : @scope.ScopeKey?
+  parent : @util.Branded[ToolExecutionTokenTag]?
+  token : @util.Branded[ToolExecutionTokenTag]
+}
+pub fn ToolExecution::input(Self) -> ToolExecutionInput
+
+pub(all) struct ToolExecutionInput {
+  call_id : @util.Branded[@llm.ToolCallIdTag]
+  root_call_id : @util.Branded[@llm.ToolCallIdTag]?
+  name : String
+  schema : @llm.ToolSchema?
+  arguments : Json
+  agent : @scope.ScopeKey?
+  parent : @util.Branded[ToolExecutionTokenTag]?
+}
+
+pub(all) enum ToolExecutionMode {
+  Parallel
+  Exclusive
+} derive(Eq, @debug.Debug)
+pub fn ToolExecutionMode::kind(Self) -> String
+
+pub(all) enum ToolExecutionTokenTag {
+  ToolExecutionTokenTag
+} derive(Eq, @debug.Debug)
+
+pub struct ToolLayer {
+  // private fields
+}
+pub fn ToolLayer::new(@scope.ScopeKey?) -> Self
+pub impl @scope.ScopeLayer for ToolLayer
 
 pub(all) struct ToolOutputDefinition {
   schema : Json
@@ -194,12 +443,109 @@ pub(all) struct ToolOutputDefinition {
   presentation_meta : ((Json, Json) -> Json)?
 }
 
+pub(all) enum ToolPresentationMode {
+  Native
+  Ptc
+  Both
+} derive(Eq, @debug.Debug)
+pub fn ToolPresentationMode::name(Self) -> String
+
+pub(all) struct ToolRestriction {
+  allow : Array[String]?
+  deny : Array[String]?
+}
+pub fn ToolRestriction::new(allow? : Array[String], deny? : Array[String]) -> Self
+
+pub(all) struct ToolResult {
+  content : Array[@llm.ContentBlock]
+  is_error : Bool
+  meta : Json?
+} derive(Eq, @debug.Debug)
+
+pub(all) enum ToolResultView {
+  Generic(GenericResultView)
+  Terminal(TerminalResultView)
+  Diff(DiffResultView)
+  Search(SearchResultView)
+  Read(ReadResultView)
+  Web(WebResultView)
+} derive(Eq, @debug.Debug)
+pub fn ToolResultView::card(Self) -> String
+
 pub(all) struct ToolRunContext {
   call_id : @util.Branded[@llm.ToolCallIdTag]
   root_call_id : @util.Branded[@llm.ToolCallIdTag]
   name : String
 } derive(Eq, @debug.Debug)
 
+pub struct ToolRuntime[V] {
+  // private fields
+}
+pub fn[V] ToolRuntime::accessor(Self[V]) -> @cordis.Context[V]
+pub fn[V] ToolRuntime::at(Self[V], @cordis.Context[V]) -> Self[V]
+pub fn[V] ToolRuntime::collapse_section(Self[V]) -> @system-prompt.PromptSection
+pub fn[V] ToolRuntime::collapses(Self[V], String, scope? : @scope.ScopeKey, Bool) -> Bool
+pub fn[V] ToolRuntime::execution_mode(Self[V], ToolExecutionInput) -> ToolExecutionMode
+pub fn[V] ToolRuntime::from_context(@cordis.Context[V], (V) -> Self[V]?) -> Self[V]?
+pub fn[V] ToolRuntime::get(Self[V], String, scope? : @scope.ScopeKey) -> ToolDefinition?
+pub fn[V] ToolRuntime::guard_reason(Self[V], ToolExecution) -> String?
+pub fn[V] ToolRuntime::install_ptc_dispatch(Self[V], PtcDispatchSeam) -> Unit
+pub fn[V] ToolRuntime::mint_token(Self[V]) -> @util.Branded[ToolExecutionTokenTag]
+pub fn[V] ToolRuntime::mode_for(Self[V], scope? : @scope.ScopeKey) -> ToolPresentationMode
+pub fn[V] ToolRuntime::mount_ptc_runtime(Self[V], PtcRuntimeSeam?) -> Unit
+pub fn[V] ToolRuntime::new(@cordis.Context[V], (@cordis.Context[V]) -> @system-prompt.SystemPrompt[V]?, config? : ToolConfig) -> Result[Self[V], String]
+pub fn[V] ToolRuntime::on_change(Self[V], () -> Result[Unit, String]) -> () -> Unit
+pub fn[V] ToolRuntime::present_as(Self[V], ToolPresentationMode) -> Result[() -> Unit, String]
+pub fn[V] ToolRuntime::register(Self[V], ToolDefinition) -> Result[() -> Unit, String]
+pub fn[V] ToolRuntime::register_guard(Self[V], (ToolExecution) -> String?) -> Result[() -> Unit, String]
+pub fn[V] ToolRuntime::register_service(Self[V], (Self[V]) -> V) -> Result[() -> Unit, @cordis.RegistryError]
+pub fn[V] ToolRuntime::require_ptc_runtime(Self[V], ToolPresentationMode) -> Result[PtcRuntimeSeam, String]
+pub fn[V] ToolRuntime::resolve_execution(Self[V], String, scope? : @scope.ScopeKey, Bool) -> ToolDefinition?
+pub fn[V] ToolRuntime::restrict(Self[V], ToolRestriction) -> Result[() -> Unit, String]
+pub fn[V] ToolRuntime::schemas(Self[V], scope? : @scope.ScopeKey) -> Array[@llm.ToolSchema]
+pub fn[V] ToolRuntime::sdk_schemas(Self[V], scope? : @scope.ScopeKey) -> Array[ToolSdkSchema]
+pub fn[V] ToolRuntime::sdk_section(Self[V]) -> @system-prompt.PromptSection
+pub fn[V] ToolRuntime::wire_schemas(Self[V], scope? : @scope.ScopeKey) -> @system-prompt.ToolProviderResult
+
+pub(all) struct ToolSdkSchema {
+  name : String
+  description : String
+  parameters : Json
+  output : Json
+} derive(Eq, @debug.Debug)
+
+pub(all) struct WebFetchResultView {
+  title : String?
+  url : String
+  status_code : Int
+  truncated : Bool
+} derive(Eq, @debug.Debug)
+
+pub(all) enum WebResultView {
+  Search(WebSearchResultView)
+  Fetch(WebFetchResultView)
+} derive(Eq, @debug.Debug)
+pub fn WebResultView::kind(Self) -> String
+
+pub(all) struct WebSearchResultView {
+  title : String?
+  sources : Array[WebSource]
+  answer : String?
+  truncated : Bool
+} derive(Eq, @debug.Debug)
+
+pub(all) struct WebSource {
+  url : String
+  title : String?
+  snippet : String?
+  published_at : String?
+} derive(Eq, @debug.Debug)
+
 // Type aliases
+pub type SdkRenderer = (Array[ToolSdkSchema]) -> String
+
+pub type ToolExecutionToken = @util.Branded[ToolExecutionTokenTag]
+
+pub type ToolGuard = (ToolExecution) -> String?
 
 // Traits

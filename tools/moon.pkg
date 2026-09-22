@@ -1,7 +1,10 @@
 import {
   "moonbitlang/core/debug",
   "moonbitlang/core/json",
+  "username/dodobit-harness/cordis",
   "username/dodobit-harness/llm",
+  "username/dodobit-harness/scope",
+  "username/dodobit-harness/system-prompt" @system_prompt,
   "username/dodobit-harness/util",
 }
 
@@ -10,4 +13,5 @@ import {
   "moonbitlang/core/json",
   "username/dodobit-harness/llm",
   "username/dodobit-harness/tools",
+  "username/dodobit-harness/util",
 } for "test"

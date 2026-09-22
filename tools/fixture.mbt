@@ -334,6 +334,12 @@ pub(all) struct ContentToolFixtureOptions {
   parameters : Json
   timeout_ms : Int?
   is_concurrency_safe : ((Json) -> Bool)?
+  /// Pure pending-state presenter, validated softly. Part of the fixture for
+  /// the same reason as the options it mirrors: `Omit<DefineToolOptions, ...>`
+  /// keeps it, and the presentation suite drives it through this entry point.
+  present_call : ((Json) -> ToolCallView?)?
+  /// Pure completed-state presenter, validated softly.
+  present_result : ((Json, ToolResult) -> ToolResultView?)?
   /// Produce the fixture's content blocks as its canonical test value.
   execute : (Json, ToolRunContext) -> Array[@llm.ContentBlock] raise Error
 }
@@ -359,6 +365,8 @@ pub fn define_content_tool_fixture(
     output: { schema: content_value_schema, render, presentation_meta: None, },
     timeout_ms: options.timeout_ms,
     is_concurrency_safe: options.is_concurrency_safe,
+    present_call: options.present_call,
+    present_result: options.present_result,
     execute,
   })
 }
