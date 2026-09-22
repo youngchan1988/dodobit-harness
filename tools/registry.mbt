@@ -24,11 +24,13 @@
 // `Context::get` and a package that owns a service does not also own the
 // context's bus slot. `tools/pre-execute` / `tools/execute` /
 // `tools/post-execute` are WATERFALLS whose payloads are `ToolExecution` /
-// `ToolRunContext` / `ToolExecutionResult` — the execution pipeline's carriers,
-// declared by stage 9. Their names are declared here so both stages share one
-// home, and stage 9 hosts them by this same package-owned typed-table +
-// `ScopeCarrier::admits` + `check_scoped_dispatch` pattern. Widening the
-// accepted `EventValue` kernel is NOT the answer in either stage.
+// `ToolRunContext` / `ToolExecutionResult` — the execution pipeline's carriers.
+// Their names are declared here so the registry half and the execution half
+// share one home, and `execution.mbt` hosts all three on this same
+// package-owned typed-table + `ScopeCarrier::admits` + `check_scoped_dispatch`
+// pattern, with the tables living in `RuntimeState` so every view of the
+// registry dispatches through the same registrations. Widening the accepted
+// `EventValue` kernel is NOT the answer in either half.
 //
 // **The `tools/change` notification is explicit rather than a context
 // dispatch.** `ScopedLayers` takes its notification as a callback
@@ -37,10 +39,12 @@
 // rollback a throwing TS listener performs out of `emit`.
 //
 // **`Async` is dropped.** `Config.maxParallelSubCalls` is resolved at the
-// owning config boundary exactly as TS does, but nothing schedules yet: the
-// value is carried for stage 9's scheduler. `ToolRuntimeScheduler`'s four
+// owning config boundary exactly as TS does, but nothing schedules: the value
+// is carried for a future parallel scheduler. `ToolRuntimeScheduler`'s four
 // methods take `ToolRunContext` and `ToolExecutionResult`, so the interface
-// itself is stage 9's; what this stage publishes is the SEAM — the slot name
+// belongs to the execution half — and `execution.mbt` collapses it, because a
+// synchronous model has no overlapping dispatches for the stages to interleave
+// around. What this half publishes is the SEAM: the slot name
 // `TOOL_RUNTIME_SCHEDULER` the scheduler is reached through.
 //
 // **The PTC runtime and the SDK renderers are seams, not implementations.**
@@ -67,20 +71,20 @@
 //
 // **`AbortSignal` / `AbortController` / `WeakMap` / `Object.freeze` have no
 // counterpart.** `ToolExecutionInput.signal` is dropped (the synchronous model
-// has no cancellation to carry), the three `WeakMap` / `WeakSet` caches on
-// `ToolRuntime` are execution-pipeline state and arrive with stage 9, and the
-// read-only-ness of a pipeline execution view is structural in MoonBit — a
-// struct's fields cannot be reassigned through a binding — so it needs no
-// runtime check.
+// has no cancellation to carry), and `execution.mbt` replaces the three
+// execution-pipeline `WeakMap` / `WeakSet` caches with one per-call record
+// carried alongside the execution (see its file header). The read-only-ness of
+// a pipeline execution view is structural in MoonBit — a struct's fields
+// cannot be reassigned through a binding — so it needs no runtime check.
 //
 // **Visibility is per PACKAGE here, not per class.** TS keeps `view`,
 // `schemaOf`, `modeFor`, `wireSchemas`, `sdkSchemas`, `collapses`,
 // `resolveExecution`, `guardReason`, `requirePtcRuntime`, `requirePtcTransport`,
 // `collapseSection`, `sdkSection` and `mintToken` private to `ToolRuntime`.
-// A MoonBit `priv` member is visible to the whole package, so stage 9 — which
-// is a sibling module in this same package and calls `guardReason` and
-// `mint_token` from the pipeline — could not reach a `priv` method any more
-// than the whitebox suite could. Those methods are therefore `pub`, each
+// A MoonBit `priv` member is visible to the whole package, so `execution.mbt` —
+// a sibling module in this same package, which calls `guardReason`,
+// `collapses`, `resolve_execution` and `mint_token` from the pipeline — could
+// not reach a `priv` method any more than the whitebox suite could. Those methods are therefore `pub`, each
 // carrying the source line it comes from; the honest description is "package
 // API", not "published contract", and nothing outside the package has a reason
 // to call them.
@@ -125,12 +129,17 @@ pub let post_execute_event : String = "tools/post-execute"
 
 ///|
 /// The `tools/ptc-dispatch-log` waterfall name.
-/// Source: `index.ts:183`; hosted by stage 9 (see the file header).
+/// Source: `index.ts:183`. Its only dispatcher is `createRunCodeTool`
+/// (`ptc.ts:289-763`), which is not ported — the PTC dispatch half is a seam
+/// (`PtcDispatchSeam`) and the SDK-section renderers are absent (see the file
+/// header) — so the name is declared here without a host. See `execution.mbt`'s
+/// deviation list.
 pub let ptc_dispatch_log_event : String = "tools/ptc-dispatch-log"
 
 ///|
 /// The `tools/result` notification name.
-/// Source: `index.ts:191`; dispatched by stage 9 (see the file header).
+/// Source: `index.ts:191`; dispatched by `execution.mbt` on this package's own
+/// scope-filtered fan-out.
 pub let result_event : String = "tools/result"
 
 ///|
@@ -680,6 +689,14 @@ pub struct ToolRuntime[V] {
   priv service : @cordis.Service[V]
   priv accessor : @cordis.Context[V]
   priv prompt_of : (@cordis.Context[V]) -> @system_prompt.SystemPrompt[V]?
+  /// The host's `ctx.approval` read: the typed accessor that narrows the
+  /// context's service value to the approval service stage 9 asks through.
+  /// TS reads `ctx.get('approval')` opportunistically at use time
+  /// (`index.ts:1701`), so an unmount mid-session degrades on the NEXT ask
+  /// rather than at construction; this resolver is read at the same point for
+  /// the same reason, and `None` is "no approval channel composed", which
+  /// degrades to a denial.
+  priv approval_of : (@cordis.Context[V]) -> ApprovalService?
   /// Presentation for scopes that declare none; `present_as` shadows it per
   /// scope.
   priv default_mode : ToolPresentationMode
@@ -693,13 +710,22 @@ pub struct ToolRuntime[V] {
   /// the fields instead would give each view its own slot, and a runtime
   /// mounted through `scope.ctx.tools` would be invisible to the provider the
   /// constructor registered.
-  priv state : RuntimeState
+  priv state : RuntimeState[V]
 }
 
 ///|
 /// The registry's mutable state: the lazily built PTC presentation transport,
-/// the seams mounted for it, and the token sequence.
-priv struct RuntimeState {
+/// the seams mounted for it, the token sequence, and — from stage 9 — the three
+/// execution waterfalls, the `tools/result` fan-out, and the contained-failure
+/// sink.
+///
+/// This is where stage 9's per-registry tables live rather than on
+/// `ToolRuntime` itself, because `at` hands this half over BY REFERENCE: a
+/// listener registered through `scope.ctx.tools` must be visible to the
+/// provider-facing view the pipeline dispatches through, exactly as a Cordis
+/// listener registered on one context still fires for the instance that context
+/// resolves. Copying them per view would give each view its own empty tables.
+priv struct RuntimeState[V] {
   /// Reserved presentation transport, kept outside the filterable registration
   /// layers. Built on first need rather than at construction: which agents run
   /// a PTC mode is no longer known when the service is constructed, and the
@@ -714,6 +740,22 @@ priv struct RuntimeState {
   mut ptc_runtime : PtcRuntimeSeam?
   /// Token identities minted so far, so `mint_token` never repeats one.
   mut next_token_id : Int
+  /// The ordered `tools/pre-execute` gate.
+  /// Source: `index.ts:146`; hosted here by the registry's own typed-table
+  /// pattern (see the file header).
+  pre_execute : PreExecuteWaterfall[V]
+  /// The around-dispatch `tools/execute` chain.
+  /// Source: `index.ts:157`.
+  execute : ExecuteWaterfall[V]
+  /// The ordered `tools/post-execute` chain.
+  /// Source: `index.ts:169`.
+  post_execute : PostExecuteWaterfall[V]
+  /// The `tools/result` notification.
+  /// Source: `index.ts:191`; a scope-filtered `emit`, never a waterfall.
+  results : ResultBus[V]
+  /// Where contained listener failures are reported — the port's
+  /// `ctx.logger.warn` (`index.ts:1675`). The default discards them.
+  mut warning_sink : (String) -> Unit
 }
 
 ///|
@@ -747,8 +789,13 @@ pub fn ptc_dispatch_seam(
 pub fn[V] ToolRuntime::new(
   ctx : @cordis.Context[V],
   prompt_of : (@cordis.Context[V]) -> @system_prompt.SystemPrompt[V]?,
+  approval_of? : (@cordis.Context[V]) -> ApprovalService?,
   config? : ToolConfig,
 ) -> Result[ToolRuntime[V], String] {
+  let approval_of = match approval_of {
+    Some(resolve) => resolve
+    None => fn(_ctx) { None }
+  }
   let config = match config {
     Some(config) => config
     None => ToolConfig::new()
@@ -772,6 +819,7 @@ pub fn[V] ToolRuntime::new(
     service: @cordis.Service::new(ctx, tools_service),
     accessor: ctx,
     prompt_of,
+    approval_of,
     default_mode: config.mode,
     max_parallel_sub_calls,
     state: {
@@ -779,6 +827,11 @@ pub fn[V] ToolRuntime::new(
       ptc_dispatch: None,
       ptc_runtime: None,
       next_token_id: 0,
+      pre_execute: ToolWaterfall::new(pre_execute_event),
+      execute: ToolWaterfall::new(execute_event),
+      post_execute: ToolWaterfall::new(post_execute_event),
+      results: ResultBus::new(result_event),
+      warning_sink: fn(_message) { () },
     },
   }
   let prompt = match runtime.prompt_for(ctx) {
@@ -819,6 +872,7 @@ pub fn[V] ToolRuntime::at(
     service: self.service,
     accessor: ctx,
     prompt_of: self.prompt_of,
+    approval_of: self.approval_of,
     default_mode: self.default_mode,
     max_parallel_sub_calls: self.max_parallel_sub_calls,
     state: self.state,
@@ -1708,6 +1762,7 @@ fn[V] ToolRuntime::require_ptc_transport(
           is_concurrency_safe: None,
           present_call: None,
           present_result: None,
+          finalize_content: None,
         }
         self.state.ptc_transport = Some(transport)
         Ok(transport)

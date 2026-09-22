@@ -631,6 +631,9 @@ pub(all) struct DefineToolOptions {
   /// Pure completed-state presenter, validated softly.
   /// Source: `schema.ts:544` `presentResult`.
   present_result : ((Json, ToolResult) -> ToolResultView?)?
+  /// Synchronous last-mile content transform, snapshotted when the call starts.
+  /// Source: `schema.ts:522` `finalizeContent`.
+  finalize_content : ContentFinalizer?
   /// Execute the tool after argument validation.
   execute : (Json, ToolRunContext) -> Json raise Error
 }
@@ -707,5 +710,6 @@ pub fn define_tool(options : DefineToolOptions) -> ToolDefinition raise Error {
         })
       None => None
     },
+    finalize_content: options.finalize_content,
   }
 }

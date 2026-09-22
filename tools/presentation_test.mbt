@@ -38,6 +38,7 @@ test "presentCall/presentResult thread onto the ToolDefinition with the call's a
         ),
       )
     }),
+    finalize_content: None,
     execute: fn(_args, _exec) { [] },
   })
   let args = jobj({ "path": jstr("/a"), "n": jnum(2.0) })
@@ -76,6 +77,7 @@ test "a tool without presentCall/presentResult leaves them absent (tools.spec.ts
     is_concurrency_safe: None,
     present_call: None,
     present_result: None,
+    finalize_content: None,
     execute: fn(_args, _exec) { [] },
   })
   assert_true(tool.present_call is None)
@@ -107,6 +109,7 @@ test "presenters validate softly: malformed args return None, never raise (tools
         ),
       )
     }),
+    finalize_content: None,
     execute: fn(_args, _exec) { [] },
   })
   // Unlike `execute` (which rejects with `ToolArgsError`), the display methods

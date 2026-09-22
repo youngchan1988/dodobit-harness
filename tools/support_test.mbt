@@ -104,12 +104,24 @@ fn text_output(schema : Json) -> @tools.ToolOutputDefinition {
 }
 
 ///|
-/// A context for the callbacks that take one.
+/// A context for the callbacks that take one, for the suites that invoke a
+/// tool body directly rather than through the registry.
+///
+/// The two registry callbacks are inert here: a body driven outside the
+/// pipeline has no result to defer into or conclude, and every case that cares
+/// about either runs the call through `execute`.
 fn run_context() -> @tools.ToolRunContext {
   {
     call_id: @llm.tool_call_id("c1"),
     root_call_id: @llm.tool_call_id("c1"),
     name: "x",
+    schema: None,
+    arguments: Json::null(),
+    agent: None,
+    parent: None,
+    token: @tools.tool_execution_token("standalone"),
+    defer_context: fn(_context) { () },
+    conclude_turn: fn() { () },
   }
 }
 
@@ -128,6 +140,10 @@ fn run_context() -> @tools.ToolRunContext {
 enum TestService {
   Prompt(@system_prompt.SystemPrompt[TestService])
   Tools(@tools.ToolRuntime[TestService])
+  /// The approval channel a context may hold, so the ask-routing suite can
+  /// mount one under the name the registry reads.
+  /// Source: `tools.spec.ts:734-745` — `await ctx.plugin(ApprovalService)`.
+  Approval(@tools.ApprovalService)
   /// Some other service a context may hold instead, so a test can prove a name
   /// is resolved by value and not by name alone.
   Other
@@ -174,6 +190,7 @@ fn unwrap_prompt(
     Prompt(prompt) => Some(prompt)
     Other => None
     Tools(_) => None
+    Approval(_) => None
   }
 }
 
@@ -184,6 +201,31 @@ fn unwrap_tools(service : TestService) -> @tools.ToolRuntime[TestService]? {
     Tools(runtime) => Some(runtime)
     Other => None
     Prompt(_) => None
+    Approval(_) => None
+  }
+}
+
+///|
+/// The one handle a context's `approval` service carries.
+fn unwrap_approval(service : TestService) -> @tools.ApprovalService? {
+  match service {
+    Approval(approval) => Some(approval)
+    Other => None
+    Prompt(_) => None
+    Tools(_) => None
+  }
+}
+
+///|
+/// The approval channel `ctx` holds under the name the registry reads, or
+/// `None` when the deployment composed none — the port of
+/// `ctx.get('approval')` (`index.ts:1701`).
+fn approval_of_ctx(
+  ctx : @cordis.Context[TestService],
+) -> @tools.ApprovalService? {
+  match ctx.get(@tools.approval_service_name) {
+    Some(value) => unwrap_approval(value)
+    None => None
   }
 }
 
@@ -202,14 +244,36 @@ fn prompt_of_ctx(
 /// ctx.plugin(ToolRuntime)`.
 fn mount(
   config? : @tools.ToolConfig,
+  approval? : @tools.ApprovalService,
 ) -> (@cordis.Context[TestService], @tools.ToolRuntime[TestService]) {
   let ctx : @cordis.Context[TestService] = @cordis.Context::new()
   let prompt = expect_ok(@system_prompt.SystemPrompt::new(ctx))
   let _ = expect_registered(prompt.register(fn(prompt) { Prompt(prompt) }))
+  match approval {
+    Some(approval) => {
+      let _ = expect_registered(
+        ctx.provide(@tools.approval_service_name, Approval(approval)),
+      )
+    }
+    None => ()
+  }
+  // `approval_of` is always wired, even with no channel mounted: the resolver
+  // is what makes an ask degrade to a denial rather than fail to compile, and
+  // that degradation is half of the ask-routing contract.
   let runtime = match config {
     Some(config) =>
-      expect_ok(@tools.ToolRuntime::new(ctx, prompt_of_ctx, config~))
-    None => expect_ok(@tools.ToolRuntime::new(ctx, prompt_of_ctx))
+      expect_ok(
+        @tools.ToolRuntime::new(
+          ctx,
+          prompt_of_ctx,
+          approval_of=approval_of_ctx,
+          config~,
+        ),
+      )
+    None =>
+      expect_ok(
+        @tools.ToolRuntime::new(ctx, prompt_of_ctx, approval_of=approval_of_ctx),
+      )
   }
   let _ = expect_registered(
     runtime.register_service(fn(runtime) { Tools(runtime) }),
@@ -290,6 +354,7 @@ fn plain_tool(
     is_concurrency_safe,
     present_call: None,
     present_result: None,
+    finalize_content: None,
     execute: fn(_args, _exec) { Json::null() },
   })
 }
@@ -452,6 +517,7 @@ fn raw_tool(
       render: fn(_args, _value) { [] },
       presentation_meta: None,
     },
+    finalize_content: None,
     execute: fn(_args, _exec) { Json::null() },
     timeout_ms,
     is_concurrency_safe: None,
@@ -468,4 +534,201 @@ fn call_input(name : String, arguments : Json) -> @tools.ToolExecutionInput {
     name~,
     arguments~,
   )
+}
+
+// ---- Execution suite support ----
+//
+// The shapes `tools.spec.ts` / `scoped.spec.ts` build around the pipeline:
+// content blocks, JSON argument reads, plugin-sourced contexts, and the
+// registrations the execution cases install.
+
+///|
+/// One text content block.
+fn text(value : String) -> @llm.ContentBlock {
+  @llm.Text({ text: value, })
+}
+
+///|
+/// The raw string of one JSON string, or `""` for anything else.
+fn json_text(value : Json) -> String {
+  match value {
+    Json::String(text) => text
+    _ => ""
+  }
+}
+
+///|
+/// The `text` member of one argument object, or `""` — the spec's
+/// `args.text ?? ''`.
+fn argument_text(arguments : Json) -> String {
+  match arguments {
+    Json::Object(fields) =>
+      match fields.get("text") {
+        Some(value) => json_text(value)
+        None => ""
+      }
+    _ => ""
+  }
+}
+
+///|
+/// One plugin-sourced user message — the spec's `createUserMessage({ content,
+/// source: { kind: 'plugin', plugin } })`.
+fn context_message(value : String, plugin : String) -> @llm.Message {
+  @llm.create_user_message(
+    id=@llm.message_id("context-" + plugin + "-" + value),
+    content=[text(value)],
+    source=@llm.Plugin(plugin, @llm.Undeclared),
+  )
+}
+
+///|
+/// The plugin behind one context message, or `""`.
+fn context_plugin(message : @llm.Message) -> String {
+  match message.source {
+    @llm.Plugin(plugin, _) => plugin
+    _ => ""
+  }
+}
+
+///|
+/// The plugin names of one result's contexts, in call order; `[]` when the
+/// result carries none.
+fn context_plugins(contexts : Array[@llm.Message]?) -> Array[String] {
+  let names : Array[String] = []
+  match contexts {
+    Some(contexts) =>
+      for message in contexts {
+        names.push(context_plugin(message))
+      }
+    None => ()
+  }
+  names
+}
+
+///|
+/// The text of every content block, in order.
+fn content_texts(content : Array[@llm.ContentBlock]) -> Array[String] {
+  let texts : Array[String] = []
+  for block in content {
+    match block {
+      @llm.Text(text) => texts.push(text.text)
+      _ => texts.push("")
+    }
+  }
+  texts
+}
+
+///|
+/// One result's rendered content as plain strings.
+fn result_texts(result : @tools.ToolExecutionResult) -> Array[String] {
+  content_texts(result.content())
+}
+
+///|
+/// One result's first rendered text, or `""` — the spec reads `content[0]`.
+fn result_text(result : @tools.ToolExecutionResult) -> String {
+  match result_texts(result).get(0) {
+    Some(text) => text
+    None => ""
+  }
+}
+
+///|
+/// Whether one result failed with the given error identity.
+fn has_error_info(
+  result : @tools.ToolExecutionResult,
+  name : String,
+  code : String,
+) -> Bool {
+  match result.error() {
+    Some(error) =>
+      match error.info {
+        Some(info) => info.name == name && info.code == code
+        None => false
+      }
+    None => false
+  }
+}
+
+///|
+/// The spec's `echoTool`: echoes `arguments.text` and renders it as text.
+/// Source: `tools.spec.ts:35-47`.
+fn echo_tool() -> @tools.ToolDefinition raise Error {
+  @tools.define_tool({
+    name: "echo",
+    description: "echo arguments back",
+    parameters: jobj({ "text": jobj({ "type": jstr("string") }) }),
+    output: {
+      schema: jobj({ "type": jstr("string") }),
+      render: fn(_args, value) { [text(json_text(value))] },
+      presentation_meta: None,
+    },
+    timeout_ms: None,
+    is_concurrency_safe: None,
+    present_call: None,
+    present_result: None,
+    finalize_content: None,
+    execute: fn(args, _exec) { Json::string(argument_text(args)) },
+  })
+}
+
+///|
+/// A one-call description carrying only what the pipeline reads.
+fn execute_input(
+  call_id : String,
+  name : String,
+  arguments : Json,
+  agent? : @scope.ScopeKey,
+  parent? : @tools.ToolExecutionToken,
+) -> @tools.ToolExecutionInput {
+  @tools.tool_execution_input(
+    call_id=@llm.tool_call_id(call_id),
+    name~,
+    arguments~,
+    agent?,
+    parent?,
+  )
+}
+
+///|
+/// One string-valued tool: renders its canonical string and echoes `arguments.text`.
+/// Source: `scoped.spec.ts:36-46` `tool`.
+fn string_tool(
+  name : String,
+  reply? : String = "",
+  description? : String = "",
+) -> @tools.ToolDefinition raise Error {
+  let reply = if reply == "" { "ran:" + name } else { reply }
+  @tools.define_tool({
+    name,
+    description: if description == "" {
+      "tool " + name
+    } else {
+      description
+    },
+    parameters: jobj({ "text": jobj({ "type": jstr("string") }) }),
+    output: {
+      schema: jobj({ "type": jstr("string") }),
+      render: fn(_args, value) { [text(json_text(value))] },
+      presentation_meta: None,
+    },
+    timeout_ms: None,
+    is_concurrency_safe: None,
+    present_call: None,
+    present_result: None,
+    finalize_content: None,
+    execute: fn(_args, _exec) { Json::string(reply) },
+  })
+}
+
+///|
+/// Run one tool call through the registry and return its rendered text — the
+/// spec's `run(...)` (`scoped.spec.ts:49-56`).
+fn run_call(
+  runtime : @tools.ToolRuntime[TestService],
+  name : String,
+  agent? : @scope.ScopeKey,
+) -> String {
+  result_text(runtime.execute(execute_input("c1", name, jobj({}), agent?)))
 }
