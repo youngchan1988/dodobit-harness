@@ -307,6 +307,10 @@ pub(all) enum StreamChunk {
   Finish(FinishReason, ReplayEnvelope?)
 } derive(Eq, @debug.Debug)
 
+pub(all) enum SystemPromptUpdate {
+  InHistory
+} derive(Eq, @debug.Debug)
+
 pub(all) struct TextBlock {
   text : String
 } derive(Eq, @debug.Debug)

@@ -47,3 +47,21 @@ test "renders the payload through Debug (index.ts:18 Branded)" {
   let value = @util.brand_string("session-1", NameTag)
   assert_true(value.to_repr().to_string().contains("session-1"))
 }
+
+///|
+test "keys a map by a branded value (index.ts:18 Branded)" {
+  // The session stage added `Hash` to both wrappers: the TS brands key maps
+  // directly (`ReadonlyMap<SessionSeq, Message>`), so a brand that cannot key
+  // one is incomplete. The zero-size tag stays out, so two brands over the same
+  // payload hash alike.
+  let by_name : Map[@util.Branded[NameTag], Int] = Map([])
+  by_name[@util.brand_string("session-1", NameTag)] = 1
+  by_name[@util.brand_string("session-2", NameTag)] = 2
+  assert_eq(by_name.get(@util.brand_string("session-1", NameTag)), Some(1))
+  assert_eq(by_name.get(@util.brand_string("session-2", NameTag)), Some(2))
+  assert_eq(by_name.get(@util.brand_string("absent", NameTag)), None)
+  let by_ordinal : Map[@util.BrandedNumber[OrdinalTag], String] = Map([])
+  by_ordinal[@util.brand_number(7, OrdinalTag)] = "seven"
+  assert_eq(by_ordinal.get(@util.brand_number(7, OrdinalTag)), Some("seven"))
+  assert_eq(by_ordinal.get(@util.brand_number(8, OrdinalTag)), None)
+}
