@@ -17,7 +17,7 @@ fn tool_call_block(
   name : String,
   arguments : String,
 ) -> @llm.ContentBlock {
-  @llm.ToolCall({ id, name, arguments, })
+  @llm.ToolCall({ id: @llm.tool_call_id(id), name, arguments, })
 }
 
 ///|
@@ -41,8 +41,13 @@ test "assembles interleaved text, reasoning, and tool-call deltas" {
     @llm.TextDelta(1, "Hello"),
     @llm.TextDelta(1, " world"),
     @llm.BlockStart(2, @llm.ToolCallT),
-    @llm.ToolCallDelta(2, "call-1", Some("echo"), "{\"text\":"),
-    @llm.ToolCallDelta(2, "call-1", None, "\"hi\"}"),
+    @llm.ToolCallDelta(
+      2,
+      @llm.tool_call_id("call-1"),
+      Some("echo"),
+      "{\"text\":",
+    ),
+    @llm.ToolCallDelta(2, @llm.tool_call_id("call-1"), None, "\"hi\"}"),
     @llm.Usage({
       input_tokens: 10,
       output_tokens: 5,
@@ -70,7 +75,7 @@ test "assembles interleaved text, reasoning, and tool-call deltas" {
     }),
   )
   assert_eq(assembler.finish(), @llm.ToolCalls)
-  let message = assembler.message(id="a1")
+  let message = assembler.message(id=@llm.message_id("a1"))
   assert_eq(message.role, @llm.Assistant)
 }
 
@@ -129,10 +134,10 @@ test "ignores tool-call-delta stragglers after block-end" {
   let assembler = @llm.BlockAssembler::new()
   feed(assembler, [
     @llm.BlockStart(0, @llm.ToolCallT),
-    @llm.ToolCallDelta(0, "c1", Some("echo"), "{}"),
+    @llm.ToolCallDelta(0, @llm.tool_call_id("c1"), Some("echo"), "{}"),
     @llm.BlockEnd(0, tool_call_block("c1", "echo", "{}")),
     // Straggler after block-end: the partial is closed, so this is ignored.
-    @llm.ToolCallDelta(0, "c1", Some("evil"), "oops"),
+    @llm.ToolCallDelta(0, @llm.tool_call_id("c1"), Some("evil"), "oops"),
   ])
   assert_eq(assembler.blocks(), [tool_call_block("c1", "echo", "{}")])
 }
@@ -140,7 +145,7 @@ test "ignores tool-call-delta stragglers after block-end" {
 ///|
 test "assembles tool-call with the generated id fallback when no id was provided" {
   let assembler = @llm.BlockAssembler::new()
-  assembler.push(@llm.ToolCallDelta(0, "", None, "{}"))
+  assembler.push(@llm.ToolCallDelta(0, @llm.tool_call_id(""), None, "{}"))
   assert_eq(assembler.blocks(), [tool_call_block("call-0", "", "{}")])
 }
 
@@ -294,10 +299,10 @@ test "interrupted blocks drop tool calls whether open or closed" {
     @llm.TextDelta(0, "calling"),
     @llm.BlockEnd(0, text_block("calling")),
     @llm.BlockStart(1, @llm.ToolCallT),
-    @llm.ToolCallDelta(1, "c1", Some("read"), "{\"a\":1}"),
+    @llm.ToolCallDelta(1, @llm.tool_call_id("c1"), Some("read"), "{\"a\":1}"),
     @llm.BlockEnd(1, tool_call_block("c1", "read", "{\"a\":1}")),
     @llm.BlockStart(2, @llm.ToolCallT),
-    @llm.ToolCallDelta(2, "c2", Some("read"), "{\"pa"),
+    @llm.ToolCallDelta(2, @llm.tool_call_id("c2"), Some("read"), "{\"pa"),
   ])
   assert_eq(assembler.interrupted_blocks(), [text_block("calling")])
 }

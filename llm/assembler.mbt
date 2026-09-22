@@ -73,7 +73,7 @@ pub fn BlockAssembler::push(self : BlockAssembler, chunk : StreamChunk) -> Unit 
       if partial.block is None {
         // The TS wire type makes `id` required, but its assembler tolerates a
         // missing id at runtime; an empty id here plays that role.
-        if id != "" {
+        if id.value != "" {
           partial.tool_call_id = Some(id)
         }
         if name is Some(n) {
@@ -173,7 +173,7 @@ fn BlockAssembler::assemble(
         ReasoningT => Reasoning({ text: partial.text, })
         ToolCallT =>
           ToolCall({
-            id: partial.tool_call_id.unwrap_or("call-\{index}"),
+            id: partial.tool_call_id.unwrap_or(tool_call_id("call-\{index}")),
             name: partial.tool_call_name.unwrap_or(""),
             arguments: partial.tool_call_arguments,
           })

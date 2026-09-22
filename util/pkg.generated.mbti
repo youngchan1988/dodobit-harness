@@ -1,0 +1,50 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "username/dodobit-harness/util"
+
+import {
+  "moonbitlang/core/builtin",
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn[T : @debug.Debug] assert_never(T, context? : String) -> Unit
+
+pub fn[B] brand_number(Int, B) -> BrandedNumber[B]
+
+pub fn[B] brand_string(String, B) -> Branded[B]
+
+pub fn deep_equal_json(Json, Json) -> Bool
+
+pub fn is_json_value(Json) -> Bool
+
+pub fn snapshot_json_value(Json) -> Json?
+
+// Errors
+
+// Types and methods
+pub(all) struct Branded[B] {
+  value : String
+  // private fields
+} derive(Eq, @debug.Debug)
+
+pub(all) struct BrandedNumber[B] {
+  value : Int
+  // private fields
+} derive(Eq, @debug.Debug)
+
+pub(all) struct KeyedValues[K, V] {
+  // private fields
+}
+pub fn[K, V] KeyedValues::clear(Self[K, V]) -> Unit
+pub fn[K : Hash + Eq, V] KeyedValues::delete(Self[K, V], K) -> Bool
+pub fn[K : Hash + Eq, V] KeyedValues::get(Self[K, V], K) -> V?
+pub fn[K : Hash + Eq, V] KeyedValues::has(Self[K, V], K) -> Bool
+pub fn[K, V] KeyedValues::length(Self[K, V]) -> Int
+pub fn[K : Hash + Eq, V] KeyedValues::new() -> Self[K, V]
+pub fn[K : Hash + Eq, V] KeyedValues::set(Self[K, V], K, V) -> Unit
+pub fn[K, V] KeyedValues::values(Self[K, V]) -> Array[V]
+
+// Type aliases
+pub using @builtin {type Json as JsonValue}
+
+// Traits

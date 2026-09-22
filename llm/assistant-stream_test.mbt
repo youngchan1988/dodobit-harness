@@ -56,7 +56,9 @@ fn tool_record(
   name : String?,
   args : Array[String],
 ) -> @llm.AssistantStreamRecord {
-  @llm.Run(@llm.ToolCallRun(time0, index, dt, id, name, args))
+  @llm.Run(
+    @llm.ToolCallRun(time0, index, dt, @llm.tool_call_id(id), name, args),
+  )
 }
 
 ///|
@@ -88,12 +90,12 @@ test "keeps delta boundaries and timestamps while compacting one attempt" {
   feed_timed(
     accumulator,
     1008,
-    @llm.ToolCallDelta(1, "call-1", Some("run_code"), "{"),
+    @llm.ToolCallDelta(1, @llm.tool_call_id("call-1"), Some("run_code"), "{"),
   )
   feed_timed(
     accumulator,
     1011,
-    @llm.ToolCallDelta(1, "call-1", Some("run_code"), "}"),
+    @llm.ToolCallDelta(1, @llm.tool_call_id("call-1"), Some("run_code"), "}"),
   )
   feed_timed(accumulator, 1020, @llm.Finish(@llm.Stop, None))
   assert_eq(accumulator.snapshot(), [
@@ -104,8 +106,14 @@ test "keeps delta boundaries and timestamps while compacting one attempt" {
   assert_eq(@llm.expand_assistant_stream(accumulator.snapshot()), [
     timed(1000, @llm.TextDelta(0, "hel")),
     timed(1006, @llm.TextDelta(0, "lo")),
-    timed(1008, @llm.ToolCallDelta(1, "call-1", Some("run_code"), "{")),
-    timed(1011, @llm.ToolCallDelta(1, "call-1", Some("run_code"), "}")),
+    timed(
+      1008,
+      @llm.ToolCallDelta(1, @llm.tool_call_id("call-1"), Some("run_code"), "{"),
+    ),
+    timed(
+      1011,
+      @llm.ToolCallDelta(1, @llm.tool_call_id("call-1"), Some("run_code"), "}"),
+    ),
     timed(1020, @llm.Finish(@llm.Stop, None)),
   ])
 }
@@ -132,11 +140,27 @@ test "keeps incompatible delta runs separate and expands reasoning and nameless 
   feed_timed(accumulator, 2, @llm.ReasoningDelta(0, "r2"))
   feed_timed(accumulator, 3, @llm.TextDelta(0, "a"))
   feed_timed(accumulator, 4, @llm.TextDelta(1, "b"))
-  feed_timed(accumulator, 5, @llm.ToolCallDelta(0, "one", None, "{"))
-  feed_timed(accumulator, 6, @llm.ToolCallDelta(0, "one", None, "}"))
+  feed_timed(
+    accumulator,
+    5,
+    @llm.ToolCallDelta(0, @llm.tool_call_id("one"), None, "{"),
+  )
+  feed_timed(
+    accumulator,
+    6,
+    @llm.ToolCallDelta(0, @llm.tool_call_id("one"), None, "}"),
+  )
   // A name appearing after a nameless run opens a new run.
-  feed_timed(accumulator, 7, @llm.ToolCallDelta(0, "one", Some("read"), ""))
-  feed_timed(accumulator, 8, @llm.ToolCallDelta(1, "two", Some("read"), "x"))
+  feed_timed(
+    accumulator,
+    7,
+    @llm.ToolCallDelta(0, @llm.tool_call_id("one"), Some("read"), ""),
+  )
+  feed_timed(
+    accumulator,
+    8,
+    @llm.ToolCallDelta(1, @llm.tool_call_id("two"), Some("read"), "x"),
+  )
   // Non-representable gaps start a new run, as TS safeGap dictates.
   feed_timed(accumulator, 2000000000, @llm.TextDelta(1, "far"))
   feed_timed(accumulator, -2000000000, @llm.TextDelta(1, "apart"))
@@ -145,10 +169,10 @@ test "keeps incompatible delta runs separate and expands reasoning and nameless 
     timed(2, @llm.ReasoningDelta(0, "r2")),
     timed(3, @llm.TextDelta(0, "a")),
     timed(4, @llm.TextDelta(1, "b")),
-    timed(5, @llm.ToolCallDelta(0, "one", None, "{")),
-    timed(6, @llm.ToolCallDelta(0, "one", None, "}")),
-    timed(7, @llm.ToolCallDelta(0, "one", Some("read"), "")),
-    timed(8, @llm.ToolCallDelta(1, "two", Some("read"), "x")),
+    timed(5, @llm.ToolCallDelta(0, @llm.tool_call_id("one"), None, "{")),
+    timed(6, @llm.ToolCallDelta(0, @llm.tool_call_id("one"), None, "}")),
+    timed(7, @llm.ToolCallDelta(0, @llm.tool_call_id("one"), Some("read"), "")),
+    timed(8, @llm.ToolCallDelta(1, @llm.tool_call_id("two"), Some("read"), "x")),
     timed(2000000000, @llm.TextDelta(1, "far")),
     timed(-2000000000, @llm.TextDelta(1, "apart")),
   ])
@@ -157,8 +181,16 @@ test "keeps incompatible delta runs separate and expands reasoning and nameless 
 ///|
 test "keeps an empty-id tool-call delta and an empty-name delta as raw chunks" {
   let accumulator = @llm.AssistantStreamAccumulator::new()
-  feed_timed(accumulator, 1, @llm.ToolCallDelta(0, "", None, ""))
-  feed_timed(accumulator, 2, @llm.ToolCallDelta(0, "call", Some(""), ""))
+  feed_timed(
+    accumulator,
+    1,
+    @llm.ToolCallDelta(0, @llm.tool_call_id(""), None, ""),
+  )
+  feed_timed(
+    accumulator,
+    2,
+    @llm.ToolCallDelta(0, @llm.tool_call_id("call"), Some(""), ""),
+  )
   feed_timed(accumulator, 3, @llm.TextDelta(1, " "))
   feed_timed(accumulator, 4, @llm.TextDelta(1, "raw"))
   assert_eq(
@@ -174,10 +206,24 @@ test "recognizes the first token as a non-empty fragment or a name-bearing tool-
   assert_false(@llm.is_token_delta(@llm.TextDelta(0, "")))
   assert_true(@llm.is_token_delta(@llm.ReasoningDelta(0, "r")))
   assert_false(@llm.is_token_delta(@llm.ReasoningDelta(0, "")))
-  assert_true(@llm.is_token_delta(@llm.ToolCallDelta(0, "c", None, "{")))
-  assert_false(@llm.is_token_delta(@llm.ToolCallDelta(0, "c", None, "")))
-  assert_true(@llm.is_token_delta(@llm.ToolCallDelta(0, "c", Some("read"), "")))
-  assert_true(@llm.is_token_delta(@llm.ToolCallDelta(0, "c", Some(""), "")))
+  assert_true(
+    @llm.is_token_delta(
+      @llm.ToolCallDelta(0, @llm.tool_call_id("c"), None, "{"),
+    ),
+  )
+  assert_false(
+    @llm.is_token_delta(@llm.ToolCallDelta(0, @llm.tool_call_id("c"), None, "")),
+  )
+  assert_true(
+    @llm.is_token_delta(
+      @llm.ToolCallDelta(0, @llm.tool_call_id("c"), Some("read"), ""),
+    ),
+  )
+  assert_true(
+    @llm.is_token_delta(
+      @llm.ToolCallDelta(0, @llm.tool_call_id("c"), Some(""), ""),
+    ),
+  )
   assert_false(@llm.is_token_delta(@llm.BlockStart(0, @llm.TextT)))
   assert_false(@llm.is_token_delta(@llm.BlockEnd(0, @llm.Text({ text: "x", }))))
   assert_false(@llm.is_token_delta(@llm.Usage(usage_of(1, 1))))
@@ -204,12 +250,18 @@ test "classifies reader-visible chunks by non-whitespace text and non-tool-call 
     @llm.is_visible_chunk(
       @llm.BlockEnd(
         0,
-        @llm.ToolCall({ id: "c", name: "read", arguments: "{}", }),
+        @llm.ToolCall({
+          id: @llm.tool_call_id("c"),
+          name: "read",
+          arguments: "{}",
+        }),
       ),
     ),
   )
   assert_false(
-    @llm.is_visible_chunk(@llm.ToolCallDelta(0, "c", Some("read"), "{}")),
+    @llm.is_visible_chunk(
+      @llm.ToolCallDelta(0, @llm.tool_call_id("c"), Some("read"), "{}"),
+    ),
   )
   assert_false(@llm.is_visible_chunk(@llm.Usage(usage_of(1, 1))))
   assert_false(@llm.is_visible_chunk(@llm.Finish(@llm.Stop, None)))
@@ -253,17 +305,23 @@ test "reconstructs the first token member time from time0 and the preceding gaps
   )
   assert_eq(
     @llm.run_first_token_time(
-      @llm.ToolCallRun(50, 0, [2, 2], "c", None, ["", "", "{"]),
+      @llm.ToolCallRun(50, 0, [2, 2], @llm.tool_call_id("c"), None, [
+        "", "", "{",
+      ]),
     ),
     Some(54),
   )
   assert_eq(
-    @llm.run_first_token_time(@llm.ToolCallRun(50, 0, [2], "c", None, ["", ""])),
+    @llm.run_first_token_time(
+      @llm.ToolCallRun(50, 0, [2], @llm.tool_call_id("c"), None, ["", ""]),
+    ),
     None,
   )
   assert_eq(
     @llm.run_first_token_time(
-      @llm.ToolCallRun(50, 0, [2], "c", Some("read"), ["", ""]),
+      @llm.ToolCallRun(50, 0, [2], @llm.tool_call_id("c"), Some("read"), [
+        "", "",
+      ]),
     ),
     Some(50),
   )
@@ -287,7 +345,9 @@ test "reconstructs the first visible member time from non-whitespace fragments o
   )
   assert_eq(
     @llm.run_first_visible_time(
-      @llm.ToolCallRun(20, 0, [3], "c", Some("read"), ["{\"x\":", "1}"]),
+      @llm.ToolCallRun(20, 0, [3], @llm.tool_call_id("c"), Some("read"), [
+        "{\"x\":", "1}",
+      ]),
     ),
     None,
   )
@@ -356,7 +416,11 @@ test "reports absence on empty, whitespace-only, and tool-call-only streams" {
       4,
       @llm.BlockEnd(
         0,
-        @llm.ToolCall({ id: "call", name: "read", arguments: "", }),
+        @llm.ToolCall({
+          id: @llm.tool_call_id("call"),
+          name: "read",
+          arguments: "",
+        }),
       ),
     ),
     text_record(5, 1, [1], [" ", "\t"]),
@@ -378,8 +442,11 @@ test "reports absence on empty, whitespace-only, and tool-call-only streams" {
 ///|
 test "reads raw text deltas and empty-argument tool-call deltas the accumulator kept as chunks" {
   let degenerate = [
-    raw_record(1, @llm.ToolCallDelta(0, "", None, "")),
-    raw_record(2, @llm.ToolCallDelta(0, "call", Some(""), "")),
+    raw_record(1, @llm.ToolCallDelta(0, @llm.tool_call_id(""), None, "")),
+    raw_record(
+      2,
+      @llm.ToolCallDelta(0, @llm.tool_call_id("call"), Some(""), ""),
+    ),
     raw_record(3, @llm.TextDelta(1, " ")),
     raw_record(4, @llm.TextDelta(1, "raw")),
   ]
@@ -441,10 +508,10 @@ test "assembles the same blocks, usage, finish, and replay state as the expanded
     @llm.BlockEnd(0, @llm.Reasoning({ text: "think", })),
     @llm.TextDelta(1, "an"),
     @llm.TextDelta(1, "swer"),
-    @llm.ToolCallDelta(2, "call-1", Some("read"), ""),
-    @llm.ToolCallDelta(2, "call-1", None, "{\"path\":"),
-    @llm.ToolCallDelta(2, "call-1", None, "\"a\"}"),
-    @llm.ToolCallDelta(3, "", None, "{}"),
+    @llm.ToolCallDelta(2, @llm.tool_call_id("call-1"), Some("read"), ""),
+    @llm.ToolCallDelta(2, @llm.tool_call_id("call-1"), None, "{\"path\":"),
+    @llm.ToolCallDelta(2, @llm.tool_call_id("call-1"), None, "\"a\"}"),
+    @llm.ToolCallDelta(3, @llm.tool_call_id(""), None, "{}"),
     @llm.Usage(usage_of(3, 2)),
     @llm.Finish(
       @llm.ToolCalls,
