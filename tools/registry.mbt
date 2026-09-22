@@ -54,6 +54,17 @@
 // rejected with the TS message, and the section body regenerates from the
 // calling scope.
 //
+// **The reserved transport resolves at VIEW time, not at projection time.**
+// TS's `run_code` definition carries its description and parameters as lazy
+// getters (`ptc.ts:741`, `:752`), so `requirePtcTransport` itself never fails
+// and the flavor-table rejection surfaces when `wireSchemas` reads them
+// (`index.ts:1001`). A MoonBit definition holds plain values, so the port
+// resolves when the view is built and carries the reason on the view
+// (`ToolView.transport_failure`); `wire_schemas` reports it as the assembly's
+// failure, which is the same observable outcome at the same boundary. The one
+// difference is that `get` / `schemas` on such a scope read the transport as
+// ABSENT rather than present-and-throwing-on-read.
+//
 // **`AbortSignal` / `AbortController` / `WeakMap` / `Object.freeze` have no
 // counterpart.** `ToolExecutionInput.signal` is dropped (the synchronous model
 // has no cancellation to carry), the three `WeakMap` / `WeakSet` caches on
@@ -78,7 +89,7 @@
 // MoonBit and cannot be a function name. See the method's own note.
 //
 // **`register`'s two structural guards are deleted, not ported.**
-// `index.ts:1046-1052` rejects a definition whose `output` is missing or whose
+// `index.ts:1046-1050` rejects a definition whose `output` is missing or whose
 // `render` / `presentationMeta` are not functions. `ToolDefinition` declares
 // all three as required fields of the declared types here, so no value of the
 // type can reach `register` malformed and the guards have no subject. The
@@ -92,34 +103,34 @@ pub let tools_service : String = "tools"
 
 ///|
 /// The `tools/change` event name.
-/// Source: `index.ts:193` (the `Events` declaration) and the emit site
-/// `index.ts:810` (`() => { this.ctx.emit('tools/change') }`).
+/// Source: `index.ts:201` (the `Events` declaration) and the emit site
+/// `index.ts:815` (`() => { this.ctx.emit('tools/change') }`).
 pub let change_event : String = "tools/change"
 
 ///|
 /// The `tools/pre-execute` waterfall name.
-/// Source: `index.ts:186`; hosted by stage 9 on this package's typed-table
+/// Source: `index.ts:146`; hosted by stage 9 on this package's typed-table
 /// pattern (see the file header).
 pub let pre_execute_event : String = "tools/pre-execute"
 
 ///|
 /// The `tools/execute` waterfall name.
-/// Source: `index.ts:189`; hosted by stage 9 (see the file header).
+/// Source: `index.ts:157`; hosted by stage 9 (see the file header).
 pub let execute_event : String = "tools/execute"
 
 ///|
 /// The `tools/post-execute` waterfall name.
-/// Source: `index.ts:190`; hosted by stage 9 (see the file header).
+/// Source: `index.ts:169`; hosted by stage 9 (see the file header).
 pub let post_execute_event : String = "tools/post-execute"
 
 ///|
 /// The `tools/ptc-dispatch-log` waterfall name.
-/// Source: `index.ts:191`; hosted by stage 9 (see the file header).
+/// Source: `index.ts:183`; hosted by stage 9 (see the file header).
 pub let ptc_dispatch_log_event : String = "tools/ptc-dispatch-log"
 
 ///|
 /// The `tools/result` notification name.
-/// Source: `index.ts:192`; dispatched by stage 9 (see the file header).
+/// Source: `index.ts:191`; dispatched by stage 9 (see the file header).
 pub let result_event : String = "tools/result"
 
 ///|
@@ -470,6 +481,22 @@ priv struct ToolView {
   known_names : Array[String]
   /// Current global names that a scoped restriction may name.
   restrictable_names : Array[String]
+  /// Why the reserved transport could not be built, when this scope's mode
+  /// presents one.
+  ///
+  /// TS inserts the transport unconditionally for a non-native mode
+  /// (`index.ts:1195-1197`) and resolves the language LATER, when
+  /// `wireSchemas` projects the schema (`index.ts:1001`), where
+  /// `resolveFlavor` throws for a language the flavor table does not know
+  /// (`ptc.ts:153-156`). A MoonBit definition holds its description and
+  /// parameters as plain values, so the port has to resolve at view time
+  /// instead — and a view-time failure that nobody reports would be a
+  /// fail-open: `wire_schemas` would contribute no schema for `run_code` while
+  /// `collapse_section` still stated the run_code-only rule, and the assembly
+  /// would succeed. Carrying the reason on the view is what lets
+  /// `wire_schemas` report the same rejection at the same boundary TS raises
+  /// it at.
+  transport_failure : String?
 }
 
 ///|
@@ -550,7 +577,7 @@ fn ToolLayer::guard_reason(self : ToolLayer, exec : ToolExecution) -> String? {
 
 ///|
 /// One registered `tools/change` listener.
-/// Source: `index.ts:193` — the notification's `void` signature, extended so a
+/// Source: `index.ts:201` — the notification's `void` signature, extended so a
 /// listener can reject the change the way a throwing TS listener does out of
 /// `emit`.
 priv struct ChangeHook {
@@ -560,7 +587,7 @@ priv struct ChangeHook {
 
 ///|
 /// The `tools/change` fan-out.
-/// Source: `index.ts:193` and `:810` — emitted when a tool was registered or
+/// Source: `index.ts:201` and `:815` — emitted when a tool was registered or
 /// unregistered, or a scoped restriction changed. An UNFILTERED
 /// registry-subject notification, deliberately not scope-filtered dispatch: a
 /// global change concerns every agent's next assembly, so a scoped listener
@@ -603,7 +630,7 @@ pub fn ToolChangeBus::on(
 ///|
 /// Deliver one change to every listener in registration order, stopping at the
 /// first rejection.
-/// Source: `index.ts:810` — the notification `ScopedLayers` runs after a
+/// Source: `index.ts:815` — the notification `ScopedLayers` runs after a
 /// registration or disposal. TS emits into Cordis, where a throwing listener
 /// rejects the registration that emitted; the port reports the same first
 /// failure.
@@ -628,12 +655,12 @@ pub let ptc_only_instruction : String = "`" +
 
 ///|
 /// The `tools:sdk` prompt section name.
-/// Source: `index.ts:872` — the section the registry registers.
+/// Source: `index.ts:878` — the section the registry registers.
 pub let sdk_section_name : String = "tools:sdk"
 
 ///|
 /// The `tools:ptc-only` prompt section name.
-/// Source: `index.ts:857` — the section the registry registers.
+/// Source: `index.ts:858` — the section the registry registers.
 pub let ptc_only_section_name : String = "tools:ptc-only"
 
 ///|
@@ -714,7 +741,7 @@ pub fn ptc_dispatch_seam(
 ///|
 /// Build the registry on `ctx` and register the prompt contributions its mode
 /// calls for.
-/// Source: `index.ts:805-840` `constructor`. `Config` is taken already
+/// Source: `index.ts:828-857` `constructor`. `Config` is taken already
 /// resolved, so `mode` is always present and `maxParallelSubCalls` is
 /// validated here rather than by a Loader schema.
 pub fn[V] ToolRuntime::new(
@@ -831,7 +858,7 @@ pub fn[V] ToolRuntime::from_context(
 
 ///|
 /// Register a listener for registry changes.
-/// Source: `index.ts:193` — `ctx.on('tools/change', listener)`.
+/// Source: `index.ts:201` — `ctx.on('tools/change', listener)`.
 pub fn[V] ToolRuntime::on_change(
   self : ToolRuntime[V],
   listener : () -> Result[Unit, String],
@@ -841,7 +868,7 @@ pub fn[V] ToolRuntime::on_change(
 
 ///|
 /// Install the `run_code` dispatch half, replacing any previous one.
-/// Source: `index.ts:963-975` — `createRunCodeTool(this, {...})`, whose
+/// Source: `index.ts:925-940` — `createRunCodeTool(this, {...})`, whose
 /// `requireRuntime` / `resolveSandboxPolicy` / `peekApprover` callbacks are the
 /// seam this record replaces.
 pub fn[V] ToolRuntime::install_ptc_dispatch(
@@ -883,7 +910,7 @@ fn[V] ToolRuntime::prompt_for(
 
 ///|
 /// Mint the next execution token. Distinct per call, as `Symbol()` is.
-/// Source: `index.ts:1466` — the `Symbol()` a `createExecution` call mints.
+/// Source: `index.ts:1875-1877` `createExecutionToken`, called from `:1372`.
 /// Published rather than private because the minting call site is stage 9's.
 pub fn[V] ToolRuntime::mint_token(self : ToolRuntime[V]) -> ToolExecutionToken {
   let id = self.state.next_token_id
@@ -926,7 +953,7 @@ pub fn[V] ToolRuntime::mode_for(
 /// before that guidance rather than after it.
 ///
 /// `both` renders empty: native calls do execute there, so the rule is false.
-/// Source: `index.ts:845-865` `collapseSection`.
+/// Source: `index.ts:856-865` `collapseSection`.
 pub fn[V] ToolRuntime::collapse_section(
   self : ToolRuntime[V],
 ) -> @system_prompt.PromptSection {
@@ -964,7 +991,7 @@ pub fn[V] ToolRuntime::collapse_section(
 /// presenting natively — an agent that opted out under a PTC mode deployment
 /// still sees the global registration, and an empty section is dropped from the
 /// rendered prompt.
-/// Source: `index.ts:867-895` `sdkSection`.
+/// Source: `index.ts:876-895` `sdkSection`.
 ///
 /// The TS body throws when the runtime is missing or its language has no
 /// renderer. Here that rejection is carried by `wireSchemas`, which
@@ -1050,7 +1077,7 @@ pub fn[V] ToolRuntime::require_ptc_runtime(
 /// Scoped only, and one declaration per scope: this is how an agent preset
 /// composes PTC mode agents beside native ones in the same process, and a
 /// process-global override would be the `mode` config field instead.
-/// Source: `index.ts:943-981` `presentAs`.
+/// Source: `index.ts:954-981` `presentAs`.
 pub fn[V] ToolRuntime::present_as(
   self : ToolRuntime[V],
   mode : ToolPresentationMode,
@@ -1140,7 +1167,7 @@ pub fn[V] ToolRuntime::present_as(
 ///|
 /// Build one scope's wire schemas and names for prompt-order validation.
 /// Restrictions do not make known tools invalid, but a mode collapse does.
-/// Source: `index.ts:983-1009` `wireSchemas`.
+/// Source: `index.ts:988-1009` `wireSchemas`.
 pub fn[V] ToolRuntime::wire_schemas(
   self : ToolRuntime[V],
   scope? : @scope.ScopeKey,
@@ -1167,6 +1194,19 @@ pub fn[V] ToolRuntime::wire_schemas(
       return @system_prompt.ToolProviderResult::new([], failure=message)
     Ok(_) => ()
   }
+  // The reserved transport's schema is projected from here, and the projection
+  // is the second thing that can fail: the renderer table and the run_code
+  // flavor table are separate (the former is open so a deployment can supply
+  // the renderers this stage does not port), and a language with a renderer but
+  // no flavor has no schema to project. TS reaches the same conclusion by
+  // throwing out of `schemaOf` at this point (`index.ts:1000-1001`); reporting
+  // it as the assembly's failure is what keeps a `ptc` deployment from
+  // assembling a prompt that names a tool it does not carry.
+  match view.transport_failure {
+    Some(message) =>
+      return @system_prompt.ToolProviderResult::new([], failure=message)
+    None => ()
+  }
   let schemas : Array[@llm.ToolSchema] = []
   for definition in view.visible.values() {
     schemas.push(schema_of(definition, false))
@@ -1190,9 +1230,9 @@ pub fn[V] ToolRuntime::wire_schemas(
 ///|
 /// Register globally or in the calling agent scope. Scoped tools shadow
 /// globals; duplicates within one layer and the reserved `run_code` name fail.
-/// Source: `index.ts:1041-1071` `register`.
+/// Source: `index.ts:1043-1071` `register`.
 ///
-/// The TS structural guards on `output` (`:1046-1052`) are deleted rather than
+/// The TS structural guards on `output` (`:1046-1050`) are deleted rather than
 /// ported: `ToolDefinition` declares all three members at their declared types,
 /// so no value can reach here malformed. See the file header.
 pub fn[V] ToolRuntime::register(
@@ -1333,7 +1373,7 @@ pub fn[V] ToolRuntime::register_guard(
 ///|
 /// First monotonic denial from the global then the scope chain's guard layers,
 /// farthest first.
-/// Source: `index.ts:1124-1136` `guardReason`.
+/// Source: `index.ts:1125-1136` `guardReason`.
 ///
 /// TS keeps this private; the port publishes it because stage 9's scheduler
 /// calls it from a sibling module and MoonBit visibility is per package, so a
@@ -1372,7 +1412,7 @@ pub fn[V] ToolRuntime::guard_reason(
 /// delegation runtime registers a child's structured-output tool into the
 /// child's own layer, and a filter naming the capabilities the child may use
 /// must not strip the machinery it answers through.
-/// Source: `index.ts:1152-1199` `view`.
+/// Source: `index.ts:1158-1199` `view`.
 ///
 /// `chain_layers` returns farthest ancestor first with the exact scope LAST
 /// (`scope/scope.mbt:146-154` builds the chain exact-scope-first and
@@ -1432,20 +1472,24 @@ fn[V] ToolRuntime::view(
   // invariant assertion as well as protection against future layer changes.
   // Per scope: a native agent must not find `run_code` in its dispatch table
   // because some other agent in the process presents it.
+  let mut transport_failure : String? = None
   if !(self.mode_for(scope?) is Native) {
     match self.require_ptc_transport() {
       Ok(transport) => visible[RUN_CODE_NAME] = transport
-      Err(_) => ()
+      // The failure is NOT swallowed: a mode that presents the transport
+      // without one is a configuration the assembly has to reject, and
+      // `wire_schemas` is where TS rejects it. See `transport_failure`.
+      Err(message) => transport_failure = Some(message)
     }
   }
-  { visible, known_names, restrictable_names, }
+  { visible, known_names, restrictable_names, transport_failure, }
 }
 
 ///|
 /// Look up a tool as one scope sees it (scoped shadows global; a
 /// restricted-away global reads as absent). Presenters pass the calling agent
 /// so the rendered card matches the definition that actually executed.
-/// Source: `index.ts:1208-1210` `get`.
+/// Source: `index.ts:1210` `get`.
 pub fn[V] ToolRuntime::get(
   self : ToolRuntime[V],
   name : String,
@@ -1531,7 +1575,7 @@ pub fn[V] ToolRuntime::sdk_schemas(
 
 ///|
 /// Project one definition onto the model-facing schema fields.
-/// Source: `index.ts:1259-1269` `schemaOf`.
+/// Source: `index.ts:1262-1269` `schemaOf`.
 fn schema_of(
   definition : ToolDefinition,
   detach_parameters : Bool,
@@ -1625,7 +1669,7 @@ pub fn[V] ToolRuntime::collapses(
 /// and a scoped registration must not shadow it. The visibility resolver
 /// appends it after resolving the filterable global and scoped capability
 /// layers, and only for scopes whose mode actually presents it.
-/// Source: `index.ts:910-940` `requirePtcTransport` and `ptc.ts:326-370`'s
+/// Source: `index.ts:924-940` `requirePtcTransport` and `ptc.ts:326-370`'s
 /// schema members.
 ///
 /// The description, parameters and output are stage 7's ported schema half;
@@ -1669,8 +1713,9 @@ fn[V] ToolRuntime::require_ptc_transport(
         Ok(transport)
       } catch {
         // A runtime naming a language absent from the flavor table is exactly
-        // the rejection `resolve_flavor` raises; `view` reports it by omitting
-        // the transport, and every assembly rejects it through `wire_schemas`.
+        // the rejection `resolve_flavor` raises. `view` records it on the view
+        // it returns and `wire_schemas` reports it as the assembly's failure,
+        // which is the boundary TS raises it at.
         error => Err(@llm.error_chain(error))
       }
   }

@@ -293,7 +293,7 @@ test "an ancestor's restriction reaches every scope nested inside it (scoped.spe
 }
 
 ///|
-test "executionMode returns parallel only for an explicit true classifier (execution-mode.spec.ts:26)" {
+test "executionMode returns parallel only for an explicit true classifier (execution-mode.spec.ts:28)" {
   let (_ctx, runtime) = mount()
   let _ = expect_ok(
     runtime.register(plain_tool("safe", is_concurrency_safe=fn(_args) { true })),
@@ -305,7 +305,7 @@ test "executionMode returns parallel only for an explicit true classifier (execu
 }
 
 ///|
-test "executionMode defaults to exclusive for a tool with no classifier (execution-mode.spec.ts:38)" {
+test "executionMode defaults to exclusive for a tool with no classifier (execution-mode.spec.ts:40)" {
   let (_ctx, runtime) = mount()
   let _ = expect_ok(runtime.register(plain_tool("plain")))
   assert_eq(
@@ -315,7 +315,7 @@ test "executionMode defaults to exclusive for a tool with no classifier (executi
 }
 
 ///|
-test "executionMode returns exclusive for an unknown tool (execution-mode.spec.ts:48)" {
+test "executionMode returns exclusive for an unknown tool (execution-mode.spec.ts:51)" {
   let (_ctx, runtime) = mount()
   assert_eq(
     runtime.execution_mode(call_input("nonexistent", jobj({}))),
@@ -324,7 +324,7 @@ test "executionMode returns exclusive for an unknown tool (execution-mode.spec.t
 }
 
 ///|
-test "executionMode returns exclusive when the classifier is false for these args (execution-mode.spec.ts:57)" {
+test "executionMode returns exclusive when the classifier is false for these args (execution-mode.spec.ts:56)" {
   let (_ctx, runtime) = mount()
   let _ = expect_ok(
     runtime.register(
@@ -396,7 +396,7 @@ test "executionMode classifies invalid defineTool arguments as exclusive without
   )
 }
 
-// `execution-mode.spec.ts:88` (a throwing classifier) and `:100` (a truthy
+// `execution-mode.spec.ts:81` (a throwing classifier) and `:95` (a truthy
 // non-boolean classifier result) have no port: `is_concurrency_safe` is a
 // `(Json) -> Bool` closure here, so neither a raised error nor a non-boolean
 // value can reach `execution_mode`. The fail-closed outcome survives both:
@@ -404,7 +404,7 @@ test "executionMode classifies invalid defineTool arguments as exclusive without
 // see, and `exclusive` is the branch every other path already takes.
 
 ///|
-test "executionMode sees a tool hidden behind a restriction as unknown (execution-mode.spec.ts:48)" {
+test "executionMode sees a tool hidden behind a restriction as unknown (execution-mode.spec.ts:51)" {
   let (ctx, runtime) = mount()
   let scope = mint_scope(ctx)
   let _ = expect_ok(
@@ -427,7 +427,7 @@ test "executionMode sees a tool hidden behind a restriction as unknown (executio
 }
 
 ///|
-test "isConcurrencySafe never reaches the model-facing schemas() projection (execution-mode.spec.ts:117)" {
+test "isConcurrencySafe never reaches the model-facing schemas() projection (execution-mode.spec.ts:124)" {
   let (_ctx, runtime) = mount()
   let _ = expect_ok(
     runtime.register(plain_tool("safe", is_concurrency_safe=fn(_args) { true })),
@@ -502,7 +502,7 @@ test "schemas() detaches parameters, so the registry does not alias a live defin
 }
 
 ///|
-test "register() rejects an unsupported output schema (index.ts:1054)" {
+test "register() rejects an unsupported output schema (index.ts:1051)" {
   let (_ctx, runtime) = mount()
   let message = expect_err(
     runtime.register(raw_tool("bad", jobj({ "type": jstr("nonsense") }))),
@@ -883,7 +883,13 @@ test "a runtime language with no registered renderer rejects the assembly (ptc.s
     message.contains("no SDK renderer registered for runtime language \"ruby\""),
   )
   // The registered languages are listed, in registration order.
-  assert_true(message.contains("(known: \"typescript\", \"python\")"))
+  // The known-language list is the renderer TABLE's membership, and the table
+  // is deployment-populated (this stage ships no renderers of its own), so the
+  // format is pinned and the shipped pair is required present — a fixed total
+  // membership would be an assertion about other tests' registrations.
+  assert_true(message.contains("(known: "))
+  assert_true(message.contains("\"typescript\""))
+  assert_true(message.contains("\"python\""))
 }
 
 ///|
@@ -1118,7 +1124,7 @@ test "the missing runtime is reported against the agent's own mode (ptc.spec.ts:
 }
 
 ///|
-test "a change listener that rejects fails the registration that emitted it (index.ts:810)" {
+test "a change listener that rejects fails the registration that emitted it (index.ts:815)" {
   let (_ctx, runtime) = mount()
   let _ = runtime.on_change(fn() { Err("the change was refused") })
   assert_eq(
@@ -1129,7 +1135,7 @@ test "a change listener that rejects fails the registration that emitted it (ind
 }
 
 ///|
-test "the caller's call description is never mutated by the registry (execution-signal-types.spec.ts:79)" {
+test "the caller's call description is never mutated by the registry (execution-signal-types.spec.ts:12)" {
   let (_ctx, runtime) = mount()
   let _ = expect_ok(
     runtime.register(plain_tool("safe", is_concurrency_safe=fn(_args) { true })),
@@ -1185,7 +1191,7 @@ fn index_of_name(names : Array[String], name : String) -> Int {
 }
 
 ///|
-test "the tools service resolves by value, not by name alone (cordis/context_test.mbt:13)" {
+test "the tools service resolves by value, not by name alone (cordis/context_test.mbt:30)" {
   let ctx : @cordis.Context[TestService] = @cordis.Context::new()
   let _ = ctx.set(@tools.tools_service, Other)
   assert_true(@tools.ToolRuntime::from_context(ctx, unwrap_tools) is None)
@@ -1326,4 +1332,41 @@ test "a refused section registration unwinds the presentation it was part of (pt
   let assembly = assembly_of(ctx, scope=key)
   assert_eq(tool_names(assembly), ["echo"])
   assert_eq(section_text(assembly, @tools.sdk_section_name), "already here")
+}
+
+///|
+test "a renderer for a language the run_code flavor table does not know rejects the assembly (ptc.spec.ts:384)" {
+  let (ctx, runtime) = mount(config={
+    ..@tools.ToolConfig::new(),
+    mode: @tools.ToolPresentationMode::Ptc,
+  })
+  // The renderer table is open by design — this stage ships no renderers, so a
+  // deployment supplies them — while `run_code`'s flavor table is pinned to
+  // `PtcSdkLanguage`. A language on the first table but not the second is
+  // therefore reachable, and it is the one state where the reserved transport
+  // cannot be built at all.
+  @tools.register_sdk_renderer("ruby", stub_sdk_renderer)
+  runtime.mount_ptc_runtime(Some(runtime_seam("ruby")))
+
+  // The view cannot carry a transport, and says why.
+  assert_true(runtime.get(@tools.RUN_CODE_NAME) is None)
+  let result = runtime.wire_schemas()
+  assert_eq(result.schemas.length(), 0)
+  assert_true(
+    result.failure
+    .unwrap_or("")
+    .contains(
+      "no run_code schema flavor registered for runtime language \"ruby\"",
+    ),
+  )
+  // The assembly REJECTS. Without the view's failure being reported, `ptc` mode
+  // would assemble a prompt whose schema list is empty while `tools:ptc-only`
+  // still stated the run_code-only rule — a self-contradicting prompt that no
+  // tool can satisfy, reported as success.
+  let message = expect_err(prompt_of(ctx).assemble())
+  assert_true(
+    message.contains(
+      "no run_code schema flavor registered for runtime language \"ruby\"",
+    ),
+  )
 }

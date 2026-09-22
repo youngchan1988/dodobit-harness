@@ -55,7 +55,7 @@ fn wb_tool(name : String) -> ToolDefinition {
     }),
     output: {
       // `register` validates the output schema, so the fixture declares a
-      // supported one. Source: `index.ts:1054` `assertSupportedJsonSchema`.
+      // supported one. Source: `index.ts:1051` `assertSupportedJsonSchema`.
       schema: Json::object({ "type": Json::string("null") }),
       render: fn(_args, _value) { [] },
       presentation_meta: None,
@@ -151,7 +151,7 @@ test "a layer's guard chain is first-denial-wins and cannot re-allow (index.ts:7
 }
 
 ///|
-test "the change fan-out stops at the first rejection and dispenses per registration (index.ts:810)" {
+test "the change fan-out stops at the first rejection and dispenses per registration (index.ts:815)" {
   let bus = ToolChangeBus::new()
   let seen : Array[String] = []
   let _ = bus.on(fn() {
@@ -222,15 +222,16 @@ test "requirePtcRuntime names the mode, then the missing renderer (index.ts:1026
     "dsh-tools: mode \"both\" requires a PTC runtime — load a ctx.ptcRuntime implementation (e.g. @deepseek-ai/dsh-ptc-runtime-node) or set tools mode to \"native\"",
   )
   runtime.mount_ptc_runtime(Some(ptc_runtime_seam(language="ruby")))
-  assert_eq(
-    wb_err(runtime.require_ptc_runtime(Ptc)),
-    "dsh-tools: no SDK renderer registered for runtime language \"ruby\" (known: )",
+  // The known-language list is the renderer table's membership, which is
+  // process-global and deployment-populated, so the FORMAT is pinned and the
+  // entries this test registers are required present.
+  assert_true(
+    wb_err(runtime.require_ptc_runtime(Ptc)).contains(
+      "no SDK renderer registered for runtime language \"ruby\" (known: ",
+    ),
   )
   register_sdk_renderer("python", fn(_schemas) { "py" })
-  assert_eq(
-    wb_err(runtime.require_ptc_runtime(Ptc)),
-    "dsh-tools: no SDK renderer registered for runtime language \"ruby\" (known: \"python\")",
-  )
+  assert_true(wb_err(runtime.require_ptc_runtime(Ptc)).contains("\"python\""))
 }
 
 ///|
