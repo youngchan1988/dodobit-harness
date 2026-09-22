@@ -415,3 +415,317 @@ fn manager_messages(
   }
   messages
 }
+
+// ---------------------------------------------------------------------------
+// Stage 3 fixtures: the store, session, and repair suites below share these.
+// ---------------------------------------------------------------------------
+
+///|
+/// The clock every store- and session-level fixture reads, so a synthesized
+/// header, an appended event, and a derived cache are all reproducible.
+fn test_clock() -> @session.SessionClock {
+  fn() { fixture_time }
+}
+
+///|
+/// A store whose minted ids and sessions read the fixed test clock.
+fn test_store() -> @session.SessionStore {
+  @session.SessionStore::new(clock=test_clock())
+}
+
+///|
+/// The rejection message of one store/session operation, or `"accepted"` when
+/// it did not reject.
+fn rejection(run : () -> Unit raise @session.SessionError) -> String {
+  try {
+    run()
+    "accepted"
+  } catch {
+    error => error.message()
+  }
+}
+
+///|
+/// The rejection message and fork code of one fork call.
+fn fork_rejection(
+  run : () -> Unit raise @session.SessionError,
+) -> (String, String) {
+  try {
+    run()
+    ("accepted", "accepted")
+  } catch {
+    error =>
+      match error.fork_code() {
+        Some(code) => (error.message(), code.code())
+        None => (error.message(), "no fork code")
+      }
+  }
+}
+
+///|
+/// A turn/start event for one exact turn, seq, and timestamp.
+fn turn_start_at(at : Int, turn : Int, time : Int64) -> @session.SessionEvent {
+  event(at, @session.TurnStart({ turn, }), time~)
+}
+
+///|
+/// A completed turn/end event for one exact turn, seq, and timestamp.
+fn turn_end_at(at : Int, turn : Int, time : Int64) -> @session.SessionEvent {
+  event(at, @session.TurnEnd({ turn, reason: @session.Completed, }), time~)
+}
+
+///|
+/// A step/start event for one exact turn/step, seq, and timestamp.
+fn step_start_at(
+  at : Int,
+  turn : Int,
+  step : Int,
+  time : Int64,
+) -> @session.SessionEvent {
+  event(at, @session.StepStart({ turn, step, }), time~)
+}
+
+///|
+/// A step/end event for one exact turn/step, seq, and timestamp.
+fn step_end_at(
+  at : Int,
+  turn : Int,
+  step : Int,
+  time : Int64,
+) -> @session.SessionEvent {
+  event(at, @session.StepEnd({ turn, step, }), time~)
+}
+
+///|
+/// An assistant/message event carrying explicit content blocks — the shape a
+/// tool-calling step produces.
+fn assistant_blocks_event(
+  at : Int,
+  turn : Int,
+  step : Int,
+  blocks : Array[@llm.ContentBlock],
+  time : Int64,
+) -> @session.SessionEvent {
+  event(
+    at,
+    @session.AssistantMessage({
+      turn,
+      step,
+      message: @llm.create_assistant_message(
+        id=@llm.message_id("m\{at}"),
+        content=blocks,
+        provider="mock",
+        model="mock",
+      ),
+      stream: [],
+      usage: None,
+      interrupted: false,
+    }),
+    time~,
+  )
+}
+
+///|
+/// A `tool/call` event recording one assistant tool call as started.
+fn tool_call_at(
+  at : Int,
+  turn : Int,
+  step : Int,
+  call_id : String,
+  time : Int64,
+) -> @session.SessionEvent {
+  event(
+    at,
+    @session.ToolCall({
+      turn,
+      step,
+      call_id: @llm.tool_call_id(call_id),
+      name: "bash",
+      arguments: "{}",
+    }),
+    time~,
+  )
+}
+
+///|
+/// A `tool/result` event with empty content, the settlement the repair spec
+/// uses for a call that completed.
+fn tool_result_at(
+  at : Int,
+  turn : Int,
+  step : Int,
+  call_id : String,
+  time : Int64,
+) -> @session.SessionEvent {
+  event(
+    at,
+    @session.ToolResult({
+      turn,
+      step,
+      message: @llm.create_tool_result_message(id=@llm.message_id("m\{at}"), input={
+        call_id: @llm.tool_call_id(call_id),
+        content: [],
+        is_error: false,
+      }),
+      error: None,
+      meta: None,
+    }),
+    time~,
+  )
+}
+
+///|
+/// A detached session reading the fixed test clock.
+fn detached_session(
+  id : String,
+) -> @session.Session raise @session.SessionError {
+  @session.Session::create(@session.session_id(id), clock=test_clock())
+}
+
+///|
+/// A detached session seeded with the given events.
+fn seeded_session(
+  id : String,
+  seed : Array[@session.SessionEvent],
+) -> @session.Session raise @session.SessionError {
+  @session.Session::create(@session.session_id(id), seed~, clock=test_clock())
+}
+
+///|
+/// Append one payload to a session, forwarding optional surface metadata.
+fn appended(
+  session : @session.Session,
+  data : @session.SessionEventData,
+  surface_op? : @session.SurfaceOp,
+  source_event_seqs? : Array[@session.SessionSeq],
+) -> @session.SessionEvent raise @session.SessionError {
+  session.append(data, surface_op?, source_event_seqs?)
+}
+
+///|
+/// Append one user message at the surface, the shape most cases need.
+fn append_user(
+  session : @session.Session,
+  id : String,
+  value : String,
+) -> @session.SessionEvent raise @session.SessionError {
+  session.append(
+    @session.UserMessage(user_message(id, value)),
+    surface_op=@session.Append,
+  )
+}
+
+///|
+/// A user message with the given id, text, and source, for the
+/// injected-context cases.
+fn user_message_from(
+  id : String,
+  value : String,
+  source : @llm.MessageSource,
+) -> @llm.Message {
+  @llm.create_user_message(
+    id=@llm.message_id(id),
+    content=[text(value)],
+    source~,
+  )
+}
+
+///|
+/// The roles of a derived history, the comparable projection the spec's
+/// `messages.map(m => m.role)` produces.
+fn roles(messages : Array[@llm.Message]) -> Array[@llm.Role] {
+  messages.map(fn(message) { message.role })
+}
+
+///|
+/// The first `count` elements of an array, for the "seed prefix" assertions
+/// the spec writes as `snapshotEvents().slice(0, n)`.
+fn[T] take(values : Array[T], count : Int) -> Array[T] {
+  let taken : Array[T] = []
+  let mut index = 0
+  while index < count && index < values.length() {
+    taken.push(values[index])
+    index = index + 1
+  }
+  taken
+}
+
+///|
+/// Append one closed turn: turn/start, one surface user message, turn/end.
+/// Source: `fork.spec.ts:21` `appendClosedTurn`.
+fn append_closed_turn(
+  session : @session.Session,
+  turn : Int,
+  value : String,
+  reason? : @session.TurnEndReason = @session.Completed,
+) -> Unit raise @session.SessionError {
+  let _ = appended(session, @session.TurnStart({ turn, }))
+  let _ = appended(
+    session,
+    @session.UserMessage(user_message("m\{turn}", value)),
+    surface_op=@session.Append,
+  )
+  let _ = appended(session, @session.TurnEnd({ turn, reason, }))
+}
+
+///|
+/// Append a turn that never ends. Source: `fork.spec.ts:35` `appendOpenTurn`.
+fn append_open_turn(
+  session : @session.Session,
+  turn : Int,
+) -> Unit raise @session.SessionError {
+  let _ = appended(session, @session.TurnStart({ turn, }))
+  let _ = appended(
+    session,
+    @session.UserMessage(user_message("m\{turn}", "open \{turn}")),
+    surface_op=@session.Append,
+  )
+}
+
+///|
+/// The seq of a session's last event. Source: `fork.spec.ts:49` `lastSeq`.
+fn last_seq(session : @session.Session) -> @session.SessionSeq {
+  session.snapshot_events()[session.seq().value - 1].seq
+}
+
+///|
+/// A seeded child's fork-inherited prefix. Source: `fork.spec.ts:56`
+/// `inherited`.
+fn inherited(session : @session.Session) -> Array[@session.SessionEvent] {
+  session.snapshot_events(to=session.inherited_event_count)
+}
+
+///|
+/// Create a live session with creation metadata, the shape `fork.spec.ts`
+/// uses at its call sites.
+fn create_session(
+  store : @session.SessionStore,
+  id : String,
+  cwd? : String,
+  parent? : String,
+  origin? : @session.SessionOrigin,
+  delegation_depth? : Int,
+  is_seeded? : Bool,
+) -> @session.Session raise @session.SessionError {
+  let meta : @session.SessionMetaOptions = {
+    cwd,
+    parent_session: match parent {
+      Some(parent) => Some(@session.session_id(parent))
+      None => None
+    },
+    created_at: None,
+    is_seeded,
+    origin,
+    delegation_depth,
+    agent_preset: None,
+  }
+  @session.SessionStore::create(
+    store,
+    id=@session.session_id(id),
+    options=@session.Created({
+      seed: None,
+      inherited_event_count: None,
+      meta: Some(meta),
+    }),
+  )
+}
