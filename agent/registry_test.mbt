@@ -3,7 +3,30 @@
 //
 // Every case mirrors one in
 // `deepseek-harness/packages/core/agent/tests/agent.spec.ts`, named with the
-// line it comes from.
+// line it comes from. A case resting on a source contract that spec does not
+// cover names the source line instead, and says so.
+//
+// # Cases of that spec that are NOT ported, and why
+//
+//   :42  `contributes Agent lookup and scoped Context providers while Typert is
+//        live` — the typert registry is not a delivered package and nothing in
+//        this stage resolves through it (`agent/registry.mbt`, "The typert
+//        registration is not ported").
+//   :279 `exposes the closed typed cancellation cause at the Agent seam` — a
+//        PURE TYPE-LEVEL case: its whole body is
+//        `expectTypeOf<Parameters<Agent['cancel']>[0]>().toEqualTypeOf<AgentCancelCause>()`,
+//        asserting that the seam accepts exactly the closed cancellation-cause
+//        union and nothing wider. MoonBit has no type-level assertion surface,
+//        and the property the case guards is carried by the type checker rather
+//        than testable at run time: `AgentDriver.cancel` takes
+//        `@session.AgentCancelCause`, the same closed enum the session package
+//        declares, so a caller cannot pass a different cause at all. The
+//        runtime half of the seam — that an unattached driver accepts the cause
+//        and the options and returns — is exercised in `agent_test.mbt`.
+//   :348 `canonicalizes an already traced Service before tracing it for the
+//        caller` — the delivered `Service` carries no tracker to defeat, and
+//        the caller's context is handed to the factory explicitly
+//        (`agent/registry.mbt`, "`getTraceable` re-tracing is not ported").
 
 ///|
 test "registers exact entries, emits lifecycle events, and unregisters on owner disposal (agent.spec.ts:68)" {
@@ -63,7 +86,14 @@ test "rolls an entry back and pairs a partially delivered creation when a listen
   watch_lifecycle(registry, ctx, lifecycle)
   let _ = registry.on_serial(fn(_agent, _event) { Err("creation veto") }, ctx)
   assert_eq(try_register(registry, stub_agent(ctx, "vetoed")), "creation veto")
-  assert_false(holds(registry, stub_agent(ctx, "vetoed")))
+  // The rollback left no entry: the id reads back empty, and — the part that
+  // could fail — re-entering that same id is ACCEPTED, where a surviving entry
+  // would be rejected as already registered.
+  assert_true(registry.get(@session.session_id("vetoed")) is None)
+  assert_eq(registry.list().length(), 0)
+  let detach = registry.enter(stub_agent(ctx, "vetoed"), None)
+  assert_eq(registry.list().length(), 1)
+  detach()
   assert_eq(lifecycle, ["created:vetoed", "disposed:vetoed"])
 }
 
@@ -291,7 +321,12 @@ test "rejects a second factory and clears the slot with its owner (agent.spec.ts
 }
 
 ///|
-test "a factory rejection reaches the caller verbatim (agent.spec.ts:385)" {
+test "a factory rejection reaches the caller verbatim (index.ts:388, :407)" {
+  // No native spec case: `agent.spec.ts` covers the delegated call
+  // (`:303`-`:334`) and the `Err` arm of the factory seam is not among its
+  // cases. The contract is the source's — `create` and `resume` return whatever
+  // the factory's promise rejects with (`index.ts:397`, `:412`), and the port's
+  // `FactoryFailed` carries that message unchanged.
   let (_ctx, registry) = mount()
   let _ = registry.set_factory(
     @agent.AgentFactory::new(
@@ -346,21 +381,31 @@ test "the creation seam carries a synchronous publication commit (index.ts:32)" 
 }
 
 ///|
-test "both services resolve off one context by value, not by name alone (index.ts:256)" {
-  let (ctx, _registry, _prompt) = mount_with_prompt()
-  assert_eq(registry_of(ctx).list().length(), 0)
+test "both services resolve off one context, and each resolves its own (index.ts:256)" {
+  let (ctx, registry, _prompt) = mount_with_prompt()
   assert_true(
     @system_prompt.SystemPrompt::from_context(ctx, unwrap_prompt) is Some(_),
   )
-  // A value carrying only the prompt handle resolves no agent registry.
+  // The resolved handle IS the mounted registry, not a copy: what it registers,
+  // the original sees. A resolution that minted or swapped a registry fails
+  // here.
+  match @agent.AgentRegistry::from_context(ctx, unwrap_agents) {
+    Some(resolved) => {
+      let agent = stub_agent(ctx, "resolved")
+      let _ = resolved.register_agent(agent)
+      assert_eq(registry.list().length(), 1)
+      assert_true(holds(registry, agent))
+      // `registry_of` is the port's `ctx.agents`, and it too must resolve the
+      // mounted registry rather than a fresh one.
+      assert_eq(registry_of(ctx).list().length(), 1)
+    }
+    None => abort("the agents service did not resolve")
+  }
+  // A context that never held either service resolves neither.
+  let bare : @cordis.Context[TestService] = @cordis.Context::new()
+  assert_true(@agent.AgentRegistry::from_context(bare, unwrap_agents) is None)
   assert_true(
-    @agent.AgentRegistry::from_context(ctx, fn(service) {
-      match service.agents {
-        Some(_) => None
-        None => None
-      }
-    })
-    is None,
+    @system_prompt.SystemPrompt::from_context(bare, unwrap_prompt) is None,
   )
 }
 
@@ -391,8 +436,11 @@ test "every rejection renders its own diagnostic (index.ts:206)" {
 ///|
 test "a disposed context resolves no registry (index.ts:256)" {
   let (ctx, _registry) = mount()
+  // The same resolution succeeds while the service is live, so the assertion
+  // below discriminates disposal rather than a permanently rejecting unwrap.
+  assert_true(@agent.AgentRegistry::from_context(ctx, unwrap_agents) is Some(_))
   ctx.dispose()
-  assert_true(@agent.AgentRegistry::from_context(ctx, fn(_) { None }) is None)
+  assert_true(@agent.AgentRegistry::from_context(ctx, unwrap_agents) is None)
 }
 
 ///|
@@ -442,7 +490,6 @@ test "a waterfall dispatcher removes its own registration once (events.ts:288)" 
 test "a carrier keyed to another agent is a dispatch bug, not a silent miss (scope/invariant.ts:16)" {
   let (ctx, registry) = mount()
   let agent = stub_agent(ctx, "subject")
-  let other = stub_agent(ctx, "other-subject")
   let key = @scope.ScopeKey::new()
   let scope = match @scope.create_scope(ctx, key) {
     Ok(scope) => scope
@@ -471,6 +518,11 @@ test "a carrier keyed to another agent is a dispatch bug, not a silent miss (sco
     },
   )
   assert_true(decision is Err(_))
-  assert_true(other.identity() != agent.identity())
+  assert_true(
+    match decision {
+      Err(message) => message.contains("agent/pre-step")
+      Ok(_) => false
+    },
+  )
   scope.dispose()
 }

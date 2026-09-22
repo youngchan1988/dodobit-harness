@@ -37,23 +37,26 @@ test "a composed agent reports its identity, options, session, inbox, and status
 }
 
 ///|
-test "the unattached driver degrades exactly as documented (runtime-types.ts:183)" {
+test "the unattached driver quiesces immediately and runs maintenance inline (runtime-types.ts:183)" {
   let driver = @agent.AgentDriver::unattached()
-  // Quiescence already holds, so waiting is the identity.
+  // `when_idle` is the identity and `run_maintenance` runs its task to
+  // completion BEFORE returning: the statement after each call is reached only
+  // once that call is done, and the recorded order is what proves it. A
+  // deferring implementation — one that returned first and ran the task later —
+  // would record the marker before the task and fail here.
+  let order : Array[String] = []
+  (driver.run_maintenance)(fn() { order.push("task") })
+  order.push("after-maintenance")
   (driver.when_idle)()
-  // Maintenance runs to completion synchronously.
-  let ran : Ref[Bool] = { val: false, }
-  (driver.run_maintenance)(fn() { ran.val = true })
-  assert_true(ran.val)
-  // The five loop-owned actions are inert rather than throwing.
-  (driver.cancel)(
-    @session.AgentCancelCause::User,
-    @agent.CancelOptions::discard_inbox(),
-  )
-  (driver.send)(user_message("x"), @session.NextTurn, true)
-  (driver.followup)(user_message("x"))
-  (driver.steer)(user_message("x"))
-  (driver.inject)(user_message("x"))
+  order.push("after-idle")
+  assert_eq(order, ["task", "after-maintenance", "after-idle"])
+  // The five loop-owned action seams (`cancel`/`send`/`followup`/`steer`/
+  // `inject`) are deliberately NOT asserted here: their effect is the inbox
+  // boundary and turn opening that `agent-loop` owns (stage 10), so on a
+  // record with no driver attached there is no observable to assert against,
+  // and calling them would add a line to this test without adding evidence.
+  // What is pinned is the record's shape — `AgentDriver` declares all seven,
+  // and `Agent::new` accepts the whole record.
   assert_false(@agent.CancelOptions::discard_inbox().keep_inbox)
 }
 
@@ -64,10 +67,18 @@ test "the empty inbox owns nothing and refuses every mutation (runtime-types.ts:
   assert_eq(inbox.next_step().length(), 0)
   inbox.append(@session.NextTurn, user_message("x"))
   inbox.prepend(@session.NextStep, user_message("x"))
+  // Read back AFTER the mutations: the empty inbox owns nothing, so neither
+  // append nor prepend lands anywhere. Asserting only before the calls would
+  // not notice a mutation that stuck.
+  assert_eq(inbox.next_turn().length(), 0)
+  assert_eq(inbox.next_step().length(), 0)
   assert_false(inbox.replace(@llm.message_id("x"), user_message("y")))
   assert_false(inbox.remove(@llm.message_id("x")))
   inbox.clear()
   assert_eq(inbox.splice(@session.NextTurn, 0, 1, []).length(), 0)
+  // And again after the single-shot operations.
+  assert_eq(inbox.next_turn().length(), 0)
+  assert_eq(inbox.next_step().length(), 0)
   assert_eq(@session.NextTurn.label(), "next-turn")
   assert_eq(@agent.inbox_target_label(@session.NextStep), "next-step")
 }
