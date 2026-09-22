@@ -48,6 +48,19 @@
 // at `:324-326` reads the recorded cause, which is the same fact from the same
 // source.
 //
+// **The interrupted-prefix settlement is deleted.** `:403-421` commits the
+// visible prefix a cancelled attempt had produced as an `interrupted: true`
+// assistant message. It is reachable in TS because `signal.throwIfAborted()`
+// runs between the pushes of a stream that some other task can abort at any
+// moment. The port's `signal_check` sits at the same places, but nothing can
+// flip the flag while the push loop runs: the only call it makes that could
+// observe the outside world is `(self.emit)(frame)`, and the agent event bus
+// delivers a notification to non-raising listeners (`agent/types.mbt`
+// `AgentEventBus::on` returns `Result[Unit, String]`). The empty-content arm
+// below it (`:422-426`) is the only reachable settlement of a failed attempt,
+// and the abort branch of `:444` still ends the turn — the difference is that
+// it does so from `assistant/attempt` rather than from a partial message.
+//
 // **Freezing is structural, and the frozen-message set is gone.** `:604-610`
 // walks the derived history adding each message to a `WeakSet` after
 // `deepFreeze`. MoonBit structs are values whose fields cannot be reassigned
@@ -500,7 +513,7 @@ pub fn[V] ReactLoopAgent::run_maintenance(
   job : (@agent.CancelSignal) -> Unit raise,
 ) -> Unit raise {
   if self.is_active() {
-    abort("agent already has active work")
+    raise @llm.harness_error("agent already has active work", "BUSY")
   }
   let previous_last_turn = self.phase.val.last_turn
   let abort = @agent.CancelSignal::new()
@@ -582,7 +595,10 @@ fn[V] ReactLoopAgent::throw_error(
     RunningK => self.phase.val.step
     _ => 0
   }
-  self.dispatch.emit(@agent.Error(turn, step, error.to_string()))
+  // TS emits the error value itself (`:222`); the port's notification carries
+  // text, so it carries the same rendering `turn_end_for` flattens an unknown
+  // failure to (`:334` `errorChain`).
+  self.dispatch.emit(@agent.Error(turn, step, @llm.error_chain(error)))
   raise error
 }
 
@@ -764,7 +780,9 @@ fn[V] ReactLoopAgent::turn(self : ReactLoopAgent[V]) -> Bool raise {
         turn_end_for(error)
       }
       self.append_turn_end(turn, ending)
-      raise error
+      // Report the failure at its live boundary, then preserve it for driver
+      // containment. Source: `:336` — `this.throwError(error)`.
+      self.throw_error(error)
     }
   }
   if !self.inbox().has_pending() {
@@ -1018,16 +1036,7 @@ fn[V] ReactLoopAgent::run_attempt(
       // A started attempt always settles, even when the stream failed: the
       // durable log must record what the model already produced.
       let settlement = try {
-        if signal.is_aborted() {
-          let content = attempt.interrupted_blocks()
-          if content.length() > 0 {
-            self.settle_interrupted(turn, step, request, attempt, content)
-          } else {
-            self.settle_attempt(turn, step, attempt)
-          }
-        } else {
-          self.settle_attempt(turn, step, attempt)
-        }
+        self.settle_attempt(turn, step, attempt)
         None
       } catch {
         settlement_error =>
@@ -1062,41 +1071,6 @@ fn[V] ReactLoopAgent::settle_attempt(
   let stream = attempt.stream()
   attempt.settle(@agent.AssistantAttempt, fn() raise {
     session.append(AssistantAttempt({ turn, step, stream, })).seq
-  })
-}
-
-///|
-/// Commit the visible prefix a cancelled attempt had produced.
-/// Source: `:404-421`.
-fn[V] ReactLoopAgent::settle_interrupted(
-  self : ReactLoopAgent[V],
-  turn : Int,
-  step : Int,
-  request : LoopRequest,
-  attempt : AssistantStreamAttempt,
-  content : Array[@llm.ContentBlock],
-) -> Unit raise {
-  let session = self.session()
-  let usage = attempt.usage()
-  let stream = attempt.stream()
-  attempt.settle(@agent.AssistantMessage, fn() raise {
-    session.append(
-      AssistantMessage({
-        turn,
-        step,
-        message: @llm.create_assistant_message(
-          id=(self.ids)(),
-          content~,
-          provider=request.provider,
-          model=request.model,
-          replay_state=replay_state_value(attempt.replay_state()),
-        ),
-        interrupted: true,
-        usage,
-        stream,
-      }),
-      surface_op=Append,
-    ).seq
   })
 }
 

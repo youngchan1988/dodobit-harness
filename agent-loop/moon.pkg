@@ -1,8 +1,6 @@
 import {
-  "moonbitlang/core/debug",
   "moonbitlang/core/json",
   "username/dodobit-harness/agent",
-  "username/dodobit-harness/cordis",
   "username/dodobit-harness/llm",
   "username/dodobit-harness/scope",
   "username/dodobit-harness/session",
