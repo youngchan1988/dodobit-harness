@@ -1,0 +1,500 @@
+// The registration contract: what a contributor supplies, what one assembly
+// resolves it to, and the canonical tool ordering applied in between.
+//
+// Ported from deepseek-harness `packages/core/system-prompt/src/index.ts`
+// (the interfaces at `:42-123`, `Config` at `:248-269`, and the ordering
+// helpers at `:198-245`).
+//
+// # Deviations from the TS source, all deliberate
+//
+// **`text: string | ((context) => string)` becomes a closed enum.** TS accepts
+// either a literal or a provider at the same field; a MoonBit value has one
+// type, so `PromptText` names both cases and `resolve` is the call the TS
+// `typeof text === 'function'` test makes.
+//
+// **`AssembleContext` loses declaration merging.** TS reopens the interface
+// from `dsh-agent` (adding the live `agent`) and from tests (adding arbitrary
+// fields). MoonBit has no declaration merging, so the extension slot is an
+// explicit `fields` map of JSON values with `AssembleContext::with_field` /
+// `AssembleContext::field` as its reader and writer. The TS `signal?:
+// AbortSignal` field has no MoonBit counterpart and is dropped: the synchronous
+// port has no cancellation to carry, and the one consumer of that signal was
+// itself asynchronous.
+//
+// **`order: number` becomes `Double`.** TS validates `Number.isFinite`, which
+// an `Int` cannot express (NaN is representable only in a floating type), so
+// the field keeps the double and `is_finite_order` is that check.
+//
+// **`structuredClone(parameters)` becomes `snapshot_json_value`.** Phase 1
+// delivered the JSON deep copy as the port's clone, and the parameters of a
+// tool schema are lossless JSON by construction.
+//
+// **Stable sorting is explicit.** TS relies on `Array.prototype.sort` being
+// stable (ES2019) for both the equal-order context join and the equal-name tool
+// sort. `stable_sort_by` below is the port's own insertion sort, so the
+// guarantee is stated in this package rather than inherited from the runtime.
+//
+// **Thrown `Error`s become `Err(String)`.** `toolOrder` validation, the
+// reserved-name rejection, and the unknown-name rejection all throw in TS; the
+// port keeps the message and returns it, as the scope store does for its own
+// diagnostics.
+
+///|
+/// Merge-extensible context for one prompt assembly.
+/// Source: `index.ts:42-50` `AssembleContext`.
+pub(all) struct AssembleContext {
+  /// Scope whose providers and waterfall listeners participate. When absent,
+  /// only global providers and subject-less listeners participate.
+  scope : @scope.ScopeKey?
+  /// The port's extension slot — see the file header. Keys are the TS
+  /// interface's added fields (`agent`, and whatever a test smuggles through).
+  fields : Map[String, Json]
+}
+
+///|
+/// A bare assembly context: no scope, no extension fields.
+/// Source: `index.ts:559` — `assemble(context: AssembleContext = {})`.
+pub fn AssembleContext::none() -> AssembleContext {
+  { scope: None, fields: Map([]), }
+}
+
+///|
+/// An assembly context addressing one scope.
+/// Source: `index.ts:559` — `assemble({ scope })`.
+pub fn AssembleContext::for_scope(scope : @scope.ScopeKey) -> AssembleContext {
+  { scope: Some(scope), fields: Map([]), }
+}
+
+///|
+/// This context with one extension field set, as a fresh value.
+/// Source: `index.ts:42-50` — the fields declaration merging would have added.
+/// The map is copied so two contexts never share an extension slot.
+pub fn AssembleContext::with_field(
+  self : AssembleContext,
+  name : String,
+  value : Json,
+) -> AssembleContext {
+  let fields : Map[String, Json] = Map([])
+  for entry in map_entries(self.fields) {
+    fields[entry.0] = entry.1
+  }
+  fields[name] = value
+  { scope: self.scope, fields, }
+}
+
+///|
+/// Read one extension field.
+/// Source: `index.ts:42-50` — a property read on the merge-extended interface.
+pub fn AssembleContext::field(self : AssembleContext, name : String) -> Json? {
+  self.fields.get(name)
+}
+
+///|
+/// Read one extension field as a string, `None` when absent or not a string.
+pub fn AssembleContext::string_field(
+  self : AssembleContext,
+  name : String,
+) -> String? {
+  match self.fields.get(name) {
+    Some(Json::String(value)) => Some(value)
+    _ => None
+  }
+}
+
+///|
+/// A section or context body: literal text, or a provider evaluated at each
+/// assembly.
+/// Source: `index.ts:66` and `:85` — `string | ((context: AssembleContext) => string)`.
+pub(all) enum PromptText {
+  /// Text used verbatim; it may still reference `{{variable}}`s.
+  Static(String)
+  /// Text resolved from the current assembly context.
+  Dynamic((AssembleContext) -> String)
+}
+
+///|
+/// Resolve this body against one assembly context.
+/// Source: `index.ts:606` / `:620` — the `typeof text === 'function'` branch.
+pub fn PromptText::resolve(
+  self : PromptText,
+  context : AssembleContext,
+) -> String {
+  match self {
+    Static(text) => text
+    Dynamic(provider) => provider(context)
+  }
+}
+
+///|
+/// One contributed section of the system prompt (registry input).
+/// Source: `index.ts:53-76` `PromptSection`.
+pub(all) struct PromptSection {
+  /// Unique name — a duplicate registration is rejected (see
+  /// `SystemPrompt::section`).
+  name : String
+  /// Sections are concatenated in ascending order. Equal orders use code-unit
+  /// name order.
+  order : Double
+  /// Static text or a provider evaluated at each assembly.
+  text : PromptText
+  /// Whether to interpolate prompt variables. `None` defaults to yes; `Some(false)`
+  /// preserves literal text.
+  interpolate : Bool?
+  /// Treat this contribution as the complete system prompt. Assembly still runs
+  /// the cooperative waterfall so tools, contexts, and variables can be
+  /// resolved, then restores this exact section as the sole prompt section.
+  /// More than one effective complete section makes assembly fail.
+  complete : Bool?
+}
+
+///|
+/// The entries of a map, in its insertion order.
+/// Source: `index.ts:596` / `:616` — `[...map.values()]`, whose order is the
+/// map's own: the ported `Map` keeps insertion order, so this is the same list.
+fn[K : Eq + Hash, V] map_entries(map : Map[K, V]) -> Array[(K, V)] {
+  let entries : Array[(K, V)] = []
+  for key in map.keys().to_array() {
+    match map.get(key) {
+      Some(value) => entries.push((key, value))
+      None => ()
+    }
+  }
+  entries
+}
+
+///|
+/// Build a section; `interpolate` and `complete` default to absent.
+/// Source: `index.ts:53-76` — the two optional fields the TS interface declares.
+pub fn PromptSection::new(
+  name : String,
+  order : Double,
+  text : PromptText,
+  interpolate? : Bool,
+  complete? : Bool,
+) -> PromptSection {
+  { name, order, text, interpolate, complete, }
+}
+
+///|
+/// Dynamic model context materialized as a durable user-role snapshot.
+/// Source: `index.ts:79-86` `PromptContext`.
+pub(all) struct PromptContext {
+  /// Unique name — a duplicate registration is rejected (see
+  /// `SystemPrompt::context`).
+  name : String
+  /// Contexts are joined in ascending order. Equal orders keep registration
+  /// order — see the file header on stable sorting.
+  order : Double
+  /// Static text or a provider evaluated for each assembly. Empty text
+  /// contributes nothing.
+  text : PromptText
+}
+
+///|
+/// Build a context contribution.
+/// Source: `index.ts:79-86`.
+pub fn PromptContext::new(
+  name : String,
+  order : Double,
+  text : PromptText,
+) -> PromptContext {
+  { name, order, text, }
+}
+
+///|
+/// One section of an assembly: `PromptSection` with its text resolved.
+/// Source: `index.ts:89-96` `AssembledSection`.
+pub(all) struct AssembledSection {
+  /// The contributing section's unique name.
+  name : String
+  /// The resolved (but not yet interpolated) section text.
+  text : String
+  /// Whether to interpolate prompt variables. `None` defaults to yes.
+  interpolate : Bool?
+}
+
+///|
+/// One resolved dynamic context contribution.
+/// Source: `index.ts:99-104` `AssembledContext`.
+pub(all) struct AssembledContext {
+  /// The contributing context's unique name.
+  name : String
+  /// The resolved text before variable interpolation.
+  text : String
+}
+
+///|
+/// Tool schemas visible in one assembly and their pre-restriction name set.
+/// Source: `index.ts:107-112` `ToolProviderResult`.
+pub(all) struct ToolProviderResult {
+  /// The schemas this provider contributes to THIS assembly.
+  schemas : Array[@llm.ToolSchema]
+  /// The pre-restriction name universe for config validation. `None` defaults
+  /// to the schemas' own names.
+  known_names : Array[String]?
+}
+
+///|
+/// Build a provider result; `known_names` defaults to absent.
+/// Source: `index.ts:107-112`.
+pub fn ToolProviderResult::new(
+  schemas : Array[@llm.ToolSchema],
+  known_names? : Array[String],
+) -> ToolProviderResult {
+  { schemas, known_names, }
+}
+
+///|
+/// One assembled model input, in canonical order and still uninterpolated.
+/// Source: `index.ts:118-123` `PromptAssembly`. TS keeps this merge-extensible
+/// for the same reason `AssembleContext` is; the fields a waterfall listener
+/// adds are the ones already here, so no extension slot is needed.
+pub(all) struct PromptAssembly {
+  sections : Array[AssembledSection]
+  contexts : Array[AssembledContext]
+  tools : Array[@llm.ToolSchema]
+  /// Registered variables. `Some(value)` is the value for this assembly;
+  /// `None` is "registered, but no value here", which rendering a reference to
+  /// it then rejects. An absent key is an unregistered name.
+  variables : Map[String, String?]
+}
+
+///|
+/// Build an empty assembly.
+/// Source: `index.ts:373` — the shape a short-circuiting listener returns.
+pub fn PromptAssembly::empty() -> PromptAssembly {
+  { sections: [], contexts: [], tools: [], variables: Map([]), }
+}
+
+///|
+/// Plugin config: the deployment-authored fragment of the system prompt.
+/// Source: `index.ts:248-269` `Config` plus the schemastery defaults at
+/// `:407-414`. TS omits `toolOrder` to mean lexicographic order; `None` is that
+/// omission (an explicit empty list is *not* the same — it lacks the rest
+/// marker and is rejected at load).
+pub(all) struct PromptConfig {
+  /// Include the fixed DeepSeek Harness identity before the deployment persona.
+  include_harness_identity : Bool
+  /// Include dynamic runtime-context snapshots in model history.
+  include_runtime_context : Bool
+  /// Deployment-wide persona prefix template before first-party guidance.
+  persona_prefix : String
+  /// Persona suffix template after first-party guidance.
+  persona_suffix : String
+  /// Model-facing tool names in order, with `tool_order_rest` exactly once.
+  tool_order : Array[String]?
+}
+
+///|
+/// The schema defaults: both inclusions on, both personas empty, no tool order.
+/// Source: `index.ts:407-414` — `Config` as the plugin loads it with no input.
+pub fn PromptConfig::new() -> PromptConfig {
+  {
+    include_harness_identity: true,
+    include_runtime_context: true,
+    persona_prefix: "",
+    persona_suffix: "",
+    tool_order: None,
+  }
+}
+
+///|
+/// Whether an order is finite — neither NaN nor an infinity.
+/// Source: `index.ts:456` `Number.isFinite(section.order)`.
+pub fn is_finite_order(order : Double) -> Bool {
+  !order.is_nan() && !order.is_inf()
+}
+
+///|
+/// Code-unit name comparison — locale-independent, so the order is identical
+/// on every machine.
+/// Source: `index.ts:233-235` `compareNames` — `a < b ? -1 : a > b ? 1 : 0`.
+///
+/// This is written out rather than using MoonBit's `<` on `String`, because the
+/// two orders differ: MoonBit compares by length first and only then
+/// code-unit-wise, so `"zulu" < "alpha"` holds there while JS — and therefore
+/// the TS original — puts `"alpha"` first. The spec pins the JS answer
+/// (`system-prompt.spec.ts:188-195`, `tool-order.spec.ts:27`), so the scan is
+/// explicit: compare unit by unit, and a proper prefix sorts first.
+pub fn compare_names(left : String, right : String) -> Int {
+  let left_length = left.length()
+  let right_length = right.length()
+  let shared = if left_length < right_length {
+    left_length
+  } else {
+    right_length
+  }
+  let mut index = 0
+  while index < shared {
+    let left_unit = left[index].to_int()
+    let right_unit = right[index].to_int()
+    if left_unit != right_unit {
+      return if left_unit < right_unit { -1 } else { 1 }
+    }
+    index = index + 1
+  }
+  if left_length < right_length {
+    -1
+  } else if left_length > right_length {
+    1
+  } else {
+    0
+  }
+}
+
+///|
+/// Order sections by their explicit placement, then deterministically by name.
+/// Source: `index.ts:238-240` `comparePromptSections`.
+fn compare_prompt_sections(left : PromptSection, right : PromptSection) -> Int {
+  let by_order = compare_doubles(left.order, right.order)
+  if by_order != 0 {
+    by_order
+  } else {
+    compare_names(left.name, right.name)
+  }
+}
+
+///|
+/// Three-way comparison of two orders.
+/// Source: `index.ts:239` — `a.order - b.order` read as a sign.
+fn compare_doubles(left : Double, right : Double) -> Int {
+  if left < right {
+    -1
+  } else if left > right {
+    1
+  } else {
+    0
+  }
+}
+
+///|
+/// Sort a copy of `array` by `compare`, keeping the relative order of equal
+/// elements. Insertion sort is enough for the handful of entries one assembly
+/// holds, and it states the stability the TS call sites take from ES2019
+/// (`index.ts:221`, `:227`, `:617`).
+pub fn[T] stable_sort_by(array : Array[T], compare : (T, T) -> Int) -> Array[T] {
+  let sorted : Array[T] = []
+  for item in array {
+    let mut index = sorted.length()
+    while index > 0 && compare(sorted[index - 1], item) > 0 {
+      index = index - 1
+    }
+    sorted.insert(index, item)
+  }
+  sorted
+}
+
+///|
+/// Validate duplicate names and the required `tool_order_rest` marker.
+/// Registered names are checked later, at assembly, because plugins have not
+/// loaded yet.
+/// Source: `index.ts:198-209` `validateToolOrder`.
+pub fn validate_tool_order(
+  tool_order : Array[String]?,
+) -> Result[Array[String]?, String] {
+  match tool_order {
+    None => Ok(None)
+    Some(names) => {
+      let seen : Map[String, Unit] = Map([])
+      for name in names {
+        if seen.contains(name) {
+          return Err("toolOrder lists \"" + name + "\" more than once")
+        }
+        seen[name] = ()
+      }
+      if !seen.contains(tool_order_rest) {
+        return Err(
+          "toolOrder must contain the \"" +
+          tool_order_rest +
+          "\" rest entry (where unlisted tools are inserted)",
+        )
+      }
+      Ok(Some(names))
+    }
+  }
+}
+
+///|
+/// Apply the configured tool order, inserting unlisted tools lexicographically
+/// at `tool_order_rest`. Unknown configured names fail; known but restricted
+/// names may be absent.
+/// Source: `index.ts:216-230` `orderTools`.
+pub fn order_tools(
+  tools : Array[@llm.ToolSchema],
+  tool_order : Array[String]?,
+  known_names : Map[String, Unit],
+) -> Result[Array[@llm.ToolSchema], String] {
+  let mut reserved = false
+  for tool in tools {
+    if tool.name == tool_order_rest {
+      reserved = true
+    }
+  }
+  if reserved {
+    return Err(
+      "tool provider returned reserved tool name \"" +
+      tool_order_rest +
+      "\" (reserved for toolOrder's rest entry)",
+    )
+  }
+  let names = match tool_order {
+    None => return Ok(stable_sort_by(tools, compare_tool_names))
+    Some(names) => names
+  }
+  let unknown : Array[String] = []
+  for name in names {
+    if name != tool_order_rest && !known_names.contains(name) {
+      unknown.push(name)
+    }
+  }
+  if unknown.length() > 0 {
+    let quoted : Array[String] = []
+    for name in unknown {
+      quoted.push("\"" + name + "\"")
+    }
+    let sorted_known = known_names.keys().to_array()
+    let sorted_known = stable_sort_by(sorted_known, compare_names)
+    return Err(
+      "toolOrder lists unregistered tool" +
+      (if unknown.length() > 1 { "s " } else { " " }) +
+      quoted.join(", ") +
+      "; known tools: " +
+      (if sorted_known.length() > 0 {
+        sorted_known.join(", ")
+      } else {
+        "(none)"
+      }),
+    )
+  }
+  let listed : Map[String, Unit] = Map([])
+  for name in names {
+    listed[name] = ()
+  }
+  let rest : Array[@llm.ToolSchema] = []
+  for tool in tools {
+    if !listed.contains(tool.name) {
+      rest.push(tool)
+    }
+  }
+  let rest = stable_sort_by(rest, compare_tool_names)
+  let ordered : Array[@llm.ToolSchema] = []
+  for name in names {
+    if name == tool_order_rest {
+      ordered.append(rest)
+    } else {
+      for tool in tools {
+        if tool.name == name {
+          ordered.push(tool)
+        }
+      }
+    }
+  }
+  Ok(ordered)
+}
+
+///|
+/// Order tool schemas lexicographically by name.
+/// Source: `index.ts:243-245` `compareToolNames`.
+fn compare_tool_names(left : @llm.ToolSchema, right : @llm.ToolSchema) -> Int {
+  compare_names(left.name, right.name)
+}

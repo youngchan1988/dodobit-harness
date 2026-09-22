@@ -1,0 +1,11 @@
+import {
+  "moonbitlang/core/double",
+  "username/dodobit-harness/cordis",
+  "username/dodobit-harness/llm",
+  "username/dodobit-harness/scope",
+  "username/dodobit-harness/util",
+}
+
+import {
+  "username/dodobit-harness/system-prompt" @system_prompt,
+} for "test"
