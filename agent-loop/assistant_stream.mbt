@@ -133,10 +133,7 @@ pub fn AssistantStreamAttempt::push(
   self : AssistantStreamAttempt,
   chunk : @llm.StreamChunk,
 ) -> Unit {
-  let timed = self.accumulator.push({
-    time: (self.clock)(),
-    chunk,
-  })
+  let timed = self.accumulator.push({ time: (self.clock)(), chunk, })
   self.assembler.push(timed.chunk)
   let index = self.index
   self.index = self.index + 1

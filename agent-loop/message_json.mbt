@@ -123,9 +123,7 @@ fn bool_field(fields : Map[String, Json], key : String) -> Bool {
 /// `llm/types.mbt` because the TS reference type comes from
 /// `@deepseek-ai/dsh-attachment`, which is not ported — the same call
 /// `tools/fixture.mbt` made.
-pub fn image_attachment_to_json(
-  attachment : @llm.ImageAttachmentRef,
-) -> Json {
+pub fn image_attachment_to_json(attachment : @llm.ImageAttachmentRef) -> Json {
   let fields : Map[String, Json] = Map([])
   fields["attachment_id"] = Json::string(attachment.attachment_id)
   fields["media_type"] = Json::string(
@@ -143,9 +141,7 @@ pub fn image_attachment_to_json(
 
 ///|
 /// Read one image attachment reference back out of JSON.
-pub fn image_attachment_from_json(
-  value : Json,
-) -> @llm.ImageAttachmentRef? {
+pub fn image_attachment_from_json(value : Json) -> @llm.ImageAttachmentRef? {
   match as_object(value) {
     None => None
     Some(fields) => {
@@ -269,9 +265,13 @@ pub fn content_block_from_json(value : Json) -> @llm.ContentBlock? {
         Some(tag) =>
           match tag {
             "text" =>
-              fields.get("text").bind(as_string).map(text => @llm.Text({ text, }))
+              fields
+              .get("text")
+              .bind(as_string)
+              .map(text => @llm.Text({ text, }))
             "reasoning" =>
-              fields.get("text")
+              fields
+              .get("text")
               .bind(as_string)
               .map(text => @llm.Reasoning({ text, }))
             "image" =>
@@ -291,11 +291,12 @@ pub fn content_block_from_json(value : Json) -> @llm.ContentBlock? {
                 Some(attachment) => Some(@llm.File({ attachment, }))
               }
             "tool-call" =>
-              match (
-                fields.get("id").bind(as_string),
-                fields.get("name").bind(as_string),
-                fields.get("arguments").bind(as_string),
-              ) {
+              match
+                (
+                  fields.get("id").bind(as_string),
+                  fields.get("name").bind(as_string),
+                  fields.get("arguments").bind(as_string),
+                ) {
                 (Some(id), Some(name), Some(arguments)) =>
                   Some(
                     @llm.ToolCall({
@@ -307,10 +308,14 @@ pub fn content_block_from_json(value : Json) -> @llm.ContentBlock? {
                 _ => None
               }
             "tool-result" =>
-              match (
-                fields.get("toolCallId").bind(as_string),
-                fields.get("content").bind(as_array).bind(content_blocks_from_json_list),
-              ) {
+              match
+                (
+                  fields.get("toolCallId").bind(as_string),
+                  fields
+                  .get("content")
+                  .bind(as_array)
+                  .bind(content_blocks_from_json_list),
+                ) {
                 (Some(call_id), Some(content)) =>
                   Some(
                     @llm.ToolResult({
@@ -409,10 +414,11 @@ fn context_form_from_json(fields : Map[String, Json]) -> @llm.ContextForm? {
                   for section in sections {
                     match as_object(section) {
                       Some(entry) =>
-                        match (
-                          entry.get("name").bind(as_string),
-                          entry.get("text").bind(as_string),
-                        ) {
+                        match
+                          (
+                            entry.get("name").bind(as_string),
+                            entry.get("text").bind(as_string),
+                          ) {
                           (Some(name), Some(text)) =>
                             decoded.push({ name, text, })
                           _ => return None
@@ -479,18 +485,20 @@ pub fn message_source_from_json(value : Json) -> @llm.MessageSource? {
           match kind {
             "user" => Some(@llm.User)
             "plugin" =>
-              match (
-                fields.get("plugin").bind(as_string),
-                context_form_from_json(fields),
-              ) {
+              match
+                (
+                  fields.get("plugin").bind(as_string),
+                  context_form_from_json(fields),
+                ) {
                 (Some(plugin), Some(form)) => Some(@llm.Plugin(plugin, form))
                 _ => None
               }
             "model" =>
-              match (
-                fields.get("provider").bind(as_string),
-                fields.get("model").bind(as_string),
-              ) {
+              match
+                (
+                  fields.get("provider").bind(as_string),
+                  fields.get("model").bind(as_string),
+                ) {
                 (Some(provider), Some(model)) =>
                   Some(
                     @llm.Model(
@@ -502,7 +510,8 @@ pub fn message_source_from_json(value : Json) -> @llm.MessageSource? {
                 _ => None
               }
             "tool" =>
-              fields.get("callId")
+              fields
+              .get("callId")
               .bind(as_string)
               .map(call_id => @llm.Tool(@llm.tool_call_id(call_id)))
             _ => None
@@ -550,12 +559,7 @@ pub fn message_from_json(value : Json) -> @llm.Message? {
       let source = fields.get("source").bind(message_source_from_json)
       match (id, role, content, source) {
         (Some(id), Some(role), Some(content), Some(source)) =>
-          Some({
-            id: @llm.message_id(id),
-            role,
-            content,
-            source,
-          })
+          Some({ id: @llm.message_id(id), role, content, source, })
         _ => None
       }
     }
