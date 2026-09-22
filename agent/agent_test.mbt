@@ -37,7 +37,7 @@ test "a composed agent reports its identity, options, session, inbox, and status
 }
 
 ///|
-test "the unattached driver quiesces immediately and runs maintenance inline (runtime-types.ts:183)" {
+test "the unattached driver quiesces immediately and runs maintenance inline (runtime-types.ts:191, :202)" {
   let driver = @agent.AgentDriver::unattached()
   // `when_idle` is the identity and `run_maintenance` runs its task to
   // completion BEFORE returning: the statement after each call is reached only

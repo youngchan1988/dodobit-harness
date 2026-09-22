@@ -165,10 +165,12 @@ test "a nested boundary that disposes an ancestor leaves the scope disposed (age
   let (ctx, registry) = mount()
   let parent = stub_agent(ctx, "parent-disposer")
   let child = stub_agent(ctx, "child-disposer")
-  let returned = registry.with_initiator(parent, fn() raise {
+  // The nested boundary disposes the service while it is still open. The call
+  // must return rather than unwind, and the scope must end up disposed — which
+  // the two assertions below are what actually check.
+  let _ = registry.with_initiator(parent, fn() raise {
     registry.with_initiator(child, fn() { ctx.dispose() })
   })
-  assert_eq(returned, ())
   assert_eq(
     scope_rejection(fn() raise { let _ = registry.current_initiator() }),
     "agent initiator scope is disposed",

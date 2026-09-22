@@ -21,8 +21,12 @@
 //        than testable at run time: `AgentDriver.cancel` takes
 //        `@session.AgentCancelCause`, the same closed enum the session package
 //        declares, so a caller cannot pass a different cause at all. The
-//        runtime half of the seam — that an unattached driver accepts the cause
-//        and the options and returns — is exercised in `agent_test.mbt`.
+//        runtime half of the seam — that an agent built with a driver record
+//        accepts the cause and the options and returns — is exercised in
+//        `registration_test.mbt` ("the driver record of a composed agent is the
+//        one it was built with"). Note that `agent_test.mbt` deliberately does
+//        NOT call it: its unattached-driver case states why the five loop-owned
+//        action seams have no observable to assert against there.
 //   :348 `canonicalizes an already traced Service before tracing it for the
 //        caller` — the delivered `Service` carries no tracker to defeat, and
 //        the caller's context is handed to the factory explicitly
