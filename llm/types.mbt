@@ -47,17 +47,8 @@ pub(all) struct FileAttachmentRef {
   bytes : Int
 } derive(Eq, Debug)
 
-///|
-/// Stable identity carried by one message across inbox, log, and
-/// model-request boundaries. TS brands this as `MessageId`; the brand is
-/// erased here (plain `String`) — see the mapping table in the port plan.
-pub type MessageId = String
-
-///|
-/// Correlates a model-issued tool call with its result. Provider-issued for
-/// real adapters; synthesized by mocks and assembler fallbacks.
-/// TS brand: `ToolCallId`.
-pub type ToolCallId = String
+// `MessageId` and `ToolCallId` are owned by `brand.mbt`, which ports
+// `packages/llm/llm/src/brand.ts`; the TS sources declare them there too.
 
 ///|
 /// Plain text visible to the end user.

@@ -3,10 +3,21 @@ package "username/dodobit-harness/llm"
 
 import {
   "moonbitlang/core/debug",
+  "username/dodobit-harness/util",
 }
 
 // Values
 pub const CONTEXT_SUMMARY_MAX_CHARS : Int = 120
+
+pub const CONTEXT_WINDOW_EXCEEDED_CODE : String = "CONTEXT_WINDOW_EXCEEDED"
+
+pub const EMPTY_RESPONSE_CODE : String = "EMPTY_RESPONSE"
+
+pub const IMAGE_OFFLOAD_REQUIRED_CODE : String = "IMAGE_OFFLOAD_REQUIRED"
+
+pub const INVALID_CREDENTIAL_CODE : String = "INVALID_CREDENTIAL"
+
+pub const QUOTA_EXCEEDED_CODE : String = "QUOTA"
 
 pub fn assemble_assistant_stream(Array[AssistantStreamRecord], BlockAssembler) -> BlockAssembler
 
@@ -20,27 +31,35 @@ pub fn assistant_stream_has_visible_text(Array[AssistantStreamRecord]) -> Bool
 
 pub fn bound_context_summary(String) -> String
 
+pub fn call_config_equals(LlmCallConfig, LlmCallConfig) -> Bool
+
 pub fn chunk_has_visible_text(StreamChunk) -> Bool
 
 pub fn content_has_file(Array[ContentBlock]) -> Bool
 
 pub fn content_has_image(Array[ContentBlock]) -> Bool
 
-pub fn create_assistant_message(id~ : String, content~ : Array[ContentBlock], provider~ : String, model~ : String, replay_state? : String?) -> Message
+pub fn create_assistant_message(id~ : @util.Branded[MessageIdTag], content~ : Array[ContentBlock], provider~ : String, model~ : String, replay_state? : String?) -> Message
 
-pub fn create_message(id~ : String, role~ : Role, content~ : Array[ContentBlock], source~ : MessageSource) -> Message
+pub fn create_message(id~ : @util.Branded[MessageIdTag], role~ : Role, content~ : Array[ContentBlock], source~ : MessageSource) -> Message
 
-pub fn create_system_message(id~ : String, text~ : String, plugin~ : String) -> Message
+pub fn create_system_message(id~ : @util.Branded[MessageIdTag], text~ : String, plugin~ : String) -> Message
 
-pub fn create_tool_result_message(id~ : String, input~ : ToolResultMessageInput) -> Message
+pub fn create_tool_result_message(id~ : @util.Branded[MessageIdTag], input~ : ToolResultMessageInput) -> Message
 
-pub fn create_user_message(id~ : String, content~ : Array[ContentBlock], source~ : MessageSource) -> Message
+pub fn create_user_message(id~ : @util.Branded[MessageIdTag], content~ : Array[ContentBlock], source~ : MessageSource) -> Message
+
+pub fn error_chain(Error) -> String
 
 pub fn expand_assistant_stream(Array[AssistantStreamRecord]) -> Array[TimedStreamChunk]
 
 pub fn file_handle_text(FileAttachmentRef, readonly_path? : String?) -> String
 
+pub fn harness_error(String, String, cause? : Error) -> HarnessError
+
 pub fn image_media_type_name(ImageMediaType) -> String
+
+pub fn is_harness_error(Error) -> Bool
 
 pub fn is_token_delta(StreamChunk) -> Bool
 
@@ -50,6 +69,10 @@ pub fn join_assistant_stream_text(Array[AssistantStreamRecord]) -> String
 
 pub fn last_assistant_stream_chunk(Array[AssistantStreamRecord], RawChunkType) -> StreamChunk?
 
+pub fn llm_attempt_id(String) -> @util.Branded[LlmAttemptIdTag]
+
+pub fn message_id(String) -> @util.Branded[MessageIdTag]
+
 pub fn offloaded_image_text(ImageAttachmentRef, access? : ImageAttachmentAccess?) -> String
 
 pub fn project_files_to_text(Array[Message], (FileAttachmentRef) -> String?) -> Array[Message]
@@ -57,6 +80,10 @@ pub fn project_files_to_text(Array[Message], (FileAttachmentRef) -> String?) -> 
 pub fn project_images_for_text_model(Array[Message]) -> Array[Message]
 
 pub fn project_offloaded_images(Array[Message], (ImageAttachmentRef) -> String) -> Array[Message]
+
+pub fn provider_request_id(String) -> @util.Branded[ProviderRequestIdTag]
+
+pub fn reasoning_effort_id(String) -> @util.Branded[ReasoningEffortIdTag]
 
 pub fn request_image_handle_text(ImageAttachmentRef, version_width~ : Int, version_height~ : Int, access? : ImageAttachmentAccess?) -> String
 
@@ -68,7 +95,12 @@ pub fn run_first_visible_time(AssistantStreamRun) -> Int?
 
 pub fn text_only_image_text(ImageAttachmentRef) -> String
 
+pub fn tool_call_id(String) -> @util.Branded[ToolCallIdTag]
+
 // Errors
+pub suberror HarnessError {
+  HarnessError(String, String, Error?)
+}
 
 // Types and methods
 pub struct AssistantStreamAccumulator {
@@ -86,7 +118,7 @@ pub(all) enum AssistantStreamRecord {
 pub(all) enum AssistantStreamRun {
   TextRun(Int, Int, Array[Int], Array[String])
   ReasoningRun(Int, Int, Array[Int], Array[String])
-  ToolCallRun(Int, Int, Array[Int], String, String?, Array[String])
+  ToolCallRun(Int, Int, Array[Int], @util.Branded[ToolCallIdTag], String?, Array[String])
 } derive(Eq, @debug.Debug)
 
 pub struct BlockAssembler {
@@ -95,7 +127,7 @@ pub struct BlockAssembler {
 pub fn BlockAssembler::blocks(Self) -> Array[ContentBlock]
 pub fn BlockAssembler::finish(Self) -> FinishReason
 pub fn BlockAssembler::interrupted_blocks(Self) -> Array[ContentBlock]
-pub fn BlockAssembler::message(Self, id~ : String, source? : MessageSource) -> Message
+pub fn BlockAssembler::message(Self, id~ : @util.Branded[MessageIdTag], source? : MessageSource) -> Message
 pub fn BlockAssembler::new() -> Self
 pub fn BlockAssembler::push(Self, StreamChunk) -> Unit
 pub fn BlockAssembler::replay_state(Self) -> ReplayEnvelope?
@@ -182,6 +214,24 @@ pub(all) enum ImageRepresentation {
   Base64
 } derive(Eq, @debug.Debug)
 
+pub(all) enum LlmAttemptIdTag {
+  LlmAttemptIdTag
+} derive(Eq, @debug.Debug)
+
+pub(all) struct LlmCallConfig {
+  provider : String
+  model : String
+  reasoning_effort : @util.Branded[ReasoningEffortIdTag]?
+  temperature : Double?
+  max_tokens : Int?
+  stop : Array[String]?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct LlmCallConfigAdapterDefaults {
+  reasoning_effort : Bool
+  max_tokens : Bool
+} derive(Eq, @debug.Debug)
+
 pub(all) struct LlmFailure {
   message : String
   code : String
@@ -200,17 +250,25 @@ pub(all) struct LlmImageRequestBudget {
 } derive(Eq, @debug.Debug)
 
 pub(all) struct Message {
-  id : String
+  id : @util.Branded[MessageIdTag]
   role : Role
   content : Array[ContentBlock]
   source : MessageSource
+} derive(Eq, @debug.Debug)
+
+pub(all) enum MessageIdTag {
+  MessageIdTag
 } derive(Eq, @debug.Debug)
 
 pub(all) enum MessageSource {
   User
   Plugin(String, ContextForm)
   Model(String, String, String?)
-  Tool(String)
+  Tool(@util.Branded[ToolCallIdTag])
+} derive(Eq, @debug.Debug)
+
+pub(all) enum ProviderRequestIdTag {
+  ProviderRequestIdTag
 } derive(Eq, @debug.Debug)
 
 pub(all) enum RawChunkType {
@@ -222,6 +280,10 @@ pub(all) enum RawChunkType {
 
 pub(all) struct ReasoningBlock {
   text : String
+} derive(Eq, @debug.Debug)
+
+pub(all) enum ReasoningEffortIdTag {
+  ReasoningEffortIdTag
 } derive(Eq, @debug.Debug)
 
 pub(all) struct ReplayEnvelope {
@@ -239,7 +301,7 @@ pub(all) enum StreamChunk {
   BlockStart(Int, BlockType)
   TextDelta(Int, String)
   ReasoningDelta(Int, String)
-  ToolCallDelta(Int, String, String?, String)
+  ToolCallDelta(Int, @util.Branded[ToolCallIdTag], String?, String)
   BlockEnd(Int, ContentBlock)
   Usage(TokenUsage)
   Finish(FinishReason, ReplayEnvelope?)
@@ -264,19 +326,23 @@ pub(all) struct TokenUsage {
 } derive(Eq, @debug.Debug)
 
 pub(all) struct ToolCallBlock {
-  id : String
+  id : @util.Branded[ToolCallIdTag]
   name : String
   arguments : String
 } derive(Eq, @debug.Debug)
 
+pub(all) enum ToolCallIdTag {
+  ToolCallIdTag
+} derive(Eq, @debug.Debug)
+
 pub(all) struct ToolResultBlock {
-  tool_call_id : String
+  tool_call_id : @util.Branded[ToolCallIdTag]
   content : Array[ContentBlock]
   is_error : Bool
 } derive(Eq, @debug.Debug)
 
 pub(all) struct ToolResultMessageInput {
-  call_id : String
+  call_id : @util.Branded[ToolCallIdTag]
   content : Array[ContentBlock]
   is_error : Bool
 }
@@ -288,8 +354,14 @@ pub(all) struct ToolSchema {
 }
 
 // Type aliases
-pub type MessageId = String
+pub type LlmAttemptId = @util.Branded[LlmAttemptIdTag]
 
-pub type ToolCallId = String
+pub type MessageId = @util.Branded[MessageIdTag]
+
+pub type ProviderRequestId = @util.Branded[ProviderRequestIdTag]
+
+pub type ReasoningEffortId = @util.Branded[ReasoningEffortIdTag]
+
+pub type ToolCallId = @util.Branded[ToolCallIdTag]
 
 // Traits

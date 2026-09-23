@@ -27,7 +27,11 @@ fn plugin_source() -> @llm.MessageSource {
 
 ///|
 fn user_message(content : Array[@llm.ContentBlock]) -> @llm.Message {
-  @llm.create_user_message(id="m", content~, source=plugin_source())
+  @llm.create_user_message(
+    id=@llm.message_id("m"),
+    content~,
+    source=plugin_source(),
+  )
 }
 
 ///|
@@ -42,15 +46,15 @@ test "required_image_offload visits image occurrences at every tool-result depth
     @llm.Text({ text: "before", }),
     image_block(1),
     @llm.ToolResult({
-      tool_call_id: "shot",
+      tool_call_id: @llm.tool_call_id("shot"),
       content: [
         @llm.Text({ text: "x", }),
         image_block(2),
         @llm.ToolResult({
-          tool_call_id: "nested",
+          tool_call_id: @llm.tool_call_id("nested"),
           content: [
             @llm.ToolResult({
-              tool_call_id: "deep",
+              tool_call_id: @llm.tool_call_id("deep"),
               content: [image_block(4)],
               is_error: false,
             }),
@@ -92,7 +96,7 @@ test "project_offloaded_images replaces marked top-level and nested occurrences"
   let messages = [
     user_message([
       @llm.ToolResult({
-        tool_call_id: "shot",
+        tool_call_id: @llm.tool_call_id("shot"),
         content: [image_block(3, offloaded=true)],
         is_error: false,
       }),
@@ -104,7 +108,7 @@ test "project_offloaded_images replaces marked top-level and nested occurrences"
   })
   assert_eq(projected[0].content, [
     @llm.ToolResult({
-      tool_call_id: "shot",
+      tool_call_id: @llm.tool_call_id("shot"),
       content: [@llm.Text({ text: "[omitted]:3", })],
       is_error: false,
     }),
@@ -120,7 +124,7 @@ test "project_offloaded_images replaces marked top-level and nested occurrences"
 ///|
 test "project_offloaded_images keeps unchanged nested content while replacing a later occurrence" {
   let nested = @llm.ToolResult({
-    tool_call_id: "text-only",
+    tool_call_id: @llm.tool_call_id("text-only"),
     content: [@llm.Text({ text: "kept", })],
     is_error: false,
   })
@@ -265,7 +269,7 @@ test "text_only_image_text is deterministic per attachment id" {
 ///|
 test "project_images_for_text_model replaces direct and nested images and keeps the rest" {
   let nested = @llm.ToolResult({
-    tool_call_id: "shot",
+    tool_call_id: @llm.tool_call_id("shot"),
     content: [image_block(2)],
     is_error: false,
   })
@@ -281,7 +285,7 @@ test "project_images_for_text_model replaces direct and nested images and keeps 
   ])
   assert_eq(projected[1].content, [
     @llm.ToolResult({
-      tool_call_id: "shot",
+      tool_call_id: @llm.tool_call_id("shot"),
       content: [@llm.Text({ text: omitted, })],
       is_error: false,
     }),
@@ -297,7 +301,7 @@ test "content_has_file detects file blocks at the top level and inside nested to
   assert_true(@llm.content_has_file(top_level))
   let nested = [
     @llm.ToolResult({
-      tool_call_id: "t",
+      tool_call_id: @llm.tool_call_id("t"),
       content: [
         @llm.Text({ text: "x", }),
         @llm.File({ attachment: file_ref(), }),
@@ -391,11 +395,15 @@ test "bound_context_summary keeps short accounts and ellipsizes long ones" {
 
 ///|
 test "create_system_message records empty prompt as no content blocks" {
-  let empty = @llm.create_system_message(id="s1", text="", plugin="test")
+  let empty = @llm.create_system_message(
+    id=@llm.message_id("s1"),
+    text="",
+    plugin="test",
+  )
   assert_eq(empty.role, @llm.System)
   assert_eq(empty.content, [])
   let rendered = @llm.create_system_message(
-    id="s2",
+    id=@llm.message_id("s2"),
     text="You are helpful.",
     plugin="test",
   )
@@ -405,16 +413,16 @@ test "create_system_message records empty prompt as no content blocks" {
 
 ///|
 test "create_tool_result_message carries call correlation in content and source" {
-  let message = @llm.create_tool_result_message(id="r1", input={
-    call_id: "call-1",
+  let message = @llm.create_tool_result_message(id=@llm.message_id("r1"), input={
+    call_id: @llm.tool_call_id("call-1"),
     content: [@llm.Text({ text: "result", })],
     is_error: true,
   })
   assert_eq(message.role, @llm.User)
-  assert_eq(message.source, @llm.Tool("call-1"))
+  assert_eq(message.source, @llm.Tool(@llm.tool_call_id("call-1")))
   assert_eq(message.content, [
     @llm.ToolResult({
-      tool_call_id: "call-1",
+      tool_call_id: @llm.tool_call_id("call-1"),
       content: [@llm.Text({ text: "result", })],
       is_error: true,
     }),
@@ -425,7 +433,7 @@ test "create_tool_result_message carries call correlation in content and source"
 test "create_message copies the content array so caller mutation cannot leak in" {
   let content : Array[@llm.ContentBlock] = [@llm.Text({ text: "before", })]
   let message = @llm.create_message(
-    id="m1",
+    id=@llm.message_id("m1"),
     role=@llm.User,
     content~,
     source=plugin_source(),
@@ -437,7 +445,7 @@ test "create_message copies the content array so caller mutation cannot leak in"
 ///|
 test "create_assistant_message stores provider route and replay state on the model source" {
   let message = @llm.create_assistant_message(
-    id="a1",
+    id=@llm.message_id("a1"),
     content=[@llm.Text({ text: "hello", })],
     provider="deepseek",
     model="deepseek-chat",
@@ -452,7 +460,7 @@ test "create_assistant_message stores provider route and replay state on the mod
     ),
   )
   let bare = @llm.create_assistant_message(
-    id="a2",
+    id=@llm.message_id("a2"),
     content=[],
     provider="deepseek",
     model="deepseek-chat",

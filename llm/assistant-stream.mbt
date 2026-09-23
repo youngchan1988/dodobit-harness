@@ -230,7 +230,7 @@ pub fn AssistantStreamAccumulator::push(
       self.push_delta(previous, index, ReasoningK, value.time, text, timed)
     ToolCallDelta(index, id, name, arguments_delta) => {
       // A call with no identity is not packable; it is retained raw.
-      if id == "" || name == Some("") {
+      if id.value == "" || name == Some("") {
         self.records.push(Raw(value.time, value.chunk))
         return timed
       }
@@ -351,7 +351,7 @@ pub fn AssistantStreamAccumulator::snapshot(
                   state.time0,
                   state.index,
                   dt,
-                  state.tool_call_id.unwrap_or(""),
+                  state.tool_call_id.unwrap_or(tool_call_id("")),
                   state.name,
                   fragments,
                 ),

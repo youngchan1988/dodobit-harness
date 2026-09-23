@@ -1,0 +1,142 @@
+// Harness error base with a stable machine-routable code and chained cause.
+// Package errors extend it so tool results and replay can retain failure class.
+//
+// Ported from deepseek-harness `packages/llm/llm/src/error.ts` (172 lines).
+//
+// Deviations from the TS source, all deliberate:
+// - `HarnessError extends Error` becomes a `suberror` with a positional
+//   payload `(message, code, cause)`. A MoonBit `suberror` is the type that can
+//   be `raise`d and caught, which is what an `Error` subclass is for in TS; the
+//   payload is positional because MoonBit rejects named fields in a suberror
+//   variant. Read it by matching, as `error_chain` and `is_harness_error` do.
+// - The TS class also carries `name`, set from `new.target.name` so a subclass
+//   reports its own constructor name and an empty `message` renders as the
+//   name instead of as nothing. MoonBit has no subclassing, so there is no name
+//   to inherit: a failure with an empty message renders as an empty string.
+// - `errorChain` takes `Error` rather than `unknown`. `unknown` is the type of
+//   a JavaScript `catch` binding, which can hold anything; a MoonBit `raise` can
+//   only carry an `Error`, so the branches that inspect a non-`Error` object for
+//   a `message` property have no counterpart. Its `AggregateError` rendering and
+//   its `Set`-based cycle guard go the same way: a MoonBit `Error` is immutable
+//   and cannot contain itself, and there is no aggregate error type. A raised
+//   value outside this module's vocabulary also has no message to read, so it
+//   renders through `Error::to_string` — MoonBit's own form for the value.
+// - `isContextWindowExceededError` and `isQuotaExceededError` are NOT ported.
+//   Both are regular-expression classifiers over provider error text; neither
+//   `moonbitlang/core` nor `moonbitlang/x` ships a regular-expression engine, and
+//   the only callers are the adapter and retry-policy modules that this stage
+//   excludes as the llm-streaming subsystem. Porting them means porting a
+//   regular-expression engine first, so they belong with their callers; their
+//   acceptance cases are `tests/service.spec.ts:105-135`.
+
+///|
+/// Base error for all harness failures.
+///
+/// Carries a `code` (stable, programmatic — e.g. `NO_ADAPTER`, `INVALID_ARGS`,
+/// `INVARIANT`) distinct from the human-readable message, and chains a cause.
+/// Source: `error.ts:13` `HarnessError`.
+pub suberror HarnessError {
+  /// `(message, code, cause)` — route on the code, never by parsing the message.
+  HarnessError(String, String, Error?)
+}
+
+///|
+/// Build one harness failure.
+///
+/// Source: `error.ts:17` `new HarnessError(message, code, options)`. MoonBit
+/// makes a `suberror` variant constructible only inside its own package, so this
+/// is how a caller elsewhere mints one; `raise harness_error(...)` is the TS
+/// `throw new HarnessError(...)`.
+pub fn harness_error(
+  message : String,
+  code : String,
+  cause? : Error,
+) -> HarnessError {
+  HarnessError(message, code, cause)
+}
+
+///|
+/// Canonical provider-neutral code for a model request rejected because its
+/// context window was exceeded. Source: `error.ts:25`
+/// `CONTEXT_WINDOW_EXCEEDED_CODE`.
+pub const CONTEXT_WINDOW_EXCEEDED_CODE : String = "CONTEXT_WINDOW_EXCEEDED"
+
+///|
+/// Canonical provider-neutral code for an exhausted account quota or balance.
+/// Source: `error.ts:28` `QUOTA_EXCEEDED_CODE`.
+pub const QUOTA_EXCEEDED_CODE : String = "QUOTA"
+
+///|
+/// Canonical provider-neutral code for a response that completed normally but
+/// carried no content blocks at all.
+///
+/// Providers occasionally emit a degenerate completion (a terminal stop with
+/// zero output); adapters classify it as this failure instead of yielding an
+/// empty assistant message, because an empty message silently ends the turn
+/// with nothing for the user or the loop to act on. The attempt produced
+/// nothing durable, so retry policy treats it as safe to repeat.
+/// Source: `error.ts:39` `EMPTY_RESPONSE_CODE`.
+pub const EMPTY_RESPONSE_CODE : String = "EMPTY_RESPONSE"
+
+///|
+/// Canonical provider-neutral code for a credential that was supplied but
+/// cannot be used — malformed rather than absent.
+///
+/// Distinct from a missing credential because the fix differs: correct the
+/// stored value rather than supply one. Deliberately outside the default
+/// retryable set — a malformed credential fails identically on every attempt.
+/// Source: `error.ts:48` `INVALID_CREDENTIAL_CODE`.
+pub const INVALID_CREDENTIAL_CODE : String = "INVALID_CREDENTIAL"
+
+///|
+/// Canonical code for a request an image-capable route cannot send until more
+/// of its images are offloaded.
+///
+/// The failure's `offload_images` names how many more of the oldest retained
+/// occurrences must be offloaded before the agent or summarizer retries with
+/// freshly derived input. Source: `error.ts:172` `IMAGE_OFFLOAD_REQUIRED_CODE`.
+pub const IMAGE_OFFLOAD_REQUIRED_CODE : String = "IMAGE_OFFLOAD_REQUIRED"
+
+///|
+/// Narrow an arbitrary raised value to a `HarnessError`.
+///
+/// Source: `error.ts:161` `isHarnessError`. The TS function is an `instanceof`
+/// at a runtime boundary; the port matches the suberror, which is the same test
+/// for the only value a `raise` can carry.
+pub fn is_harness_error(value : Error) -> Bool {
+  match value {
+    HarnessError(_, _, _) => true
+    _ => false
+  }
+}
+
+///|
+/// Render a raised value with its full cause chain, so a transport wrapper
+/// surfaces the underlying failure instead of masking it.
+///
+/// Diagnostic-surface rendering only (messages, notices, logs) — never parse
+/// the result; route on `HarnessError`'s code. Source: `error.ts:114`
+/// `errorChain`: the outermost message first, each cause appended with `": "`,
+/// skipped when it repeats the wrapper message verbatim.
+pub fn error_chain(value : Error) -> String {
+  match value {
+    HarnessError(message, _, cause) => {
+      let inner = match cause {
+        Some(raised) => error_chain(raised)
+        None => ""
+      }
+      // Wrappers like `HarnessError(String(value), code, { cause: value })`
+      // repeat their cause verbatim; rendering it again would only add noise.
+      if inner == "" || inner == message {
+        message
+      } else {
+        "\{message}: \{inner}"
+      }
+    }
+    // `Error::to_string` renders the constructor form (`Failure(plain failure)`),
+    // which is the label this function's TS counterpart reads the message out
+    // of. Take the message itself.
+    Failure(message) => message
+    _ => value.to_string()
+  }
+}
