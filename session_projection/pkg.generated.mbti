@@ -1,0 +1,84 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "username/dodobit-harness/session_projection"
+
+import {
+  "username/dodobit-harness/cordis",
+  "username/dodobit-harness/session",
+  "username/dodobit-harness/util",
+}
+
+// Values
+pub fn cursor_before(@util.BrandedNumber[@session.SessionLogOffsetTag]) -> @session.SessionSeqCursor
+
+pub fn cursor_index(@session.SessionSeqCursor) -> Int
+
+pub fn json_identity(Json, Json) -> Bool
+
+pub let session_projections_service : String
+
+// Errors
+pub(all) suberror ProjectionError {
+  Rejected(String)
+}
+pub fn ProjectionError::message(Self) -> String
+
+// Types and methods
+pub(all) struct ProjectionCheckpointRow {
+  ver : Int
+  seq : @session.SessionSeqCursor
+  val : Json
+}
+pub fn ProjectionCheckpointRow::new(Int, @session.SessionSeqCursor, Json) -> Self
+
+pub(all) struct ProjectionDefinition {
+  key : String
+  state_schema : (Json) -> Result[Unit, String]
+  init : (@session.SessionHeader, @util.BrandedNumber[@session.SessionLogOffsetTag]) -> Json
+  apply : (Json, @session.SessionEvent) -> Json
+  wire : ProjectionWire?
+  state_version : Int
+}
+pub fn ProjectionDefinition::new(String, (Json) -> Result[Unit, String], (@session.SessionHeader, @util.BrandedNumber[@session.SessionLogOffsetTag]) -> Json, (Json, @session.SessionEvent) -> Json, wire? : ProjectionWire, state_version~ : Int) -> Self
+
+pub(all) struct ProjectionRestore {
+  snapshot : ProjectionSnapshot
+  checkpoint : Map[String, ProjectionCheckpointRow]
+}
+pub fn ProjectionRestore::new(ProjectionSnapshot, Map[String, ProjectionCheckpointRow]) -> Self
+
+pub(all) struct ProjectionSnapshot {
+  as_of_seq : @session.SessionSeqCursor
+  values : Map[String, Json]
+}
+pub fn ProjectionSnapshot::new(@session.SessionSeqCursor, Map[String, Json]) -> Self
+
+pub(all) struct ProjectionWire {
+  view_schema : (Json) -> Result[Unit, String]
+  view : (Json) -> Json
+}
+pub fn ProjectionWire::new((Json) -> Result[Unit, String], (Json) -> Json) -> Self
+
+pub struct SessionProjectionRegistry[V] {
+  // private fields
+}
+pub fn[V] SessionProjectionRegistry::at(Self[V], @cordis.Context[V]) -> Self[V]
+pub fn[V] SessionProjectionRegistry::cached_snapshot(Self[V], @session.Session, keys? : Array[String]) -> ProjectionSnapshot? raise ProjectionError
+pub fn[V] SessionProjectionRegistry::checkpoint(Self[V], @session.Session) -> Map[String, ProjectionCheckpointRow] raise ProjectionError
+pub fn[V] SessionProjectionRegistry::from_context(@cordis.Context[V], (V) -> Self[V]?) -> Self[V]?
+pub fn[V] SessionProjectionRegistry::hydrate(Self[V], @session.Session, Map[String, ProjectionCheckpointRow], Array[@session.SessionEvent], @util.BrandedNumber[@session.SessionLogOffsetTag]) -> ProjectionSnapshot raise ProjectionError
+pub fn[V] SessionProjectionRegistry::new(@cordis.Context[V], @session.SessionStore) -> Self[V]
+pub fn[V] SessionProjectionRegistry::on_changed(Self[V], (@session.Session, String, Json, @util.BrandedNumber[@session.SessionSeqTag]) -> Unit) -> () -> Unit
+pub fn[V] SessionProjectionRegistry::register(Self[V], ProjectionDefinition) -> (() -> Unit) raise ProjectionError
+pub fn[V] SessionProjectionRegistry::register_service(Self[V], (Self[V]) -> V) -> Result[() -> Unit, @cordis.RegistryError]
+pub fn[V] SessionProjectionRegistry::restore(Self[V], Map[String, ProjectionCheckpointRow], Array[@session.SessionEvent], @util.BrandedNumber[@session.SessionLogOffsetTag], @session.SessionHeader, @util.BrandedNumber[@session.SessionLogOffsetTag]) -> ProjectionRestore raise ProjectionError
+pub fn[V] SessionProjectionRegistry::restore_floor(Self[V], Map[String, ProjectionCheckpointRow]) -> @util.BrandedNumber[@session.SessionLogOffsetTag]?
+pub fn[V] SessionProjectionRegistry::snapshot(Self[V], @session.Session, keys? : Array[String]) -> ProjectionSnapshot raise ProjectionError
+pub fn[V] SessionProjectionRegistry::state_of(Self[V], @session.Session, String) -> Json? raise ProjectionError
+pub fn[V] SessionProjectionRegistry::view_checkpoint(Self[V], Map[String, ProjectionCheckpointRow], keys? : Array[String]) -> Map[String, Json] raise ProjectionError
+
+// Type aliases
+pub type ProjectionChangeListener = (@session.Session, String, Json, @util.BrandedNumber[@session.SessionSeqTag]) -> Unit
+
+pub type ProjectionCheckpoint = Map[String, ProjectionCheckpointRow]
+
+// Traits
