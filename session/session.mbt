@@ -238,6 +238,7 @@ fn session_event_data_type(data : SessionEventData) -> String {
     RequestHeader(_) => "request/header"
     RequestContextRecord(_) => "request/context"
     SessionEndSeed(_) => "session/end-seed"
+    AgentInboxSpliced(_) => "agent/inbox/spliced"
     Extension(name, _) => name
   }
 }
@@ -480,6 +481,10 @@ fn copy_event_data(data : SessionEventData) -> SessionEventData {
       RequestHeader({ ..data, header: copy_epoch_header(data.header), })
     RequestContextRecord(data) => RequestContextRecord(data)
     SessionEndSeed(data) => SessionEndSeed(data)
+    // The inserted messages are the caller's own values, so the copy detaches
+    // them the same way every other message-bearing payload does.
+    AgentInboxSpliced(data) =>
+      AgentInboxSpliced({ ..data, inserted: data.inserted.map(copy_message), })
     Extension(name, value) => Extension(name, copy_json(value))
   }
 }
