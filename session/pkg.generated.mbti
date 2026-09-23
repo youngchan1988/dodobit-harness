@@ -3,21 +3,423 @@ package "username/dodobit-harness/session"
 
 import {
   "moonbitlang/core/debug",
+  "username/dodobit-harness/llm",
+  "username/dodobit-harness/util",
 }
 
 // Values
+pub const SESSION_FORMAT_VERSION : Int = 3
+
+pub const TOOL_NOT_STARTED : String = "TOOL_NOT_STARTED"
+
+pub const TOOL_OUTCOME_UNKNOWN : String = "TOOL_OUTCOME_UNKNOWN"
+
+pub fn adopt_session_event(SessionEvent) -> SessionEvent raise SessionError
+
+pub fn canonical_header(EpochHeader) -> EpochHeader
+
 pub fn decode_seq_ranges(Array[EncodedSeq], max_entries? : Int) -> Result[Array[Int], String]
+
+pub fn default_session_clock() -> Int64
+
+pub fn derive_event_message(SessionEvent, projected_messages? : Map[@util.BrandedNumber[SessionSeqTag], @llm.Message]) -> @llm.Message?
 
 pub fn encode_seq_ranges(Array[Int]) -> Array[EncodedSeq]
 
+pub fn fold_request_header(Array[SessionEvent], from? : EpochHeader) -> EpochHeader?
+
+pub fn fold_surface(Array[SessionEvent], projections? : Array[&SessionMessageProjection]) -> Result[SurfaceFoldResult, SessionSurfaceError]
+
+pub fn header_equals(EpochHeader, EpochHeader) -> Bool
+
+pub fn interrupted_turn_closers(Array[SessionEvent]) -> Array[SessionEvent]
+
+pub fn is_append_surface_event(SessionEvent) -> Bool
+
+pub fn is_known_session_event_type(String) -> Bool
+
+pub fn is_replacement_surface_event(SessionEvent) -> Bool
+
+pub fn is_surface_eligible_type(String) -> Bool
+
+pub fn is_surface_event(SessionEvent) -> Bool
+
+pub fn is_surface_event_type(String) -> Bool
+
+pub fn known_session_event_types() -> Array[String]
+
+pub fn message_projection_event_types() -> Array[String]
+
+pub fn requires_message_projection(String) -> Bool
+
+pub fn same_tool_schema(@llm.ToolSchema, @llm.ToolSchema) -> Bool
+
+pub fn session_id(String) -> @util.Branded[SessionIdTag]
+
+pub fn session_log_offset(Int) -> Result[@util.BrandedNumber[SessionLogOffsetTag], String]
+
+pub fn session_seq(Int) -> Result[@util.BrandedNumber[SessionSeqTag], String]
+
+pub fn snapshot_session_event(SessionEvent) -> SessionEvent raise SessionError
+
+pub fn validate_session_event_data(SessionEvent, String) -> Result[Unit, SessionSurfaceError]
+
+pub fn validate_surface_metadata(SessionEvent) -> Result[SurfaceOp?, SessionSurfaceError]
+
 // Errors
+pub(all) suberror SessionError {
+  Rejected(String)
+  SessionForkError(String, SessionForkErrorCode)
+}
+pub fn SessionError::fork_code(Self) -> SessionForkErrorCode?
+pub fn SessionError::message(Self) -> String
+pub impl Show for SessionError
+
+pub(all) suberror SessionSurfaceError {
+  Rejected(String)
+}
+pub fn SessionSurfaceError::message(Self) -> String
+pub impl Show for SessionSurfaceError
 
 // Types and methods
+pub(all) enum AgentCancelCause {
+  User
+  Parent
+  Hook(String)
+  Disposed
+} derive(Eq, @debug.Debug)
+
+pub(all) struct AssistantAttemptData {
+  turn : Int
+  step : Int
+  stream : Array[@llm.AssistantStreamRecord]
+} derive(Eq, @debug.Debug)
+
+pub(all) struct AssistantMessageData {
+  turn : Int
+  step : Int
+  message : @llm.Message
+  stream : Array[@llm.AssistantStreamRecord]
+  usage : @llm.TokenUsage?
+  interrupted : Bool
+} derive(Eq, @debug.Debug)
+
+pub(all) struct CreateSessionOptions {
+  seed : Array[SessionEvent]?
+  inherited_event_count : @util.BrandedNumber[SessionLogOffsetTag]?
+  meta : SessionMetaOptions?
+} derive(Eq, @debug.Debug)
+
 pub(all) enum EncodedSeq {
   Single(Int)
   Range(Int, Int)
 } derive(Eq, @debug.Debug)
 
+pub(all) struct EpochHeader {
+  config : @llm.LlmCallConfig
+  adapter_defaults : @llm.LlmCallConfigAdapterDefaults?
+  tools : Array[@llm.ToolSchema]?
+}
+pub impl Eq for EpochHeader
+pub impl @debug.Debug for EpochHeader
+
+pub(all) enum PrepareSessionOptions {
+  Created(CreateSessionOptions)
+  Restored(RestoredSessionOptions)
+} derive(Eq, @debug.Debug)
+
+pub(all) struct RequestContext {
+  provider : String
+  model : String
+  context_window : Int?
+  system_prompt_update : @llm.SystemPromptUpdate?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct RequestHeaderData {
+  header : EpochHeader
+  reason : RequestHeaderReason
+  starts_series : Bool
+} derive(Eq, @debug.Debug)
+
+pub(all) enum RequestHeaderReason {
+  Initial
+  Resume
+  Change
+  Series
+} derive(Eq, @debug.Debug)
+
+pub(all) struct RestoredSessionOptions {
+  seed : Array[SessionEvent]
+  meta : SessionHeader
+  inherited_event_count : @util.BrandedNumber[SessionLogOffsetTag]
+  event_state : SessionSeedEventState
+} derive(Eq, @debug.Debug)
+
+pub(all) struct Session {
+  header : SessionHeader
+  inherited_event_count : @util.BrandedNumber[SessionLogOffsetTag]
+  first_live_seq : @util.BrandedNumber[SessionLogOffsetTag]
+  // private fields
+}
+pub fn Session::append(Self, SessionEventData, surface_op? : SurfaceOp, source_event_seqs? : Array[@util.BrandedNumber[SessionSeqTag]]) -> SessionEvent raise SessionError
+pub fn Session::create(@util.Branded[SessionIdTag], seed? : Array[SessionEvent], header? : SessionHeader, inherited_event_count? : @util.BrandedNumber[SessionLogOffsetTag], projections? : Array[&SessionMessageProjection], clock? : () -> Int64) -> Self raise SessionError
+pub fn Session::derive_event_message(Self, SessionEvent) -> @llm.Message? raise SessionError
+pub fn Session::derive_messages(Self) -> Array[@llm.Message] raise SessionError
+pub fn Session::event_at(Self, @util.BrandedNumber[SessionSeqTag]) -> SessionEvent?
+pub fn Session::from_restore(@util.Branded[SessionIdTag], Array[SessionEvent], SessionHeader, @util.BrandedNumber[SessionLogOffsetTag], SessionSeedEventState, projections? : Array[&SessionMessageProjection], clock? : () -> Int64) -> Self raise SessionError
+pub fn Session::id(Self) -> @util.Branded[SessionIdTag]
+pub fn Session::is_own_seq(Self, @util.BrandedNumber[SessionSeqTag]) -> Bool
+pub fn Session::own_events(Self) -> Array[SessionEvent]
+pub fn Session::request_context(Self) -> RequestContext?
+pub fn Session::request_header(Self) -> EpochHeader?
+pub fn Session::seq(Self) -> @util.BrandedNumber[SessionLogOffsetTag]
+pub fn Session::snapshot_events(Self, from? : @util.BrandedNumber[SessionLogOffsetTag], to? : @util.BrandedNumber[SessionLogOffsetTag]) -> Array[SessionEvent]
+pub fn Session::surface(Self) -> SurfaceManager
+
+pub(all) struct SessionEndSeedData {
+  inherited : Bool
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SessionEvent {
+  seq : @util.BrandedNumber[SessionSeqTag]
+  time : Int64
+  data : SessionEventData
+  ignorable : Bool
+  surface_op : SurfaceOp?
+  source_event_seqs : Array[@util.BrandedNumber[SessionSeqTag]]?
+} derive(Eq, @debug.Debug)
+pub fn SessionEvent::event_type(Self) -> String
+pub fn SessionEvent::is_surface_event(Self) -> Bool
+
+pub(all) enum SessionEventData {
+  TurnStart(TurnStartData)
+  TurnEnd(TurnEndData)
+  StepStart(StepData)
+  StepEnd(StepData)
+  UserMessage(@llm.Message)
+  SystemMessage(SystemMessageData)
+  AssistantMessage(AssistantMessageData)
+  AssistantAttempt(AssistantAttemptData)
+  ToolCall(ToolCallData)
+  ToolResult(ToolResultData)
+  RequestHeader(RequestHeaderData)
+  RequestContextRecord(RequestContext)
+  SessionEndSeed(SessionEndSeedData)
+  Extension(String, Json)
+} derive(Eq)
+pub impl @debug.Debug for SessionEventData
+
+pub(all) enum SessionForkErrorCode {
+  SessionNotFound
+  SessionNotLive
+  SessionAlreadyExists
+  InvalidBoundary
+  OpenTurn
+} derive(Eq, @debug.Debug)
+pub fn SessionForkErrorCode::code(Self) -> String
+
+pub(all) enum SessionForkSource {
+  Live(Session)
+  Id(@util.Branded[SessionIdTag])
+}
+
+pub(all) struct SessionHeader {
+  version : Int
+  id : @util.Branded[SessionIdTag]
+  created_at : Int64
+  cwd : String?
+  parent_session : @util.Branded[SessionIdTag]?
+  is_seeded : Bool
+  origin : SessionOrigin?
+  delegation_depth : Int?
+  agent_preset : String?
+} derive(Eq, @debug.Debug)
+
+pub(all) enum SessionIdTag {
+  SessionIdTag
+} derive(Eq, @debug.Debug)
+
+pub(all) enum SessionLogOffsetTag {
+  SessionLogOffsetTag
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SessionMessageProjectionContext {
+  nodes : Array[@util.BrandedNumber[SessionSeqTag]]
+  events : Array[SessionEvent]
+  base_seq : @util.BrandedNumber[SessionLogOffsetTag]
+  messages : Map[@util.BrandedNumber[SessionSeqTag], @llm.Message]
+}
+
+pub(all) struct SessionMetaOptions {
+  cwd : String?
+  parent_session : @util.Branded[SessionIdTag]?
+  created_at : Int64?
+  is_seeded : Bool?
+  origin : SessionOrigin?
+  delegation_depth : Int?
+  agent_preset : String?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SessionNotFoundDetail {
+  session_id : @util.Branded[SessionIdTag]
+} derive(Eq, @debug.Debug)
+
+pub(all) enum SessionOrigin {
+  Subagent
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SessionPreparation {
+  session : Session
+  // private fields
+}
+pub fn SessionPreparation::create(Session, options? : SessionPreparationOptions) -> Self
+pub fn SessionPreparation::dispose(Self) -> Unit
+
+pub(all) struct SessionPreparationOptions {
+  release : (() -> Unit)?
+}
+
+pub(all) enum SessionSeedEventState {
+  Detached
+  SharedFrozen
+} derive(Eq, @debug.Debug)
+
+pub(all) enum SessionSeqCursor {
+  BeforeFirst
+  At(@util.BrandedNumber[SessionSeqTag])
+} derive(Eq, @debug.Debug)
+
+pub(all) enum SessionSeqTag {
+  SessionSeqTag
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SessionStore {
+  // private fields
+}
+pub fn SessionStore::announce(Self, Session) -> Unit raise SessionError
+pub fn SessionStore::create(Self, id? : @util.Branded[SessionIdTag], options? : PrepareSessionOptions) -> Session raise SessionError
+pub fn SessionStore::enter(Self, Session) -> (() -> Unit) raise SessionError
+pub fn SessionStore::flush(Self, Session) -> Bool raise SessionError
+pub fn SessionStore::fork(Self, SessionForkSource, boundary? : @util.BrandedNumber[SessionSeqTag], child_session_id? : @util.Branded[SessionIdTag]) -> Session raise SessionError
+pub fn SessionStore::get(Self, @util.Branded[SessionIdTag]) -> Session?
+pub fn SessionStore::list(Self) -> Array[Session]
+pub fn SessionStore::message_projections(Self) -> Array[&SessionMessageProjection]
+pub fn SessionStore::new(clock? : () -> Int64) -> Self
+pub fn SessionStore::on_created(Self, (Session) -> Unit raise SessionError) -> Unit
+pub fn SessionStore::on_disposed(Self, (Session) -> Unit raise SessionError) -> Unit
+pub fn SessionStore::on_event(Self, (Session, SessionEvent) -> Unit raise SessionError) -> Unit
+pub fn SessionStore::on_flush(Self, (Session) -> Unit raise SessionError) -> Unit
+pub fn SessionStore::prepare(Self, id? : @util.Branded[SessionIdTag], options? : PrepareSessionOptions) -> Session raise SessionError
+pub fn SessionStore::register_message_projection(Self, &SessionMessageProjection) -> (() -> Unit) raise SessionError
+pub fn SessionStore::set_warning_sink(Self, (String) -> Unit) -> Unit
+
+pub(all) struct StepData {
+  turn : Int
+  step : Int
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SurfaceFoldReplacement {
+  seq : @util.BrandedNumber[SessionSeqTag]
+  start : @util.BrandedNumber[SessionSeqTag]
+  end : @util.BrandedNumber[SessionSeqTag]
+  shadowed_seqs : Array[@util.BrandedNumber[SessionSeqTag]]
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SurfaceFoldResult {
+  nodes : Array[@util.BrandedNumber[SessionSeqTag]]
+  replacements : Array[SurfaceFoldReplacement]
+  projected_messages : Map[@util.BrandedNumber[SessionSeqTag], @llm.Message]
+} derive(Eq, @debug.Debug)
+
+#alias(SessionSurface)
+pub(all) struct SurfaceManager {
+  // private fields
+}
+pub fn SurfaceManager::content_generation(Self) -> Result[Int, SessionSurfaceError]
+pub fn SurfaceManager::derive_event_message(Self, SessionEvent) -> Result[@llm.Message?, SessionSurfaceError]
+pub fn SurfaceManager::new(Array[SessionEvent], base_seq? : @util.BrandedNumber[SessionLogOffsetTag], projections? : Array[&SessionMessageProjection]) -> Self
+pub fn SurfaceManager::nodes(Self) -> Result[Array[@util.BrandedNumber[SessionSeqTag]], SessionSurfaceError]
+pub fn SurfaceManager::replace_generation(Self) -> Result[Int, SessionSurfaceError]
+pub fn SurfaceManager::validate_next(Self, SessionEvent) -> Result[Unit, SessionSurfaceError]
+
+pub(all) enum SurfaceOp {
+  Append
+  Replace(@util.BrandedNumber[SessionSeqTag], @util.BrandedNumber[SessionSeqTag])
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SystemMessageData {
+  turn : Int
+  step : Int
+  message : @llm.Message
+} derive(Eq, @debug.Debug)
+
+pub(all) struct ToolCallData {
+  turn : Int
+  step : Int
+  call_id : @util.Branded[@llm.ToolCallIdTag]
+  name : String
+  arguments : String
+} derive(Eq, @debug.Debug)
+
+pub(all) struct ToolErrorInfo {
+  name : String
+  code : String
+  reason : String?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct ToolResultData {
+  turn : Int
+  step : Int
+  message : @llm.Message
+  error : ToolErrorInfo?
+  meta : Json?
+} derive(Eq)
+pub impl @debug.Debug for ToolResultData
+
+pub(all) enum TurnEndCancelCause {
+  Cause(AgentCancelCause)
+  Legacy
+} derive(Eq, @debug.Debug)
+
+pub(all) struct TurnEndData {
+  turn : Int
+  reason : TurnEndReason
+} derive(Eq, @debug.Debug)
+
+pub(all) enum TurnEndReason {
+  Completed
+  Aborted(TurnEndCancelCause)
+  Blocked
+  Error(@llm.LlmFailure)
+  MaxTokens
+  Interrupted
+} derive(Eq, @debug.Debug)
+
+pub(all) struct TurnStartData {
+  turn : Int
+} derive(Eq, @debug.Debug)
+
 // Type aliases
+pub type OptionalSessionSeq = @util.BrandedNumber[SessionSeqTag]?
+
+pub type SessionClock = () -> Int64
+
+pub type SessionCreatedListener = (Session) -> Unit raise SessionError
+
+pub type SessionDisposedListener = (Session) -> Unit raise SessionError
+
+pub type SessionEventListener = (Session, SessionEvent) -> Unit raise SessionError
+
+pub type SessionFlushListener = (Session) -> Unit raise SessionError
+
+pub type SessionId = @util.Branded[SessionIdTag]
+
+pub type SessionLogOffset = @util.BrandedNumber[SessionLogOffsetTag]
+
+pub type SessionSeq = @util.BrandedNumber[SessionSeqTag]
 
 // Traits
+pub(open) trait SessionMessageProjection {
+  fn event_type(Self) -> String
+  fn project(Self, SessionEvent, SessionMessageProjectionContext) -> Result[Map[@util.BrandedNumber[SessionSeqTag], @llm.Message], String]
+}

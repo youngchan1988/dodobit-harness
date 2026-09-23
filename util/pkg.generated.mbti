@@ -26,11 +26,13 @@ pub(all) struct Branded[B] {
   value : String
   // private fields
 } derive(Eq, @debug.Debug)
+pub impl[B] Hash for Branded[B]
 
 pub(all) struct BrandedNumber[B] {
   value : Int
   // private fields
 } derive(Eq, @debug.Debug)
+pub impl[B] Hash for BrandedNumber[B]
 
 pub(all) struct KeyedValues[K, V] {
   // private fields

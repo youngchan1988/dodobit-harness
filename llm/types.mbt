@@ -243,6 +243,21 @@ pub(all) struct ToolSchema {
 }
 
 ///|
+/// Declared mid-conversation system prompt handling of one resolved route.
+/// `None` at a use site means the route reads only a leading system message.
+///
+/// Source: `packages/llm/llm/src/types.ts:383` `SystemPromptUpdate` — a
+/// one-value string-literal union in TS, an enum here so a later value is an
+/// added variant rather than a new string every reader must know. Added by the
+/// session stage: `core/session/src/types.ts:250` names it in its
+/// `RequestContext`, which the base-types stage did not need yet.
+pub(all) enum SystemPromptUpdate {
+  /// The route reads the latest `system` message at any position as the
+  /// effective system prompt.
+  InHistory
+} derive(Eq, Debug)
+
+///|
 /// Render one image media type in its canonical MIME form, matching the TS
 /// string-literal union values.
 pub fn image_media_type_name(media_type : ImageMediaType) -> String {

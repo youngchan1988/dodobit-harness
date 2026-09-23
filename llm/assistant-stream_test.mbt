@@ -14,14 +14,14 @@ fn usage_of(input : Int, output : Int) -> @llm.TokenUsage {
 }
 
 ///|
-fn timed(time : Int, chunk : @llm.StreamChunk) -> @llm.TimedStreamChunk {
+fn timed(time : Int64, chunk : @llm.StreamChunk) -> @llm.TimedStreamChunk {
   { time, chunk, }
 }
 
 ///|
 fn feed_timed(
   accumulator : @llm.AssistantStreamAccumulator,
-  time : Int,
+  time : Int64,
   chunk : @llm.StreamChunk,
 ) -> Unit {
   let _ = accumulator.push({ time, chunk, })
@@ -29,9 +29,9 @@ fn feed_timed(
 
 ///|
 fn text_record(
-  time0 : Int,
+  time0 : Int64,
   index : Int,
-  dt : Array[Int],
+  dt : Array[Int64],
   texts : Array[String],
 ) -> @llm.AssistantStreamRecord {
   @llm.Run(@llm.TextRun(time0, index, dt, texts))
@@ -39,9 +39,9 @@ fn text_record(
 
 ///|
 fn reasoning_record(
-  time0 : Int,
+  time0 : Int64,
   index : Int,
-  dt : Array[Int],
+  dt : Array[Int64],
   texts : Array[String],
 ) -> @llm.AssistantStreamRecord {
   @llm.Run(@llm.ReasoningRun(time0, index, dt, texts))
@@ -49,9 +49,9 @@ fn reasoning_record(
 
 ///|
 fn tool_record(
-  time0 : Int,
+  time0 : Int64,
   index : Int,
-  dt : Array[Int],
+  dt : Array[Int64],
   id : String,
   name : String?,
   args : Array[String],
@@ -63,7 +63,7 @@ fn tool_record(
 
 ///|
 fn raw_record(
-  time : Int,
+  time : Int64,
   chunk : @llm.StreamChunk,
 ) -> @llm.AssistantStreamRecord {
   @llm.Chunk(time, chunk)
@@ -161,7 +161,10 @@ test "keeps incompatible delta runs separate and expands reasoning and nameless 
     8,
     @llm.ToolCallDelta(1, @llm.tool_call_id("two"), Some("read"), "x"),
   )
-  // Non-representable gaps start a new run, as TS safeGap dictates.
+  // A 4e9 gap is a safe integer and round-trips, so TS `safeGap` packs it;
+  // expansion is lossless, so the raw chunks below come back unchanged either
+  // way. The packing decision itself is pinned in
+  // "packs a gap only when it round-trips as a safe integer" below.
   feed_timed(accumulator, 2000000000, @llm.TextDelta(1, "far"))
   feed_timed(accumulator, -2000000000, @llm.TextDelta(1, "apart"))
   assert_eq(@llm.expand_assistant_stream(accumulator.snapshot()), [
@@ -519,7 +522,7 @@ test "assembles the same blocks, usage, finish, and replay state as the expanded
     ),
   ]
   for index, chunk in chunks {
-    feed_timed(accumulator, 1000 + index, chunk)
+    feed_timed(accumulator, (1000 + index).to_int64(), chunk)
   }
   let stream = accumulator.snapshot()
   let expanded_assembler = @llm.BlockAssembler::new()
@@ -538,4 +541,59 @@ test "assembles the same blocks, usage, finish, and replay state as the expanded
   let reused = @llm.BlockAssembler::new()
   let _ = @llm.assemble_assistant_stream([], reused)
   assert_eq(reused.blocks(), [])
+}
+
+///|
+test "keeps epoch-millisecond timestamps through compaction and expansion (assistant-stream.ts:15)" {
+  // A plausible `Date.now()` (~1.76e12), which the 32-bit `Int` this was first
+  // ported as cannot hold at all. The accumulator stores a raw time per chunk
+  // and reconstructs member times by adding packed gaps, so the widened field
+  // has to survive both directions.
+  let accumulator = @llm.AssistantStreamAccumulator::new()
+  feed_timed(accumulator, 1760000000000, @llm.TextDelta(0, "hel"))
+  feed_timed(accumulator, 1760000000006, @llm.TextDelta(0, "lo"))
+  let stream = accumulator.snapshot()
+  assert_eq(stream, [text_record(1760000000000, 0, [6], ["hel", "lo"])])
+  let expanded = @llm.expand_assistant_stream(stream)
+  assert_eq(expanded.length(), 2)
+  assert_eq(expanded[0].time, 1760000000000L)
+  assert_eq(expanded[1].time, 1760000000006L)
+  assert_eq(expanded[0], timed(1760000000000, @llm.TextDelta(0, "hel")))
+  assert_eq(
+    @llm.assistant_stream_first_token_time(stream),
+    Some(1760000000000L),
+  )
+  // The run reader answers from `time0` plus the gaps before the qualifying
+  // member, so the first fragment is the epoch-millisecond timestamp itself.
+  assert_eq(
+    @llm.run_first_token_time(
+      @llm.TextRun(1760000000000L, 0, [6], ["hel", "lo"]),
+    ),
+    Some(1760000000000L),
+  )
+}
+
+///|
+test "packs a gap only when it round-trips as a safe integer (assistant-stream.ts:94)" {
+  // A gap below 2^53 packs: 4e9 is a safe integer and the addition round-trips,
+  // which is exactly the TS `safeGap` condition. The 32-bit port could NOT pack
+  // it — its two's-complement overflow test was standing in for a precision
+  // check it had no width to express — so widening the timestamps restores the
+  // TS behavior here as well as the field's range.
+  let packed = @llm.AssistantStreamAccumulator::new()
+  feed_timed(packed, 2000000000, @llm.TextDelta(1, "far"))
+  feed_timed(packed, -2000000000, @llm.TextDelta(1, "apart"))
+  assert_eq(packed.snapshot(), [
+    text_record(2000000000, 1, [-4000000000], ["far", "apart"]),
+  ])
+  // The spec's own far-apart pair spans 2 * MAX_SAFE_INTEGER
+  // (`assistant-stream.spec.ts:129-130`), beyond the bound, so each time starts
+  // its own run rather than being recorded as a gap.
+  let apart = @llm.AssistantStreamAccumulator::new()
+  feed_timed(apart, 9007199254740991, @llm.TextDelta(1, "far"))
+  feed_timed(apart, -9007199254740991, @llm.TextDelta(1, "apart"))
+  assert_eq(apart.snapshot(), [
+    text_record(9007199254740991, 1, [], ["far"]),
+    text_record(-9007199254740991, 1, [], ["apart"]),
+  ])
 }

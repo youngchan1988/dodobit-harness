@@ -17,6 +17,12 @@
 // so the only way to reach a `Branded[B]` from outside this package is the
 // `brand_string` / `brand_number` cast, which is exactly the TS rule that only
 // the domain owning a brand may mint one.
+//
+// Added by the session stage: `Hash` for both wrappers. The TS brands key maps
+// directly (`ReadonlyMap<SessionSeq, Message>` in `core/session/src/surface.ts`),
+// so a brand that cannot key one is incomplete; the impls hash the underlying
+// primitive and let the zero-size tag stay out, which also keeps the `B : Hash`
+// bound from spreading to every tag in every owning package.
 
 ///|
 /// A string carrying the brand `B`.
@@ -63,4 +69,20 @@ pub fn[B] brand_string(value : String, marker : B) -> Branded[B] {
 /// `brand_string`.
 pub fn[B] brand_number(value : Int, marker : B) -> BrandedNumber[B] {
   { value, marker, }
+}
+
+///|
+/// Two brands of the same string hash alike, and the zero-size tag does not
+/// participate.
+/// Source: `index.ts:18` `Branded<B>` — the TS phantom brand is erased, so the
+/// branded string hashes exactly as the string does.
+pub impl[B] Hash for Branded[B] with fn hash_combine(self, hasher) {
+  hasher.combine_string(self.value)
+}
+
+///|
+/// Two brands of the same number hash alike, for the same reason.
+/// Source: `index.ts:21` `BrandedNumber<B>`.
+pub impl[B] Hash for BrandedNumber[B] with fn hash_combine(self, hasher) {
+  hasher.combine_int(self.value)
 }
