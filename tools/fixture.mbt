@@ -340,6 +340,8 @@ pub(all) struct ContentToolFixtureOptions {
   present_call : ((Json) -> ToolCallView?)?
   /// Pure completed-state presenter, validated softly.
   present_result : ((Json, ToolResult) -> ToolResultView?)?
+  /// Synchronous last-mile content transform, snapshotted when the call starts.
+  finalize_content : ContentFinalizer?
   /// Produce the fixture's content blocks as its canonical test value.
   execute : (Json, ToolRunContext) -> Array[@llm.ContentBlock] raise Error
 }
@@ -367,6 +369,7 @@ pub fn define_content_tool_fixture(
     is_concurrency_safe: options.is_concurrency_safe,
     present_call: options.present_call,
     present_result: options.present_result,
+    finalize_content: options.finalize_content,
     execute,
   })
 }

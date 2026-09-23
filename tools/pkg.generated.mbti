@@ -17,6 +17,12 @@ pub const RUN_CODE_DESCRIPTION_PARAM_DESCRIPTION : String = "Clear, concise desc
 
 pub const RUN_CODE_NAME : String = "run_code"
 
+pub fn approval_request(agent~ : @scope.ScopeKey, tool_name~ : String, call_id~ : @util.Branded[@llm.ToolCallIdTag], reason? : String) -> ApprovalRequest
+
+pub fn approval_service((ApprovalRequest) -> ApprovalOutcome raise) -> ApprovalService
+
+pub let approval_service_name : String
+
 pub fn assert_object_json_schema(Json) -> Unit raise JsonSchemaError
 
 pub fn assert_supported_json_schema(Json) -> Unit raise JsonSchemaError
@@ -57,7 +63,21 @@ pub fn json_schema_type_name(JsonSchemaType) -> String
 
 pub fn parameter_schema_spec_to_json_schema(Json) -> Json raise JsonSchemaError
 
+pub fn post_decision_accept() -> PostToolDecision
+
+pub fn post_decision_accept_content(Array[@llm.ContentBlock], additional_contexts? : Array[@llm.Message]) -> PostToolDecision
+
+pub fn post_decision_accept_value(Json, additional_contexts? : Array[@llm.Message]) -> PostToolDecision
+
+pub fn post_decision_block(Array[@llm.ContentBlock], additional_contexts? : Array[@llm.Message]) -> PostToolDecision
+
 pub let post_execute_event : String
+
+pub fn pre_decision_allow() -> PreToolDecision
+
+pub fn pre_decision_ask(reason? : String) -> PreToolDecision
+
+pub fn pre_decision_deny(String, info? : ToolErrorInfo) -> PreToolDecision
 
 pub let pre_execute_event : String
 
@@ -119,9 +139,21 @@ pub fn terminal_result_view(title? : String, output? : String, exit_code? : Int,
 
 pub fn tool_args_error(Array[String]) -> ToolArgsError
 
+pub fn tool_error_info(name~ : String, code~ : String, reason? : String) -> ToolErrorInfo
+
+pub fn tool_execution_failure(error~ : ToolFailure, content~ : Array[@llm.ContentBlock], meta? : Json, additional_contexts? : Array[@llm.Message]) -> ToolExecutionResult
+
 pub fn tool_execution_input(call_id~ : @util.Branded[@llm.ToolCallIdTag], name~ : String, arguments~ : Json, root_call_id? : @util.Branded[@llm.ToolCallIdTag], schema? : @llm.ToolSchema, agent? : @scope.ScopeKey, parent? : @util.Branded[ToolExecutionTokenTag]) -> ToolExecutionInput
 
+pub fn tool_execution_success(value~ : Json, content~ : Array[@llm.ContentBlock], meta? : Json, additional_contexts? : Array[@llm.Message], concludes_turn? : Bool) -> ToolExecutionResult
+
 pub fn tool_execution_token(String) -> @util.Branded[ToolExecutionTokenTag]
+
+pub fn tool_failure(message~ : String, info? : ToolErrorInfo) -> ToolFailure
+
+pub fn tool_not_found_error(String, reachable_from? : String) -> ToolNotFoundError
+
+pub fn tool_output_error(String, Array[String]) -> ToolOutputError
 
 pub fn tool_result(Array[@llm.ContentBlock], Bool, meta? : Json) -> ToolResult
 
@@ -169,7 +201,40 @@ pub fn ToolArgsError::code(Self) -> String
 pub fn ToolArgsError::message(Self) -> String
 pub fn ToolArgsError::violations(Self) -> Array[String]
 
+pub(all) suberror ToolNotFoundError {
+  ToolNotFoundError(String, String?)
+}
+pub fn ToolNotFoundError::code(Self) -> String
+pub fn ToolNotFoundError::message(Self) -> String
+pub fn ToolNotFoundError::name(Self) -> String
+
+pub(all) suberror ToolOutputError {
+  ToolOutputError(String, Array[String])
+}
+pub fn ToolOutputError::code(Self) -> String
+pub fn ToolOutputError::message(Self) -> String
+pub fn ToolOutputError::name(Self) -> String
+pub fn ToolOutputError::violations(Self) -> Array[String]
+
 // Types and methods
+pub(all) enum ApprovalOutcome {
+  AllowedOnce
+  Rejected
+  Cancelled
+  Unavailable
+} derive(Eq, @debug.Debug)
+
+pub(all) struct ApprovalRequest {
+  agent : @scope.ScopeKey
+  tool_name : String
+  call_id : @util.Branded[@llm.ToolCallIdTag]
+  reason : String?
+}
+
+pub(all) struct ApprovalService {
+  request : (ApprovalRequest) -> ApprovalOutcome raise
+}
+
 pub(all) struct ContentToolFixtureOptions {
   name : String
   description : String
@@ -178,6 +243,7 @@ pub(all) struct ContentToolFixtureOptions {
   is_concurrency_safe : ((Json) -> Bool)?
   present_call : ((Json) -> ToolCallView?)?
   present_result : ((Json, ToolResult) -> ToolResultView?)?
+  finalize_content : ((ToolExecution, ToolExecutionResult) -> Array[@llm.ContentBlock]? raise)?
   execute : (Json, ToolRunContext) -> Array[@llm.ContentBlock] raise
 }
 
@@ -190,6 +256,7 @@ pub(all) struct DefineToolOptions {
   is_concurrency_safe : ((Json) -> Bool)?
   present_call : ((Json) -> ToolCallView?)?
   present_result : ((Json, ToolResult) -> ToolResultView?)?
+  finalize_content : ((ToolExecution, ToolExecutionResult) -> Array[@llm.ContentBlock]? raise)?
   execute : (Json, ToolRunContext) -> Json raise
 }
 
@@ -241,6 +308,17 @@ pub(all) enum JsonSchemaType {
   IntegerT
   BooleanT
   NullT
+} derive(Eq, @debug.Debug)
+
+pub(all) enum PostToolDecision {
+  Accept(Array[@llm.ContentBlock]?, Json?, Array[@llm.Message]?)
+  Block(Array[@llm.ContentBlock], Array[@llm.Message]?)
+} derive(Eq, @debug.Debug)
+
+pub(all) enum PreToolDecision {
+  Allow
+  Deny(String, ToolErrorInfo?)
+  Ask(String?)
 } derive(Eq, @debug.Debug)
 
 pub(all) struct PtcDispatchEventData {
@@ -305,6 +383,13 @@ pub(all) struct ReadResultView {
   lang : String?
   content : Array[@llm.ContentBlock]?
 } derive(Eq, @debug.Debug)
+
+pub struct ResultBus[V] {
+  // private fields
+}
+pub fn[V] ResultBus::dispatch(Self[V], @scope.ScopeCarrier[V], @scope.ScopeKey?, ToolExecution, ToolExecutionResult, (Error) -> Unit) -> Result[Unit, String]
+pub fn[V] ResultBus::new(String) -> Self[V]
+pub fn[V] ResultBus::on(Self[V], (ToolExecution, ToolExecutionResult) -> Unit raise, @cordis.Context[V], prepend? : Bool, global? : Bool) -> () -> Bool
 
 pub(all) struct RunCodeFlavor {
   description : String
@@ -397,7 +482,14 @@ pub(all) struct ToolDefinition {
   is_concurrency_safe : ((Json) -> Bool)?
   present_call : ((Json) -> ToolCallView?)?
   present_result : ((Json, ToolResult) -> ToolResultView?)?
+  finalize_content : ((ToolExecution, ToolExecutionResult) -> Array[@llm.ContentBlock]? raise)?
 }
+
+pub(all) struct ToolErrorInfo {
+  name : String
+  code : String
+  reason : String?
+} derive(Eq, @debug.Debug)
 
 pub(all) struct ToolExecution {
   call_id : @util.Branded[@llm.ToolCallIdTag]
@@ -410,6 +502,14 @@ pub(all) struct ToolExecution {
   token : @util.Branded[ToolExecutionTokenTag]
 }
 pub fn ToolExecution::input(Self) -> ToolExecutionInput
+
+pub(all) struct ToolExecutionFailure {
+  error : ToolFailure
+  content : Array[@llm.ContentBlock]
+  meta : Json?
+  additional_contexts : Array[@llm.Message]?
+  // private fields
+}
 
 pub(all) struct ToolExecutionInput {
   call_id : @util.Branded[@llm.ToolCallIdTag]
@@ -427,8 +527,37 @@ pub(all) enum ToolExecutionMode {
 } derive(Eq, @debug.Debug)
 pub fn ToolExecutionMode::kind(Self) -> String
 
+pub(all) enum ToolExecutionResult {
+  Success(ToolExecutionSuccess)
+  Failed(ToolExecutionFailure)
+}
+pub fn ToolExecutionResult::additional_contexts(Self) -> Array[@llm.Message]?
+pub fn ToolExecutionResult::concludes_turn(Self) -> Bool
+pub fn ToolExecutionResult::content(Self) -> Array[@llm.ContentBlock]
+pub fn ToolExecutionResult::error(Self) -> ToolFailure?
+pub fn ToolExecutionResult::is_error(Self) -> Bool
+pub fn ToolExecutionResult::meta(Self) -> Json?
+pub fn ToolExecutionResult::value(Self) -> Json?
+pub fn ToolExecutionResult::with_content(Self, Array[@llm.ContentBlock]) -> Self
+pub fn ToolExecutionResult::with_contexts(Self, Array[@llm.Message]?) -> Self
+pub fn ToolExecutionResult::with_meta(Self, Json?) -> Self
+
+pub(all) struct ToolExecutionSuccess {
+  value : Json
+  content : Array[@llm.ContentBlock]
+  meta : Json?
+  additional_contexts : Array[@llm.Message]?
+  concludes_turn : Bool
+  // private fields
+}
+
 pub(all) enum ToolExecutionTokenTag {
   ToolExecutionTokenTag
+} derive(Eq, @debug.Debug)
+
+pub(all) struct ToolFailure {
+  message : String
+  info : ToolErrorInfo?
 } derive(Eq, @debug.Debug)
 
 pub struct ToolLayer {
@@ -476,7 +605,14 @@ pub(all) struct ToolRunContext {
   call_id : @util.Branded[@llm.ToolCallIdTag]
   root_call_id : @util.Branded[@llm.ToolCallIdTag]
   name : String
-} derive(Eq, @debug.Debug)
+  schema : @llm.ToolSchema?
+  arguments : Json
+  agent : @scope.ScopeKey?
+  parent : @util.Branded[ToolExecutionTokenTag]?
+  token : @util.Branded[ToolExecutionTokenTag]
+  defer_context : (@llm.Message) -> Unit
+  conclude_turn : () -> Unit
+}
 
 pub struct ToolRuntime[V] {
   // private fields
@@ -485,6 +621,7 @@ pub fn[V] ToolRuntime::accessor(Self[V]) -> @cordis.Context[V]
 pub fn[V] ToolRuntime::at(Self[V], @cordis.Context[V]) -> Self[V]
 pub fn[V] ToolRuntime::collapse_section(Self[V]) -> @system-prompt.PromptSection
 pub fn[V] ToolRuntime::collapses(Self[V], String, scope? : @scope.ScopeKey, Bool) -> Bool
+pub fn[V] ToolRuntime::execute(Self[V], ToolExecutionInput) -> ToolExecutionResult
 pub fn[V] ToolRuntime::execution_mode(Self[V], ToolExecutionInput) -> ToolExecutionMode
 pub fn[V] ToolRuntime::from_context(@cordis.Context[V], (V) -> Self[V]?) -> Self[V]?
 pub fn[V] ToolRuntime::get(Self[V], String, scope? : @scope.ScopeKey) -> ToolDefinition?
@@ -493,11 +630,15 @@ pub fn[V] ToolRuntime::install_ptc_dispatch(Self[V], PtcDispatchSeam) -> Unit
 pub fn[V] ToolRuntime::mint_token(Self[V]) -> @util.Branded[ToolExecutionTokenTag]
 pub fn[V] ToolRuntime::mode_for(Self[V], scope? : @scope.ScopeKey) -> ToolPresentationMode
 pub fn[V] ToolRuntime::mount_ptc_runtime(Self[V], PtcRuntimeSeam?) -> Unit
-pub fn[V] ToolRuntime::new(@cordis.Context[V], (@cordis.Context[V]) -> @system-prompt.SystemPrompt[V]?, config? : ToolConfig) -> Result[Self[V], String]
+pub fn[V] ToolRuntime::new(@cordis.Context[V], (@cordis.Context[V]) -> @system-prompt.SystemPrompt[V]?, approval_of? : (@cordis.Context[V]) -> ApprovalService?, config? : ToolConfig) -> Result[Self[V], String]
 pub fn[V] ToolRuntime::on_change(Self[V], () -> Result[Unit, String]) -> () -> Unit
 pub fn[V] ToolRuntime::present_as(Self[V], ToolPresentationMode) -> Result[() -> Unit, String]
 pub fn[V] ToolRuntime::register(Self[V], ToolDefinition) -> Result[() -> Unit, String]
+pub fn[V] ToolRuntime::register_execute(Self[V], (ToolRunContext, () -> ToolExecutionResult raise) -> ToolExecutionResult raise, prepend? : Bool, global? : Bool) -> () -> Bool
 pub fn[V] ToolRuntime::register_guard(Self[V], (ToolExecution) -> String?) -> Result[() -> Unit, String]
+pub fn[V] ToolRuntime::register_post_execute(Self[V], ((ToolExecution, ToolExecutionResult), () -> PostToolDecision raise) -> PostToolDecision raise, prepend? : Bool, global? : Bool) -> () -> Bool
+pub fn[V] ToolRuntime::register_pre_execute(Self[V], (ToolExecution, () -> PreToolDecision raise) -> PreToolDecision raise, prepend? : Bool, global? : Bool) -> () -> Bool
+pub fn[V] ToolRuntime::register_result(Self[V], (ToolExecution, ToolExecutionResult) -> Unit raise, prepend? : Bool, global? : Bool) -> () -> Bool
 pub fn[V] ToolRuntime::register_service(Self[V], (Self[V]) -> V) -> Result[() -> Unit, @cordis.RegistryError]
 pub fn[V] ToolRuntime::require_ptc_runtime(Self[V], ToolPresentationMode) -> Result[PtcRuntimeSeam, String]
 pub fn[V] ToolRuntime::resolve_execution(Self[V], String, scope? : @scope.ScopeKey, Bool) -> ToolDefinition?
@@ -505,6 +646,7 @@ pub fn[V] ToolRuntime::restrict(Self[V], ToolRestriction) -> Result[() -> Unit, 
 pub fn[V] ToolRuntime::schemas(Self[V], scope? : @scope.ScopeKey) -> Array[@llm.ToolSchema]
 pub fn[V] ToolRuntime::sdk_schemas(Self[V], scope? : @scope.ScopeKey) -> Array[ToolSdkSchema]
 pub fn[V] ToolRuntime::sdk_section(Self[V]) -> @system-prompt.PromptSection
+pub fn[V] ToolRuntime::set_warning_sink(Self[V], (String) -> Unit) -> Unit
 pub fn[V] ToolRuntime::wire_schemas(Self[V], scope? : @scope.ScopeKey) -> @system-prompt.ToolProviderResult
 
 pub(all) struct ToolSdkSchema {
@@ -513,6 +655,13 @@ pub(all) struct ToolSdkSchema {
   parameters : Json
   output : Json
 } derive(Eq, @debug.Debug)
+
+pub struct ToolWaterfall[V, A, B] {
+  // private fields
+}
+pub fn[V, A, B] ToolWaterfall::dispatch(Self[V, A, B], @scope.ScopeCarrier[V], A, @scope.ScopeKey?, () -> B raise) -> B raise
+pub fn[V, A, B] ToolWaterfall::new(String) -> Self[V, A, B]
+pub fn[V, A, B] ToolWaterfall::on(Self[V, A, B], (A, () -> B raise) -> B raise, @cordis.Context[V], prepend? : Bool, global? : Bool) -> () -> Bool
 
 pub(all) struct WebFetchResultView {
   title : String?
@@ -542,6 +691,14 @@ pub(all) struct WebSource {
 } derive(Eq, @debug.Debug)
 
 // Type aliases
+pub type ContentFinalizer = (ToolExecution, ToolExecutionResult) -> Array[@llm.ContentBlock]? raise
+
+pub type ExecuteWaterfall[V] = ToolWaterfall[V, ToolRunContext, ToolExecutionResult]
+
+pub type PostExecuteWaterfall[V] = ToolWaterfall[V, (ToolExecution, ToolExecutionResult), PostToolDecision]
+
+pub type PreExecuteWaterfall[V] = ToolWaterfall[V, ToolExecution, PreToolDecision]
+
 pub type SdkRenderer = (Array[ToolSdkSchema]) -> String
 
 pub type ToolExecutionToken = @util.Branded[ToolExecutionTokenTag]

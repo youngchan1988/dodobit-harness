@@ -60,6 +60,7 @@ fn wb_tool(name : String) -> ToolDefinition {
       render: fn(_args, _value) { [] },
       presentation_meta: None,
     },
+    finalize_content: None,
     execute: fn(_args, _exec) { Json::null() },
     timeout_ms: None,
     is_concurrency_safe: None,

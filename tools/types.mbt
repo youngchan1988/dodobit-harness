@@ -27,18 +27,17 @@
 // The second section is NOT from `types.ts`. `defineTool` returns and accepts
 // values whose TS types are declared in `src/index.ts` — `ToolDefinition`,
 // `ToolOutputDefinition`, `ToolRunContext` — and a DSL cannot be ported without
-// the vocabulary its signatures are written in. Those declarations are staged
-// in as the minimal carriers the DSL actually reads and forwards, and this
-// stage declares only that much. The registry-owned members of the same TS
-// types (`ToolExecution`'s token/parent/signal/agent, `ToolRunContext`'s
-// `deferContext`/`concludeTurn`, the `ToolExecutionResult` envelope) are not
-// declared here: they are the execution pipeline's, which stage 9 ports. The
-// two presenters ARE declared here — stage 8 landed `presentation.mbt`, so
-// `presentCall` / `presentResult` now have the view vocabulary they return, and
-// they join `ToolDefinition` as optional closures beside every other tool
-// callback. `finalizeContent` stays deferred to stage 9: its `ToolExecution` /
-// `ToolExecutionResult` parameters are the execution pipeline's own. See
-// `schema.mbt` for how `defineTool` wraps the two presenters.
+// the vocabulary its signatures are written in. The earlier stages declared
+// only the carriers the DSL reads and forwards; the execution stage completed
+// them, so `ToolRunContext` now carries the eight execution fields plus
+// `deferContext`/`concludeTurn`, and `ToolDefinition` carries `finalizeContent`.
+// `ToolExecution`'s own token/parent/agent live in `registry.mbt`, and the
+// `ToolExecutionResult` envelope lives in `execution.mbt`. The two presenters
+// are declared here — stage 8 landed `presentation.mbt`, so `presentCall` /
+// `presentResult` have the view vocabulary they return, and they join
+// `ToolDefinition` as optional closures beside every other tool callback. See
+// `schema.mbt` for how `defineTool` wraps the presenters and forwards the
+// finalizer.
 
 ///|
 /// Payload recorded when one nested PTC mode Tool dispatch starts.
@@ -118,13 +117,19 @@ pub(all) struct ToolOutputDefinition {
 ///|
 /// Runtime context handed to a tool implementation.
 ///
-/// Source: `index.ts:401` `ToolRunContext`. The TS type extends the registry's
-/// `ToolExecution` and adds `deferContext`/`concludeTurn`; both are registry
-/// behaviour (the first ferries a nested-dispatch context back to the outer
-/// result, the second marks a successful result terminal for the turn), so both
-/// belong to the execution-pipeline stage. What the DSL itself needs — and
-/// forwards untouched — is call identity, which is what this carrier declares
-/// at the width stages 1–5 can already supply.
+/// Source: `index.ts:401` `ToolRunContext`. TS extends the registry's
+/// `ToolExecution` and adds `deferContext`/`concludeTurn`. MoonBit structs do
+/// not inherit, so the eight execution fields are repeated here — the same
+/// flattening `ToolExecution` performs against `ToolExecutionInput` and
+/// `PtcDispatchEventData` performs against its start payload. The two closures
+/// are the registry behaviour stages 1–5 deferred to this stage: `defer_context`
+/// ferries a nested-dispatch context back to the outer result, and
+/// `conclude_turn` marks a successful result terminal for the turn. Both write
+/// to the pipeline's own per-call record, which is why this carrier is built
+/// only by the execution pipeline.
+///
+/// `derive(Eq, Debug)` is dropped: a struct holding two closures can derive
+/// neither, and TS compares these objects by identity rather than by value.
 pub(all) struct ToolRunContext {
   /// The call being executed.
   call_id : @llm.ToolCallId
@@ -132,7 +137,28 @@ pub(all) struct ToolRunContext {
   root_call_id : @llm.ToolCallId
   /// The dispatched tool name.
   name : String
-} derive(Eq, Debug)
+  /// Binding-time tool schema for a PTC inner call; never logged.
+  schema : @llm.ToolSchema?
+  /// The materialized, detached argument snapshot this call runs under.
+  arguments : Json
+  /// The agent on whose behalf the call runs (set by the agent loop).
+  agent : @scope.ScopeKey?
+  /// Opaque token of the enclosing transport execution, when one exists. Its
+  /// presence also marks the call as a transport sub-dispatch rather than a
+  /// model-direct one.
+  parent : ToolExecutionToken?
+  /// Registry-assigned identity, shared with nested calls only as their opaque
+  /// `parent` token.
+  token : ToolExecutionToken
+  /// Defer one context — typically a nested-dispatch context ferried by a
+  /// composite tool, or a fresh plugin-sourced instruction — until this tool's
+  /// final result reaches the agent loop.
+  /// Source: `index.ts:410` `deferContext`.
+  defer_context : (@llm.Message) -> Unit
+  /// Mark a successful final result as terminal for the current agent turn.
+  /// Source: `index.ts:419` `concludeTurn`.
+  conclude_turn : () -> Unit
+}
 
 ///|
 /// A registered tool: its schema plus the execution function.
@@ -168,4 +194,24 @@ pub(all) struct ToolDefinition {
   /// raw result content.
   /// Source: `index.ts:283` `presentResult`.
   present_result : ((Json, ToolResult) -> ToolResultView?)?
+  /// Synchronous last-mile transform for model-facing content. The registry
+  /// snapshots this callback when execution starts and invokes it exactly once
+  /// for every normalized outcome, including pipeline failures that bypass
+  /// `tools/post-execute`, immediately before materialization. Returning `None`
+  /// preserves the content. Absent when the tool declared none.
+  /// Source: `index.ts:241` `finalizeContent`.
+  finalize_content : ContentFinalizer?
 }
+
+///|
+/// A tool-owned content transform applied immediately before the result is
+/// materialized and published.
+///
+/// Source: `index.ts:241` `finalizeContent`. TS requires the callback to be
+/// total and never throw, and the registry still contains a throw as one safe
+/// final error (`:1647-1651`); the port declares `raise Error` so that
+/// containment has a subject, which is what
+/// `tools.spec.ts:203` exercises.
+pub type ContentFinalizer = (ToolExecution, ToolExecutionResult) -> Array[
+  @llm.ContentBlock,
+]? raise Error
