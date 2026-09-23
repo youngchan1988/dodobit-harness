@@ -1,0 +1,295 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "username/dodobit-harness/llm"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub const CONTEXT_SUMMARY_MAX_CHARS : Int = 120
+
+pub fn assemble_assistant_stream(Array[AssistantStreamRecord], BlockAssembler) -> BlockAssembler
+
+pub fn assistant_stream_chunks(Array[AssistantStreamRecord], RawChunkType) -> Array[StreamChunk]
+
+pub fn assistant_stream_first_token_time(Array[AssistantStreamRecord]) -> Int?
+
+pub fn assistant_stream_has_visible_content(Array[AssistantStreamRecord]) -> Bool
+
+pub fn assistant_stream_has_visible_text(Array[AssistantStreamRecord]) -> Bool
+
+pub fn bound_context_summary(String) -> String
+
+pub fn chunk_has_visible_text(StreamChunk) -> Bool
+
+pub fn content_has_file(Array[ContentBlock]) -> Bool
+
+pub fn content_has_image(Array[ContentBlock]) -> Bool
+
+pub fn create_assistant_message(id~ : String, content~ : Array[ContentBlock], provider~ : String, model~ : String, replay_state? : String?) -> Message
+
+pub fn create_message(id~ : String, role~ : Role, content~ : Array[ContentBlock], source~ : MessageSource) -> Message
+
+pub fn create_system_message(id~ : String, text~ : String, plugin~ : String) -> Message
+
+pub fn create_tool_result_message(id~ : String, input~ : ToolResultMessageInput) -> Message
+
+pub fn create_user_message(id~ : String, content~ : Array[ContentBlock], source~ : MessageSource) -> Message
+
+pub fn expand_assistant_stream(Array[AssistantStreamRecord]) -> Array[TimedStreamChunk]
+
+pub fn file_handle_text(FileAttachmentRef, readonly_path? : String?) -> String
+
+pub fn image_media_type_name(ImageMediaType) -> String
+
+pub fn is_token_delta(StreamChunk) -> Bool
+
+pub fn is_visible_chunk(StreamChunk) -> Bool
+
+pub fn join_assistant_stream_text(Array[AssistantStreamRecord]) -> String
+
+pub fn last_assistant_stream_chunk(Array[AssistantStreamRecord], RawChunkType) -> StreamChunk?
+
+pub fn offloaded_image_text(ImageAttachmentRef, access? : ImageAttachmentAccess?) -> String
+
+pub fn project_files_to_text(Array[Message], (FileAttachmentRef) -> String?) -> Array[Message]
+
+pub fn project_images_for_text_model(Array[Message]) -> Array[Message]
+
+pub fn project_offloaded_images(Array[Message], (ImageAttachmentRef) -> String) -> Array[Message]
+
+pub fn request_image_handle_text(ImageAttachmentRef, version_width~ : Int, version_height~ : Int, access? : ImageAttachmentAccess?) -> String
+
+pub fn required_image_offload(Array[Message], LlmImageRequestBudget, (ImageBlock) -> Int) -> Int
+
+pub fn run_first_token_time(AssistantStreamRun) -> Int?
+
+pub fn run_first_visible_time(AssistantStreamRun) -> Int?
+
+pub fn text_only_image_text(ImageAttachmentRef) -> String
+
+// Errors
+
+// Types and methods
+pub struct AssistantStreamAccumulator {
+  // private fields
+}
+pub fn AssistantStreamAccumulator::new() -> Self
+pub fn AssistantStreamAccumulator::push(Self, TimedStreamChunk) -> TimedStreamChunk
+pub fn AssistantStreamAccumulator::snapshot(Self) -> Array[AssistantStreamRecord]
+
+pub(all) enum AssistantStreamRecord {
+  Run(AssistantStreamRun)
+  Chunk(Int, StreamChunk)
+} derive(Eq, @debug.Debug)
+
+pub(all) enum AssistantStreamRun {
+  TextRun(Int, Int, Array[Int], Array[String])
+  ReasoningRun(Int, Int, Array[Int], Array[String])
+  ToolCallRun(Int, Int, Array[Int], String, String?, Array[String])
+} derive(Eq, @debug.Debug)
+
+pub struct BlockAssembler {
+  // private fields
+}
+pub fn BlockAssembler::blocks(Self) -> Array[ContentBlock]
+pub fn BlockAssembler::finish(Self) -> FinishReason
+pub fn BlockAssembler::interrupted_blocks(Self) -> Array[ContentBlock]
+pub fn BlockAssembler::message(Self, id~ : String, source? : MessageSource) -> Message
+pub fn BlockAssembler::new() -> Self
+pub fn BlockAssembler::push(Self, StreamChunk) -> Unit
+pub fn BlockAssembler::replay_state(Self) -> ReplayEnvelope?
+pub fn BlockAssembler::usage(Self) -> TokenUsage?
+
+pub(all) enum BlockType {
+  TextT
+  ReasoningT
+  ImageT
+  FileT
+  ToolCallT
+  ToolResultT
+} derive(Eq, @debug.Debug)
+
+pub(all) enum ContentBlock {
+  Text(TextBlock)
+  Reasoning(ReasoningBlock)
+  Image(ImageBlock)
+  File(FileBlock)
+  ToolCall(ToolCallBlock)
+  ToolResult(ToolResultBlock)
+} derive(Eq, @debug.Debug)
+
+pub(all) enum ContextForm {
+  Undeclared
+  Instructions
+  Catalog
+  Snapshot(Array[ContextSnapshotSection])
+  Notice(String)
+  Relay
+  Recall
+} derive(Eq, @debug.Debug)
+
+pub(all) struct ContextSnapshotSection {
+  name : String
+  text : String
+} derive(Eq, @debug.Debug)
+
+pub(all) struct FileAttachmentRef {
+  attachment_id : String
+  name : String
+  bytes : Int
+} derive(Eq, @debug.Debug)
+
+pub(all) struct FileBlock {
+  attachment : FileAttachmentRef
+} derive(Eq, @debug.Debug)
+
+pub(all) enum FinishReason {
+  Stop
+  ToolCalls
+  MaxTokens
+  Aborted(LlmFailure)
+  Error(LlmFailure)
+} derive(Eq, @debug.Debug)
+
+pub(all) struct ImageAttachmentAccess {
+  readonly_path : String
+} derive(Eq, @debug.Debug)
+
+pub(all) struct ImageAttachmentRef {
+  attachment_id : String
+  media_type : ImageMediaType
+  bytes : Int
+  width : Int
+  height : Int
+  name : String?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct ImageBlock {
+  attachment : ImageAttachmentRef
+  offloaded : Bool
+} derive(Eq, @debug.Debug)
+
+pub(all) enum ImageMediaType {
+  Png
+  Jpeg
+  Webp
+  Gif
+} derive(Eq, @debug.Debug)
+
+pub(all) enum ImageRepresentation {
+  Raw
+  Base64
+} derive(Eq, @debug.Debug)
+
+pub(all) struct LlmFailure {
+  message : String
+  code : String
+  status : Int?
+  provider_retry_after_ms : Int?
+  request_id : String?
+  offload_images : Int?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct LlmImageRequestBudget {
+  representation : ImageRepresentation
+  max_bytes : Int?
+  max_images : Int?
+  byte_quantum : Int?
+  count_quantum : Int?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct Message {
+  id : String
+  role : Role
+  content : Array[ContentBlock]
+  source : MessageSource
+} derive(Eq, @debug.Debug)
+
+pub(all) enum MessageSource {
+  User
+  Plugin(String, ContextForm)
+  Model(String, String, String?)
+  Tool(String)
+} derive(Eq, @debug.Debug)
+
+pub(all) enum RawChunkType {
+  BlockStartT
+  BlockEndT
+  UsageT
+  FinishT
+} derive(Eq)
+
+pub(all) struct ReasoningBlock {
+  text : String
+} derive(Eq, @debug.Debug)
+
+pub(all) struct ReplayEnvelope {
+  response : String
+  blocks : Array[String]?
+} derive(Eq, @debug.Debug)
+
+pub(all) enum Role {
+  System
+  User
+  Assistant
+} derive(Eq, @debug.Debug)
+
+pub(all) enum StreamChunk {
+  BlockStart(Int, BlockType)
+  TextDelta(Int, String)
+  ReasoningDelta(Int, String)
+  ToolCallDelta(Int, String, String?, String)
+  BlockEnd(Int, ContentBlock)
+  Usage(TokenUsage)
+  Finish(FinishReason, ReplayEnvelope?)
+} derive(Eq, @debug.Debug)
+
+pub(all) struct TextBlock {
+  text : String
+} derive(Eq, @debug.Debug)
+
+pub(all) struct TimedStreamChunk {
+  time : Int
+  chunk : StreamChunk
+} derive(Eq, @debug.Debug)
+
+pub(all) struct TokenUsage {
+  input_tokens : Int
+  output_tokens : Int
+  total_tokens : Int?
+  cache_read_tokens : Int?
+  cache_write_tokens : Int?
+  reasoning_tokens : Int?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct ToolCallBlock {
+  id : String
+  name : String
+  arguments : String
+} derive(Eq, @debug.Debug)
+
+pub(all) struct ToolResultBlock {
+  tool_call_id : String
+  content : Array[ContentBlock]
+  is_error : Bool
+} derive(Eq, @debug.Debug)
+
+pub(all) struct ToolResultMessageInput {
+  call_id : String
+  content : Array[ContentBlock]
+  is_error : Bool
+}
+
+pub(all) struct ToolSchema {
+  name : String
+  description : String
+  parameters : Json
+}
+
+// Type aliases
+pub type MessageId = String
+
+pub type ToolCallId = String
+
+// Traits

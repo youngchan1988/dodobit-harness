@@ -1,0 +1,23 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "username/dodobit-harness/session"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn decode_seq_ranges(Array[EncodedSeq], max_entries? : Int) -> Result[Array[Int], String]
+
+pub fn encode_seq_ranges(Array[Int]) -> Array[EncodedSeq]
+
+// Errors
+
+// Types and methods
+pub(all) enum EncodedSeq {
+  Single(Int)
+  Range(Int, Int)
+} derive(Eq, @debug.Debug)
+
+// Type aliases
+
+// Traits
