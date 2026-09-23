@@ -2,8 +2,11 @@
 package "username/dodobit-harness/agent-loop"
 
 import {
+  "moonbitlang/core/debug",
   "username/dodobit-harness/agent",
+  "username/dodobit-harness/cordis",
   "username/dodobit-harness/llm",
+  "username/dodobit-harness/scope",
   "username/dodobit-harness/session",
   "username/dodobit-harness/session_projection",
   "username/dodobit-harness/system-prompt",
@@ -12,7 +15,21 @@ import {
 }
 
 // Values
+pub fn agent_loop_inactive_state(@cordis.FiberState) -> Bool
+
+pub let agent_loop_service : String
+
+pub fn apply_launcher_identities(Array[ConfiguredAgent], Map[String, LauncherAgentIdentity]?) -> Array[ConfiguredAgent]
+
+pub fn apply_turn_boundary(Json, @session.SessionEvent) -> Json
+
+pub fn assert_agent_options(@agent.AgentOptions) -> Result[Unit, String]
+
+pub fn check_loop_request(@session.Session, LoopRequest) -> Result[Unit, String] raise
+
 pub let cleared_runtime_context : String
+
+pub let configured_agent_identities_key : String
 
 pub fn content_block_from_json(Json) -> @llm.ContentBlock?
 
@@ -60,19 +77,91 @@ pub fn request_proposal(@session.EpochHeader) -> @llm.LlmCallConfig
 
 pub fn resolve_max_parallel_tool_calls(Int?) -> Result[Int, String]
 
+pub fn scope_error_text(@scope.ScopeError) -> String
+
+pub let session_persistence_service : String
+
 pub let system_prompt_source : String
 
 pub let tool_aborted_before_dispatch : String
 
 pub let tool_aborted_before_dispatch_text : String
 
+pub fn turn_boundary_initial_state() -> Json
+
+pub fn turn_boundary_last_turn(Json) -> Int
+
+pub fn turn_boundary_projection_definition() -> @session_projection.ProjectionDefinition
+
+pub fn validate_configured_agents(Array[ConfiguredAgent]) -> Result[Unit, String]
+
+pub fn validate_turn_boundary_state(Json) -> Result[Unit, String]
+
 // Errors
+pub(all) suberror AgentLoopError {
+  AgentLoopNotActive
+  AgentLoopInvalidConfig(String)
+  AgentLoopDisposalFailed(String)
+  AgentLoopNoDriver(String)
+  AgentLoopSetupAborted(String)
+  AgentLoopNotConfigured(String)
+  AgentLoopScopeFailed(String)
+}
+pub fn AgentLoopError::message(Self) -> String
+pub impl Show for AgentLoopError
+
 pub(all) suberror LoopLlmError {
   NoAdapter(String)
   CallFailure(@llm.LlmFailure)
 }
 
+pub(all) suberror SessionPersistenceError {
+  SessionPersistenceNotFoundError(@util.Branded[@session.SessionIdTag])
+  SessionAlreadyExistsError(@util.Branded[@session.SessionIdTag])
+  SessionAlreadyOwnedError(@util.Branded[@session.SessionIdTag])
+  SessionReadOnlyError(@util.Branded[@session.SessionIdTag], String)
+  SessionHandleClosedError(@util.Branded[@session.SessionIdTag], String)
+}
+pub fn SessionPersistenceError::message(Self) -> String
+pub impl Show for SessionPersistenceError
+
 // Types and methods
+pub struct AgentLoop[V] {
+  // private fields
+}
+pub fn[V] AgentLoop::agents(Self[V]) -> @agent.AgentRegistry[V]
+pub fn[V] AgentLoop::configured_agents(Self[V]) -> Array[ConfiguredAgent]
+pub fn[V] AgentLoop::create(Self[V], @util.Branded[@session.SessionIdTag], options? : @agent.AgentOptions, meta? : @session.SessionMetaOptions) -> @agent.Agent[V] raise
+pub fn[V] AgentLoop::create_agent(Self[V], @cordis.Context[V], @agent.CreateAgentOptions[V]) -> @agent.AgentHandle[V] raise
+pub fn[V] AgentLoop::factory(Self[V]) -> @agent.AgentFactory[V]
+pub fn[V] AgentLoop::from_context(@cordis.Context[V], (V) -> Self[V]?) -> Self[V]?
+pub fn[V] AgentLoop::is_active(Self[V]) -> Bool
+pub fn[V] AgentLoop::max_parallel_tool_calls(Self[V]) -> Int
+pub fn[V] AgentLoop::new(@cordis.Context[V], AgentLoopDeps[V], config? : AgentLoopConfig) -> Self[V] raise
+pub fn[V] AgentLoop::on_config_start_failed(Self[V], (@util.Branded[@session.SessionIdTag], String) -> Unit) -> () -> Unit
+pub fn[V] AgentLoop::provide(Self[V], (Self[V]) -> V) -> Result[() -> Unit, @cordis.RegistryError]
+pub fn[V] AgentLoop::resume_agent(Self[V], @cordis.Context[V], @agent.ResumeAgentOptions[V]) -> @agent.AgentHandle[V] raise
+pub fn[V] AgentLoop::resume_with(Self[V], @cordis.Context[V], SessionPersistence, @agent.ResumeAgentOptions[V]) -> @agent.AgentHandle[V] raise
+pub fn[V] AgentLoop::set_max_parallel_tool_calls(Self[V], Int) -> Result[Unit, String]
+pub fn[V] AgentLoop::set_warning_sink(Self[V], (String) -> Unit) -> Unit
+
+pub(all) struct AgentLoopConfig {
+  max_parallel_tool_calls : Int?
+  agents : Array[ConfiguredAgent]
+}
+pub fn AgentLoopConfig::none() -> Self
+
+pub(all) struct AgentLoopDeps[V] {
+  llm : LlmSeam
+  agents : @agent.AgentRegistry[V]
+  system_prompt : @system-prompt.SystemPrompt[V]
+  projections : @session_projection.SessionProjectionRegistry[V]
+  store : @session.SessionStore
+  tools : @tools.ToolRuntime[V]
+  persistence : (V) -> SessionPersistence?
+  identities : (V) -> Map[String, LauncherAgentIdentity]?
+}
+
 pub struct AssistantStreamAttempt {
   // private fields
 }
@@ -91,6 +180,34 @@ pub fn AssistantStreamAttempt::step(Self) -> Int
 pub fn AssistantStreamAttempt::stream(Self) -> Array[@llm.AssistantStreamRecord]
 pub fn AssistantStreamAttempt::turn(Self) -> Int
 pub fn AssistantStreamAttempt::usage(Self) -> @llm.TokenUsage?
+
+type ConfigStartFailedListener
+
+pub(all) struct ConfiguredAgent {
+  id : String
+  session_id : @util.Branded[@session.SessionIdTag]?
+  cwd : String?
+  resume_session_id : @util.Branded[@session.SessionIdTag]?
+  options : @agent.AgentOptions
+}
+pub fn ConfiguredAgent::new(id~ : String, session_id? : @util.Branded[@session.SessionIdTag], cwd? : String, resume_session_id? : @util.Branded[@session.SessionIdTag], options? : @agent.AgentOptions) -> Self
+
+pub struct FactoryOwnership {
+  // private fields
+}
+pub fn FactoryOwnership::dispose(Self) -> Unit
+pub fn FactoryOwnership::is_active(Self) -> Bool
+pub fn[V] FactoryOwnership::new(@cordis.Context[V]) -> Self
+pub fn FactoryOwnership::signal(Self) -> String?
+pub fn FactoryOwnership::track(Self, () -> Unit) -> () -> Unit
+
+pub(all) struct LauncherAgentIdentity {
+  id : @util.Branded[@session.SessionIdTag]
+  resume_existing : Bool
+}
+pub fn LauncherAgentIdentity::new(id~ : @util.Branded[@session.SessionIdTag], resume_existing~ : Bool) -> Self
+
+type LiveAgentTeardown
 
 pub(all) struct LlmSeam {
   prepare_call : (@llm.LlmCallConfig, @agent.CancelSignal) -> Result[PreparedLoopCall?, LoopLlmError]
@@ -116,6 +233,14 @@ pub(all) struct LoopRequest {
   stop : Array[String]?
   messages : Array[@llm.Message]
   tools : Array[@llm.ToolSchema]?
+}
+
+pub struct PreparedAgent[V] {
+  agent : @agent.Agent[V]
+  machine : ReactLoopAgent[V]
+  run_maintenance : ((@agent.CancelSignal) -> Unit raise) -> Unit raise
+  publish : (@agent.SessionStartSource) -> @agent.AgentHandle[V] raise
+  dispose : () -> Unit
 }
 
 pub(all) struct PreparedLoopCall {
@@ -163,6 +288,42 @@ pub struct RuntimeContextProjection {
 pub fn RuntimeContextProjection::new(@session.SessionStore, @session.Session, ids? : () -> @util.Branded[@llm.MessageIdTag]) -> Self raise
 pub fn RuntimeContextProjection::project(Self, String, Array[@llm.ContextSnapshotSection]) -> @llm.Message?
 
+pub(all) enum SessionAccess {
+  Read
+  Write
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SessionHandle {
+  id : @util.Branded[@session.SessionIdTag]
+  header : @session.SessionHeader
+  inherited_event_count : @util.BrandedNumber[@session.SessionLogOffsetTag]
+  access : SessionAccess
+  read : (Int?, Int?) -> SessionHandleReadResult raise
+  append : (Array[@session.SessionEvent]) -> Unit raise
+  flush : () -> Unit raise
+  close : () -> Unit raise
+}
+pub fn SessionHandle::append(Self, Array[@session.SessionEvent]) -> Unit raise
+pub fn SessionHandle::close(Self) -> Unit raise
+pub fn SessionHandle::flush(Self) -> Unit raise
+pub fn SessionHandle::new(id~ : @util.Branded[@session.SessionIdTag], header~ : @session.SessionHeader, inherited_event_count~ : @util.BrandedNumber[@session.SessionLogOffsetTag], access~ : SessionAccess, read~ : (Int?, Int?) -> SessionHandleReadResult raise, append~ : (Array[@session.SessionEvent]) -> Unit raise, flush~ : () -> Unit raise, close~ : () -> Unit raise) -> Self
+pub fn SessionHandle::read(Self, offset? : Int, length? : Int) -> SessionHandleReadResult raise
+
+pub(all) struct SessionHandleReadResult {
+  event_state : @session.SessionSeedEventState
+  events : Array[@session.SessionEvent]
+}
+pub fn SessionHandleReadResult::new(event_state~ : @session.SessionSeedEventState, events~ : Array[@session.SessionEvent]) -> Self
+
+pub(all) struct SessionPersistence {
+  create : (@session.SessionHeader, @util.BrandedNumber[@session.SessionLogOffsetTag]) -> SessionHandle raise
+  open : (@util.Branded[@session.SessionIdTag], SessionAccess) -> SessionHandle raise
+}
+pub fn SessionPersistence::create(Self, @session.SessionHeader, @util.BrandedNumber[@session.SessionLogOffsetTag]) -> SessionHandle raise
+pub fn[V] SessionPersistence::from_context(@cordis.Context[V], (V) -> Self?) -> Self?
+pub fn SessionPersistence::new(create~ : (@session.SessionHeader, @util.BrandedNumber[@session.SessionLogOffsetTag]) -> SessionHandle raise, open~ : (@util.Branded[@session.SessionIdTag], SessionAccess) -> SessionHandle raise) -> Self
+pub fn SessionPersistence::open(Self, @util.Branded[@session.SessionIdTag], access? : SessionAccess) -> SessionHandle raise
+
 pub enum StepEnd {
   Completed
   MaxTokens
@@ -200,6 +361,8 @@ pub(all) struct ToolLoopDeps[V] {
 }
 
 // Type aliases
+pub type ConfiguredAgentIdentities = Map[String, LauncherAgentIdentity]
+
 pub type MessageIdSource = () -> @util.Branded[@llm.MessageIdTag]
 
 // Traits

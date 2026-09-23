@@ -1,0 +1,115 @@
+# dodobit-harness 移植偏差总表（链级，按主题去重）
+
+本文件是 DOD-10「后续模块移植」整条链的**遗留不移植项汇总**，供用户最终验收使用。
+
+12 个阶段各自的完整偏差声明散落在对应 issue 的交付评论里（索引见文末），数百条里绝大多数是同一批结构性差异的重复陈述。本文件把它们**合并成链级条目**：一条主题 = 一处「TS 有什么、MoonBit 没有什么、本项目改用什么承接、影响哪个阶段」。单阶段独有的偏差另列一节。
+
+主题与阶段的对应关系取自 DOD-19（阶段 12）门禁评论对 12 个阶段交付评论的逐条核对结论；每条主题下的承接物都给出本仓库内的可核位置。
+
+---
+
+## 一、链级主题
+
+### 1. async / Promise 全面塌缩为同步
+
+**TS**：内核、驱动、注册表、生命周期普遍异步（`async`/`await`、`Promise.withResolvers`、`AbortController`、微任务窗口）。
+**MoonBit**：链的既定策略是**同步优先**（DOD-10 已确认的四项决策之一），所以 `serial`/`parallel` 退化为同步串行、`await` 退化为普通调用、`whenIdle` 退化为恒等、`runMaintenance` 内联执行。
+**后果**：所有「落在两个 `await` 之间的窗口」的用例无对应物——取消要靠监听器触发才可达，靠时序触发的不可达。
+**涉及阶段**：第 3、4、5、9、11、12 阶段（8 个阶段共有，最重复者）。
+
+### 2. `AbortSignal` 删除或降级
+
+**TS**：创建 / 恢复 / 持久化操作都带 `{ signal }`，可以在途中止。
+**MoonBit**：选项记录（`CreateAgentOptions`/`ResumeAgentOptions`）不带 signal（第 5 阶段的决定，`agent/agent.mbt` 头部声明）；驱动侧改用自己的 `CancelSignal`（只有 `abort`/`is_aborted`，**没有 reason**，`agent/types.mbt`）。
+**后果**：调用方无法中止一次在途的创建；TS 里 signal 携带的取消原因由驱动另行记录。
+**涉及阶段**：第 4、5、8、9、11、12 阶段。
+
+### 3. `deepFreeze` / `Object.freeze` 不可复刻
+
+**TS**：`deepFreeze` 冻结派发出去的消息树与请求对象，重建不变量靠 `Object.isFrozen` 判定。
+**MoonBit**：**没有对象冻结，也没有可冻结的别名**——`struct` 赋值即拷贝，唯一的共享容器是 `Array`/`Map`，其可变性是容器自身的属性而非派发契约。承接物是**值语义本身**：`util/values.mbt` 提供 `snapshot_json_value`（深拷贝 + 有限数校验 + 环检测），调用方拿到的是独立快照。
+**后果**：`request-freeze.spec.ts`、`Object.isFrozen` 相关的守卫在移植中不可表达（属"不可表达"而非"跳过"）。
+**涉及阶段**：第 1、2、3、8、9、12 阶段。
+
+### 4. `structuredClone` → `snapshot_json_value` / 值拷贝
+
+**TS**：`structuredClone` 用于把持久化读回的 header、事件等复制成调用方私有副本。
+**MoonBit**：`Json` 走第 1 阶段的 `snapshot_json_value`；`SessionHeader` 一类纯值结构体天然是值拷贝，无需克隆。
+**涉及阶段**：第 1、3、4、8、9、10 阶段。
+
+### 5. `WeakMap` / `WeakSet` 键 → id 键 `Map`
+
+**TS**：用 `WeakMap`/`WeakSet` 做「已处理对象」的记忆（冻结过的消息、注册过的 hook、去重过的工具）。
+**MoonBit**：结构体没有可作键的对象身份，闭包也无法比较，所以凡需要「按对象记忆」的地方一律改为**自增 id 键的 `Map`**：`cordis/events.mbt:70/82` 的 hook id、`agent/events.mbt:130` 的 `AgentHook.id`（`:128` 的注释把理由写出来了："MoonBit cannot compare closures"）、`agent-loop/loop.mbt` 的 `LiveAgentTeardown` 与 `ConfigStartFailedListener`（第 12 阶段新加，取号后用显式 `remove` 撤销）。
+**与它相对的不是同一件事**：`agent/registry.mbt:172` 的 `store : Map[SessionId, AgentEntry[V]]` 键是**持久的会话语义身份**，本来就该用 `SessionId`，不是对象身份的替代品；同理 `session_projection` 的注册表按投影 `key` 索引。这些不算本条的实例。
+**后果**：不再有 GC 驱动的自动回收，条目靠显式 `remove` 清理。
+**涉及阶段**：第 1、2、3、5、8、9、10、12 阶段。其中**在文件头显式声明过这条的只有第 8 阶段**（`tools/registry.mbt:72-78`）；第 5 阶段（`agent/events.mbt`、`agent/agent.mbt`、`agent/types.mbt`）与第 12 阶段是**实现中采用、未在文件头声明**——`agent/events.mbt` 的偏差小节在 `:16-53`，只声明了另外四条，`:128` 是结构体自己的文档注释，不是那条声明。
+
+### 6. MoonBit 字符串序 ≠ JS UTF-16 码元序
+
+**TS**：默认 `sort()` 按 UTF-16 码元比较。
+**MoonBit**：内建 `Compare for String` 的序与 JS 不同，因此凡依赖排序稳定性的位置都改成**显式按 UTF-16 码元比较**（`system-prompt/system_prompt_wbtest.mbt` 有专门的用例把这条钉住；`tools/registry.mbt` 的已知工具名排序、`llm/message.mbt` 的截断计数同理）。
+**涉及阶段**：第 4、8 阶段（另在第 11、12 阶段被引用）。
+
+### 7. 类型化载荷吃掉运行时的 JSON 形状校验
+
+**TS**：载荷是运行时对象，解码处要逐字段做形状校验（zod / 手写守卫），非法输入在校验层被拒。
+**MoonBit**：载荷是类型化 `struct`/`enum`，非法形状在构造处就不成立，因此校验层只剩**类型不能强制的那部分**（非负、有限数、非负零、环、跨字段一致性），其余校验分支在移植中不可达，落在覆盖率盲区里。
+**涉及阶段**：第 1、2、3、6、9、12 阶段。
+
+### 8. 未移植的伴随服务
+
+三处「TS 有、本链没有」的服务，各有确定的退化方式：
+
+| TS 服务 | 承接方式 | 影响阶段 |
+| --- | --- | --- |
+| `dsh-settings` | 不移植；`AgentLoop` 的上限改为单一写者（构造期解析 + 一格的读穿），`settings.spec.ts` 整体排除 | 12 |
+| `dsh-session-persistence` | 不移植；按「可选服务缝」承接：`ctx.get('sessionPersistence')` → 返回 `None` 的类型化查找，缺席走与 TS 相同的降级分支，`SessionPersistenceNotFoundError` 在 `agent-loop/persistence.mbt` 同名重声明 | 12 |
+| `dsh-invariants` | 不移植；其 `apply`/`install` 管线无对应物，但**检查本身**按纯函数移植（`agent-loop/invariant.mbt:check_loop_request`） | 3、4、5、8、12 |
+
+### 9. `llm-streaming` 是宿主接缝
+
+**TS**：`core/llm` 的 streaming 子系统（adapter 注册、重试策略、`GenerateOptions`、`PreparedLlmCall`、`LlmError`）是内核的一部分，驱动通过 `ctx.llm.stream(request)` 派发。
+**MoonBit**：该子系统在任何阶段都不存在（第 1 阶段只取了 `packages/llm/llm` 的词汇子集）。承接物是 `LlmSeam`（`prepare_call` + `stream`），由宿主提供。
+**已知的具体降级**（第 12 阶段逐条声明）：`stream` 不携带 signal，TS 适配器可以看到请求对象上的 signal 并放弃在途请求，本移植的 `stream` 一次返回整段 chunk 数组，没有「在途请求」可中止；取消只在调用前后由 `signal_check` 观察。`LoopRequest` 同时丢掉了 `sessionId` 与 `signal`，其中 `sessionId` 由「一个 loop 只驱动一个 `Session`」结构性补回。
+**涉及阶段**：第 1、5、11、12 阶段。
+
+### 10. 覆盖率盲区 = 构造上不可达的防御分支
+
+12 个阶段的覆盖率报告里未覆盖的行**全部**是同一类东西：类型系统已经排除的输入、上一条主题 7 描述的运行时校验分支、以及 `ctx.effect` 之类只会在编织前/后失败的兜底臂。没有正常路径缺口。每个阶段交付评论里都给出了自己的未覆盖行数与归属。
+
+---
+
+## 二、只影响单一阶段的偏差（不重复，其余见各阶段交付评论）
+
+- **第 1 阶段**：`JsonValue` 用内建 `Json` 而非移植本地枚举；`walkJsonValue` 只保留类型不能强制的部分。
+- **第 2 阶段**：`EventValue` 是封闭枚举而不是开放式联合。
+- **第 3 阶段**：`session` 的写入句柄与持久化后端分层，句柄的租约语义属未移植的后端包。
+- **第 4 阶段**：`toolOrder` 校验与渲染合并到同一处；zod schema 由显式校验函数替代。
+- **第 5 阶段**：`Agent` 是单一 struct（TS 是声明合并的接口）；身份用自增 `Int` 而非对象同一性；`AbortSignal` 从选项记录中删除。
+- **第 6 / 7 / 8 阶段**：tools 的四个阶段按「类型层 / PTC schema / 注册表与 scope 消费方 / 执行管线」切分；执行管线的分阶段调度器塌缩为一次 `execute`。
+- **第 9 阶段**：工具批次的「并行安全兄弟全部先启动」在同步模型下不可观测，改为按模型顺序依次启动。
+- **第 10 阶段**：投影单元的状态是 `Json`，配显式校验器取代 zod schema。
+- **第 11 阶段**：`ReactLoopAgent` 与 `Agent` 分离（TS 里前者实现后者）；`inbox` 门面以可 raise 形态交付，绑定留给第 12 阶段。
+- **第 12 阶段**：见 `agent-loop/loop.mbt` 与 `agent-loop/agent.mbt` 的文件头；要点同上表第 8、9 条与主题 1、2。
+
+---
+
+## 三、12 个阶段偏差声明的索引
+
+| 阶段 | Issue | 分支 | 偏差声明位置 |
+| --- | --- | --- | --- |
+| 1 | DOD-20 | `port/shared-base-types` | DOD-20 交付评论 + `util/values.mbt` 文件头 |
+| 2 | DOD-11 | `port/session-events` | DOD-11 交付评论 + `session/types.mbt` 文件头 |
+| 3 | DOD-12 | `port/session-store` | DOD-12 交付评论 |
+| 4 | DOD-13 | `port/system-prompt` | DOD-13 交付评论 + `system-prompt/types.mbt` 文件头 |
+| 5 | DOD-17 | `port/agent` | DOD-17 交付评论 + `agent/agent.mbt`、`agent/types.mbt` 文件头（均不含 id 键 `Map` 那条） |
+| 6 | DOD-14 | `port/tools-types` | DOD-14 交付评论 |
+| 7 | DOD-16 | `port/tools-ptc-schema` | DOD-16 交付评论 |
+| 8 | DOD-15 | `port/tools-registry` | DOD-15 交付评论 + `tools/registry.mbt` 文件头 |
+| 9 | DOD-21 | `port/tools-execution` | DOD-21 交付评论 + `tools/execution.mbt` 文件头 |
+| 10 | DOD-22 | `port/session-projection` | DOD-22 交付评论 + `session_projection/types.mbt` 文件头 |
+| 11 | DOD-18 | `port/agent-loop` | DOD-18 交付评论 + `agent-loop/agent.mbt` 文件头 |
+| 12 | DOD-19 | `port/agent-loop-driver` | DOD-19 交付评论 + `agent-loop/loop.mbt`、`agent-loop/agent.mbt` 文件头 + `agent-loop/loop_test.mbt` 文件头（逐用例不移植清单） |
+
+链之前的 cordis 内核与 scope 四阶段（DOD-5/6/7/8）的偏差声明在其各自 issue 的交付评论中，主题与上表第 1、3、5 条同类。

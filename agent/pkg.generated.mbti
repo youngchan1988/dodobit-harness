@@ -71,13 +71,13 @@ pub fn[V] Agent::set_status(Self[V], AgentStatus) -> Unit
 pub fn[V] Agent::status(Self[V]) -> AgentStatus
 
 pub(all) struct AgentDriver {
-  cancel : (@session.AgentCancelCause, CancelOptions) -> Unit
-  when_idle : () -> Unit
-  run_maintenance : (() -> Unit) -> Unit
-  send : (@llm.Message, @session.InboxTarget, Bool) -> Unit
-  followup : (@llm.Message) -> Unit
-  steer : (@llm.Message) -> Unit
-  inject : (@llm.Message) -> Unit
+  cancel : (@session.AgentCancelCause, CancelOptions) -> Unit raise
+  when_idle : () -> Unit raise
+  run_maintenance : (() -> Unit raise) -> Unit raise
+  send : (@llm.Message, @session.InboxTarget, Bool) -> Unit raise
+  followup : (@llm.Message) -> Unit raise
+  steer : (@llm.Message) -> Unit raise
+  inject : (@llm.Message) -> Unit raise
 }
 pub fn AgentDriver::unattached() -> Self
 
@@ -164,9 +164,10 @@ pub fn[V, T] AgentRegistry::without_initiator(Self[V], () -> T raise) -> T raise
 
 pub(all) enum AgentSerialEvent {
   Created(SessionStartSource)
-  TurnStopping(Int)
-} derive(Eq, @debug.Debug)
+  TurnStopping(Int, CancelSignal)
+} derive(@debug.Debug)
 pub fn AgentSerialEvent::event_name(Self) -> String
+pub impl Eq for AgentSerialEvent
 
 pub struct AgentSetupCommit {
   commit : () -> Result[Unit, String]
@@ -232,25 +233,25 @@ pub(all) struct EnterStep {
 } derive(Eq, @debug.Debug)
 
 pub(all) struct Inbox {
-  next_turn : () -> Array[@llm.Message]
-  next_step : () -> Array[@llm.Message]
-  clear : () -> Unit
-  append : (@session.InboxTarget, @llm.Message) -> Unit
-  prepend : (@session.InboxTarget, @llm.Message) -> Unit
-  replace : (@util.Branded[@llm.MessageIdTag], @llm.Message) -> Bool
-  remove : (@util.Branded[@llm.MessageIdTag]) -> Bool
-  splice : (@session.InboxTarget, Int, Int, Array[@llm.Message]) -> Array[@llm.Message]
+  next_turn : () -> Array[@llm.Message] raise
+  next_step : () -> Array[@llm.Message] raise
+  clear : () -> Unit raise
+  append : (@session.InboxTarget, @llm.Message) -> Unit raise
+  prepend : (@session.InboxTarget, @llm.Message) -> Unit raise
+  replace : (@util.Branded[@llm.MessageIdTag], @llm.Message) -> Bool raise
+  remove : (@util.Branded[@llm.MessageIdTag]) -> Bool raise
+  splice : (@session.InboxTarget, Int, Int, Array[@llm.Message]) -> Array[@llm.Message] raise
 }
-pub fn Inbox::append(Self, @session.InboxTarget, @llm.Message) -> Unit
-pub fn Inbox::clear(Self) -> Unit
+pub fn Inbox::append(Self, @session.InboxTarget, @llm.Message) -> Unit raise
+pub fn Inbox::clear(Self) -> Unit raise
 pub fn Inbox::empty() -> Self
-pub fn Inbox::new(next_turn~ : () -> Array[@llm.Message], next_step~ : () -> Array[@llm.Message], clear~ : () -> Unit, append~ : (@session.InboxTarget, @llm.Message) -> Unit, prepend~ : (@session.InboxTarget, @llm.Message) -> Unit, replace~ : (@util.Branded[@llm.MessageIdTag], @llm.Message) -> Bool, remove~ : (@util.Branded[@llm.MessageIdTag]) -> Bool, splice~ : (@session.InboxTarget, Int, Int, Array[@llm.Message]) -> Array[@llm.Message]) -> Self
-pub fn Inbox::next_step(Self) -> Array[@llm.Message]
-pub fn Inbox::next_turn(Self) -> Array[@llm.Message]
-pub fn Inbox::prepend(Self, @session.InboxTarget, @llm.Message) -> Unit
-pub fn Inbox::remove(Self, @util.Branded[@llm.MessageIdTag]) -> Bool
-pub fn Inbox::replace(Self, @util.Branded[@llm.MessageIdTag], @llm.Message) -> Bool
-pub fn Inbox::splice(Self, @session.InboxTarget, Int, Int, Array[@llm.Message]) -> Array[@llm.Message]
+pub fn Inbox::new(next_turn~ : () -> Array[@llm.Message] raise, next_step~ : () -> Array[@llm.Message] raise, clear~ : () -> Unit raise, append~ : (@session.InboxTarget, @llm.Message) -> Unit raise, prepend~ : (@session.InboxTarget, @llm.Message) -> Unit raise, replace~ : (@util.Branded[@llm.MessageIdTag], @llm.Message) -> Bool raise, remove~ : (@util.Branded[@llm.MessageIdTag]) -> Bool raise, splice~ : (@session.InboxTarget, Int, Int, Array[@llm.Message]) -> Array[@llm.Message] raise) -> Self
+pub fn Inbox::next_step(Self) -> Array[@llm.Message] raise
+pub fn Inbox::next_turn(Self) -> Array[@llm.Message] raise
+pub fn Inbox::prepend(Self, @session.InboxTarget, @llm.Message) -> Unit raise
+pub fn Inbox::remove(Self, @util.Branded[@llm.MessageIdTag]) -> Bool raise
+pub fn Inbox::replace(Self, @util.Branded[@llm.MessageIdTag], @llm.Message) -> Bool raise
+pub fn Inbox::splice(Self, @session.InboxTarget, Int, Int, Array[@llm.Message]) -> Array[@llm.Message] raise
 
 pub(all) struct InboxState {
   next_turn : Array[@llm.Message]

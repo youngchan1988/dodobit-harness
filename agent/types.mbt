@@ -308,58 +308,67 @@ pub fn inbox_target_label(target : InboxTarget) -> String {
 /// The two live lists are functions rather than properties: TS reads
 /// `inbox.nextTurn` on each access, and a ported struct field would hand out the
 /// list as it was when the record was built.
+///
+/// **Every operation may raise.** TS's `Inbox` members return promises that
+/// reject: the durable splice write is a session append (`inbox.ts:60-118`), so
+/// a refused append leaves the pending lists untouched and surfaces to the
+/// caller. The record typed them as total because this stage had no driver to
+/// bind; the loop's `ReactLoopInbox` facade (`agent-loop/inbox.mbt`) is that
+/// driver and does raise, so the fields carry `raise` — the binding stage 11
+/// handed to stage 12. A host composing an `Inbox` from non-raising operations
+/// is unaffected: a total function is a `raise`-ing one.
 pub(all) struct Inbox {
   /// Prompts awaiting individual turns.
-  next_turn : () -> Array[@llm.Message]
+  next_turn : () -> Array[@llm.Message] raise
   /// Input awaiting the next step boundary.
-  next_step : () -> Array[@llm.Message]
+  next_step : () -> Array[@llm.Message] raise
   /// Durably cancel all pending input, clearing next-step before next-turn.
-  clear : () -> Unit
+  clear : () -> Unit raise
   /// Append one message to a pending list.
-  append : (InboxTarget, @llm.Message) -> Unit
+  append : (InboxTarget, @llm.Message) -> Unit raise
   /// Prepend one message to a pending list.
-  prepend : (InboxTarget, @llm.Message) -> Unit
+  prepend : (InboxTarget, @llm.Message) -> Unit raise
   /// Replace one pending message in place; reports whether it was still pending.
-  replace : (@llm.MessageId, @llm.Message) -> Bool
+  replace : (@llm.MessageId, @llm.Message) -> Bool raise
   /// Remove one pending message; reports whether it was still pending.
-  remove : (@llm.MessageId) -> Bool
+  remove : (@llm.MessageId) -> Bool raise
   /// Apply standard splice semantics and durably record the normalized result,
   /// returning the removed messages.
-  splice : (InboxTarget, Int, Int, Array[@llm.Message]) -> Array[@llm.Message]
+  splice : (InboxTarget, Int, Int, Array[@llm.Message]) -> Array[@llm.Message] raise
 }
 
 ///|
 /// Build one inbox capability record from the driver's eight operations.
 /// Source: `runtime-types.ts:48-100`.
 pub fn Inbox::new(
-  next_turn~ : () -> Array[@llm.Message],
-  next_step~ : () -> Array[@llm.Message],
-  clear~ : () -> Unit,
-  append~ : (InboxTarget, @llm.Message) -> Unit,
-  prepend~ : (InboxTarget, @llm.Message) -> Unit,
-  replace~ : (@llm.MessageId, @llm.Message) -> Bool,
-  remove~ : (@llm.MessageId) -> Bool,
-  splice~ : (InboxTarget, Int, Int, Array[@llm.Message]) -> Array[@llm.Message],
+  next_turn~ : () -> Array[@llm.Message] raise,
+  next_step~ : () -> Array[@llm.Message] raise,
+  clear~ : () -> Unit raise,
+  append~ : (InboxTarget, @llm.Message) -> Unit raise,
+  prepend~ : (InboxTarget, @llm.Message) -> Unit raise,
+  replace~ : (@llm.MessageId, @llm.Message) -> Bool raise,
+  remove~ : (@llm.MessageId) -> Bool raise,
+  splice~ : (InboxTarget, Int, Int, Array[@llm.Message]) -> Array[@llm.Message] raise,
 ) -> Inbox {
   { next_turn, next_step, clear, append, prepend, replace, remove, splice, }
 }
 
 ///|
 /// Prompts awaiting individual turns. Source: `runtime-types.ts:49`.
-pub fn Inbox::next_turn(self : Inbox) -> Array[@llm.Message] {
+pub fn Inbox::next_turn(self : Inbox) -> Array[@llm.Message] raise {
   (self.next_turn)()
 }
 
 ///|
 /// Input awaiting the next step boundary. Source: `runtime-types.ts:51`.
-pub fn Inbox::next_step(self : Inbox) -> Array[@llm.Message] {
+pub fn Inbox::next_step(self : Inbox) -> Array[@llm.Message] raise {
   (self.next_step)()
 }
 
 ///|
 /// Durably cancel all pending input, clearing next-step before next-turn.
 /// Source: `runtime-types.ts:54`.
-pub fn Inbox::clear(self : Inbox) -> Unit {
+pub fn Inbox::clear(self : Inbox) -> Unit raise {
   (self.clear)()
 }
 
@@ -369,7 +378,7 @@ pub fn Inbox::append(
   self : Inbox,
   target : InboxTarget,
   message : @llm.Message,
-) -> Unit {
+) -> Unit raise {
   (self.append)(target, message)
 }
 
@@ -379,7 +388,7 @@ pub fn Inbox::prepend(
   self : Inbox,
   target : InboxTarget,
   message : @llm.Message,
-) -> Unit {
+) -> Unit raise {
   (self.prepend)(target, message)
 }
 
@@ -390,14 +399,14 @@ pub fn Inbox::replace(
   self : Inbox,
   message_id : @llm.MessageId,
   new_message : @llm.Message,
-) -> Bool {
+) -> Bool raise {
   (self.replace)(message_id, new_message)
 }
 
 ///|
 /// Remove one pending message, reporting whether it was still pending.
 /// Source: `runtime-types.ts:84`.
-pub fn Inbox::remove(self : Inbox, message_id : @llm.MessageId) -> Bool {
+pub fn Inbox::remove(self : Inbox, message_id : @llm.MessageId) -> Bool raise {
   (self.remove)(message_id)
 }
 
@@ -410,7 +419,7 @@ pub fn Inbox::splice(
   start : Int,
   delete_count : Int,
   inserted : Array[@llm.Message],
-) -> Array[@llm.Message] {
+) -> Array[@llm.Message] raise {
   (self.splice)(target, start, delete_count, inserted)
 }
 
@@ -457,21 +466,27 @@ pub fn Inbox::empty() -> Inbox {
 /// claims), which is not part of this stage. `AgentDriver::unattached()` routes
 /// them to `Inbox`-less no-ops so a host can compose an agent before its driver
 /// exists, without the package claiming behaviour it does not implement.
+///
+/// **Every operation may raise**, for the same reason the `Inbox` fields do:
+/// the driver these route to is `ReactLoopAgent`, whose `cancel`/`send`/
+/// `followup`/`steer`/`inject`/`run_maintenance` all raise, and the loop
+/// latches that failure onto the caller rather than dropping it. A host whose
+/// driver is total is unaffected.
 pub(all) struct AgentDriver {
   /// Abort the active turn — unless `keepInbox` preserves pending work.
-  cancel : (@session.AgentCancelCause, CancelOptions) -> Unit
+  cancel : (@session.AgentCancelCause, CancelOptions) -> Unit raise
   /// Resolve once no active driver or maintenance task remains.
-  when_idle : () -> Unit
+  when_idle : () -> Unit raise
   /// Run one non-turn maintenance task to completion.
-  run_maintenance : (() -> Unit) -> Unit
+  run_maintenance : (() -> Unit raise) -> Unit raise
   /// Route identified input to an inbox boundary and optionally wake the driver.
-  send : (@llm.Message, InboxTarget, Bool) -> Unit
+  send : (@llm.Message, InboxTarget, Bool) -> Unit raise
   /// Queue an ordinary follow-up turn and wake the driver.
-  followup : (@llm.Message) -> Unit
+  followup : (@llm.Message) -> Unit raise
   /// Submit steering for the nearest step.
-  steer : (@llm.Message) -> Unit
+  steer : (@llm.Message) -> Unit raise
   /// Queue model-facing context for the next pre-step without waking.
-  inject : (@llm.Message) -> Unit
+  inject : (@llm.Message) -> Unit raise
 }
 
 ///|
@@ -483,7 +498,7 @@ pub fn AgentDriver::unattached() -> AgentDriver {
   {
     cancel: fn(_cause, _options) { () },
     when_idle: fn() { () },
-    run_maintenance: fn(task) { task() },
+    run_maintenance: fn(task) raise { task() },
     send: fn(_message, _target, _wakeup) { () },
     followup: fn(_message) { () },
     steer: fn(_message) { () },

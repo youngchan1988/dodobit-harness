@@ -431,7 +431,7 @@ fn watch_lifecycle(
     fn(agent, event) {
       match event {
         @agent.Created(_) => log.push("created:" + agent.id().value)
-        @agent.TurnStopping(_) => ()
+        @agent.TurnStopping(_, _) => ()
       }
       Ok(())
     },
