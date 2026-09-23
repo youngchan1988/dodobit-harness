@@ -915,6 +915,8 @@ test "defineTool compiles both schemas and wraps execute with argument validatio
     },
     timeout_ms: None,
     is_concurrency_safe: None,
+    present_call: None,
+    present_result: None,
     execute: fn(args, _exec) {
       let fields = match args {
         Object(entries) => entries
@@ -965,6 +967,8 @@ test "defineTool refuses model arguments that violate the parameter schema (tool
     }),
     timeout_ms: None,
     is_concurrency_safe: None,
+    present_call: None,
+    present_result: None,
     execute: fn(args, _exec) {
       let path = match args {
         Object(entries) =>
@@ -1086,6 +1090,8 @@ test "defineTool does not consult isConcurrencySafe on invalid arguments (tools.
       seen.push(args)
       true
     }),
+    present_call: None,
+    present_result: None,
     execute: fn(_args, _exec) { Json::null() },
   })
   let classify = match tool.is_concurrency_safe {
@@ -1110,6 +1116,8 @@ test "defineTool without an isConcurrencySafe callback leaves it absent (tools.s
     output: text_output(jobj({ "type": jstr("null") })),
     timeout_ms: None,
     is_concurrency_safe: None,
+    present_call: None,
+    present_result: None,
     execute: fn(_args, _exec) { Json::null() },
   })
   assert_true(tool.is_concurrency_safe is None)
@@ -1124,6 +1132,8 @@ fn timeout_fixture(timeout_ms : Int?) -> @tools.ToolDefinition raise Error {
     parameters: jobj({}),
     timeout_ms,
     is_concurrency_safe: None,
+    present_call: None,
+    present_result: None,
     execute: fn(_args, _exec) { [@llm.Text({ text: "ok", })] },
   })
 }

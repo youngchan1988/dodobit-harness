@@ -157,8 +157,9 @@ pub fn[V] SystemPrompt::variable(Self[V], String, (AssembleContext) -> String?) 
 pub(all) struct ToolProviderResult {
   schemas : Array[@llm.ToolSchema]
   known_names : Array[String]?
+  failure : String?
 }
-pub fn ToolProviderResult::new(Array[@llm.ToolSchema], known_names? : Array[String]) -> Self
+pub fn ToolProviderResult::new(Array[@llm.ToolSchema], known_names? : Array[String], failure? : String) -> Self
 
 // Type aliases
 pub type ToolProvider = (AssembleContext) -> ToolProviderResult
