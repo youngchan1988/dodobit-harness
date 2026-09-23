@@ -1,0 +1,44 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "username/dodobit-harness/cordis"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn is_bailed(EventValue?) -> Bool
+
+// Errors
+
+// Types and methods
+pub(all) enum DispatchMode {
+  Emit
+  Parallel
+  Serial
+  Bail
+  Waterfall
+} derive(Eq, @debug.Debug)
+
+pub struct EventBus[P, C] {
+  // private fields
+}
+pub fn[P, C] EventBus::bail(Self[P, C], String, P, filter? : (C) -> Bool) -> EventValue?
+pub fn[P, C] EventBus::emit(Self[P, C], String, P, filter? : (C) -> Bool) -> Unit
+pub fn[P, C] EventBus::new() -> Self[P, C]
+pub fn[P, C] EventBus::on(Self[P, C], String, (P, () -> EventValue?) -> EventValue?, C, prepend? : Bool, global? : Bool) -> () -> Bool
+pub fn[P, C] EventBus::on_dispatch(Self[P, C], (DispatchMode, String) -> Unit) -> Unit
+pub fn[P, C] EventBus::once(Self[P, C], String, (P, () -> EventValue?) -> EventValue?, C, prepend? : Bool, global? : Bool) -> () -> Bool
+pub fn[P, C] EventBus::parallel(Self[P, C], String, P, filter? : (C) -> Bool) -> Unit
+pub fn[P, C] EventBus::serial(Self[P, C], String, P, filter? : (C) -> Bool) -> EventValue?
+pub fn[P, C] EventBus::waterfall(Self[P, C], String, P, () -> EventValue?, filter? : (C) -> Bool) -> EventValue?
+
+pub(all) enum EventValue {
+  Null
+  Bool(Bool)
+  Int(Int)
+  Str(String)
+} derive(Eq, @debug.Debug)
+
+// Type aliases
+
+// Traits
