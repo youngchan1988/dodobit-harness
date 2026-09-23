@@ -429,6 +429,18 @@ fn[V] Context::label_for(self : Context[V], name : String) -> String {
 }
 
 ///|
+/// The isolation label `name` currently resolves to on this context's chain, or
+/// `None` when no ancestor declared one.
+/// Source: `reflect.ts:286-287` — the read half of `label_for`, exposed because
+/// a caller that wants to *observe* a scope rather than join one must not
+/// allocate the default label on the root. `Context::get` reads the same link
+/// for a service; this reads it for a name that carries no entry, which is how
+/// a tag living in the isolation chain is looked up.
+pub fn[V] Context::label(self : Context[V], name : String) -> String? {
+  self.isolate.lookup(name)
+}
+
+///|
 /// Read a service without the `inject` requirement.
 /// Source: `reflect.ts:233-243` — the entry is looked up by the label `name`
 /// resolves to, and an unprovided name reads as `None` rather than allocating a
