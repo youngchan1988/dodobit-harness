@@ -115,6 +115,115 @@ test "omits meta when no presentation projector is declared (tools.spec.ts:122)"
 }
 
 ///|
+test "runs the captured content projector before policy and keeps later replacement authoritative (tools.spec.ts:104)" {
+  let (ctx, runtime) = mount()
+  ignore(ctx)
+  let definition = @tools.define_tool({
+    defer_loading: false,
+    project_content: Some(fn(_exec, _result) -> Array[@llm.ContentBlock]? {
+      Some([text("prepared")])
+    }),
+    name: "projected",
+    description: "projected result",
+    parameters: jobj({}),
+    output: {
+      schema: jobj({ "type": jstr("string") }),
+      render: fn(_args, _value) { [text("fallback")] },
+      presentation_meta: None,
+    },
+    timeout_ms: None,
+    is_concurrency_safe: None,
+    present_call: None,
+    present_result: None,
+    finalize_content: None,
+    execute: fn(_args, _exec) { jstr("canonical") },
+  })
+  let _ = expect_ok(runtime.register(definition))
+  let seen_by_policy : Array[String] = []
+  let _ = runtime.register_post_execute(fn(
+    payload,
+    next,
+  ) -> @tools.PostToolDecision raise Error {
+    let (_, result) = payload
+    for text in result_texts(result) {
+      seen_by_policy.push(text)
+    }
+    let _ = next()
+    @tools.post_decision_accept_content([text("policy result")])
+  })
+  // The projector is a host callback; the model-facing schema is an allowlist,
+  // so a `ToolSchema` cannot carry it (in TS the key probe pins the same fact).
+  let schemas = runtime.schemas()
+  assert_eq(schemas.length(), 1)
+  assert_eq(schemas[0].name, "projected")
+  let result = runtime.execute(
+    execute_input("projection", "projected", jobj({})),
+  )
+  // Post-execute observed the PROJECTED content, not the renderer's fallback:
+  // the projection step runs before policy. Its own replacement then wins.
+  //
+  // The TS case also rewrites `definition.projectContent` from a pre-execute
+  // listener to prove the CALL captured the first projector. A `ToolDefinition`
+  // is an immutable value here and the record is taken before policy runs, so
+  // that rewrite has no spelling; what the capture means observably — the
+  // running call uses the projector it started with — is what this pins.
+  assert_eq(seen_by_policy, ["prepared"])
+  assert_eq(result_texts(result), ["policy result"])
+  assert_false(result.is_error())
+  // Replacing content leaves the canonical value alone.
+  assert_eq(result.value(), Some(jstr("canonical")))
+}
+
+///|
+test "normalizes a throwing content projector without running post-execute (tools.spec.ts:131)" {
+  let (ctx, runtime) = mount()
+  ignore(ctx)
+  let mut post_calls = 0
+  let _ = expect_ok(
+    runtime.register(
+      @tools.define_tool({
+        defer_loading: false,
+        project_content: Some(fn(
+          _exec,
+          _result,
+        ) -> Array[@llm.ContentBlock]? raise Error {
+          raise Failure("projection failed")
+        }),
+        name: "projector-throws",
+        description: "projector throws",
+        parameters: jobj({}),
+        output: {
+          schema: jobj({ "type": jstr("string") }),
+          render: fn(_args, _value) { [text("unused")] },
+          presentation_meta: None,
+        },
+        timeout_ms: None,
+        is_concurrency_safe: None,
+        present_call: None,
+        present_result: None,
+        finalize_content: None,
+        execute: fn(_args, _exec) { jstr("value") },
+      }),
+    ),
+  )
+  let _ = runtime.register_post_execute(fn(
+    _payload,
+    next,
+  ) -> @tools.PostToolDecision raise Error {
+    post_calls = post_calls + 1
+    next()
+  })
+  let result = runtime.execute(
+    execute_input("projection-error", "projector-throws", jobj({})),
+  )
+  // A raising projector is contained as the call's final error, and policy
+  // never observes the call: no post-execute decision can undo it.
+  assert_true(result.is_error())
+  assert_true(result_text(result).contains("projection failed"))
+  assert_eq(post_calls, 0)
+}
+
+///|
 test "rejects schema-mismatched body values before post-execute (tools.spec.ts:241)" {
   let (ctx, runtime) = mount()
   ignore(ctx)

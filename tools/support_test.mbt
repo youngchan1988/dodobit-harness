@@ -343,10 +343,11 @@ fn plain_tool(
   name : String,
   description? : String = "",
   is_concurrency_safe? : (Json) -> Bool,
+  defer_loading? : Bool = false,
 ) -> @tools.ToolDefinition raise Error {
   let description = if description == "" { name } else { description }
   @tools.define_tool({
-    defer_loading: false,
+    defer_loading,
     name,
     description,
     parameters: jobj({}),
