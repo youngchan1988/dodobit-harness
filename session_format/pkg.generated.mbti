@@ -1,0 +1,148 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "username/dodobit-harness/session_format"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn assert_event_payload(SessionFormatEvent) -> Result[Unit, SessionFormatError]
+
+pub fn assert_released_v3_header(SessionFormatHeader) -> Result[Unit, SessionFormatError]
+
+pub fn assert_v3_event(SessionFormatEvent, known_event_types? : Array[String]) -> Result[Unit, SessionFormatError]
+
+pub fn assert_v3_event_admission(SessionFormatEvent) -> Result[Unit, SessionFormatError]
+
+pub fn assert_v3_structural_row(Json) -> Result[Unit, SessionFormatError]
+
+pub fn create_decoder(Json, SessionFormatRecovery, known_event_types? : Array[String]) -> Result[SessionFormatDecoder, SessionFormatError]
+
+pub fn create_session_format_chain(Int, Array[SessionFormatMigration], (SessionFormatHeader) -> Result[SessionFormatHeader, SessionFormatError]) -> Result[SessionFormatChain, SessionFormatError]
+
+pub fn decode_artifact(Json, Array[Json], SessionFormatRecovery, known_event_types? : Array[String]) -> Result[SessionFormatArtifact, SessionFormatError]
+
+pub fn decode_header(Json) -> Result[SessionFormatHeader, SessionFormatError]
+
+pub fn define_session_format_migration(SessionFormatMigration) -> Result[SessionFormatMigration, SessionFormatError]
+
+pub fn encode_event(SessionFormatEvent) -> Result[Json, SessionFormatError]
+
+pub fn encode_header(SessionFormatHeader, Int) -> Result[Json, SessionFormatError]
+
+pub fn restore_released_v3_artifact(SessionFormatArtifact, known_event_types? : Array[String]) -> Result[SessionFormatArtifact, SessionFormatError]
+
+// Errors
+pub(all) suberror SessionFormatError {
+  Invalid(String)
+  Unsupported(String)
+}
+pub fn SessionFormatError::message(Self) -> String
+pub impl Show for SessionFormatError
+
+// Types and methods
+type CompiledStage
+
+pub(all) struct SessionFormatArtifact {
+  header : SessionFormatHeader
+  inherited_event_count : Int
+  events : Array[SessionFormatEvent]
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SessionFormatChain {
+  current_version : Int
+  migrations : Array[SessionFormatMigration]
+  restore_current_header : (SessionFormatHeader) -> Result[SessionFormatHeader, SessionFormatError]
+}
+pub fn SessionFormatChain::create_stream(Self, SessionFormatHeader, Int?, SessionFormatContext) -> Result[SessionFormatStream, SessionFormatError]
+pub fn SessionFormatChain::migrate_header(Self, SessionFormatHeader) -> Result[SessionFormatHeader, SessionFormatError]
+
+pub(all) struct SessionFormatContext {
+  emit_event : (SessionFormatEvent) -> Unit
+}
+
+pub struct SessionFormatDecoder {
+  header : SessionFormatHeader
+  recovery : SessionFormatRecovery
+  known_event_types : Array[String]?
+  mut row_index : Int
+  mut event_count : Int
+  mut inherited_event_count : Int?
+  mut accepted_inherited_cut : Int?
+  mut issue : SessionFormatError?
+}
+pub fn SessionFormatDecoder::decode_row(Self, Json) -> Result[SessionFormatEvent?, SessionFormatError]
+pub fn SessionFormatDecoder::finish(Self) -> Result[Int, SessionFormatError]
+
+pub(all) struct SessionFormatEvent {
+  type_ : String
+  seq : Int
+  time : Int
+  data : Json
+  ignorable : Bool
+  source_event_seqs : Array[Int]?
+  surface_op : SessionFormatSurfaceOp?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SessionFormatHeader {
+  version : Int
+  id : String
+  created_at : Int
+  cwd : String?
+  parent_session : String?
+  is_seeded : Bool
+  origin : String?
+  delegation_depth : Int
+  agent_preset : String?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SessionFormatMigration {
+  name : String
+  from_version : Int
+  to_version : Int
+  migrate_header : (SessionFormatHeader) -> Result[SessionFormatHeader, SessionFormatError]
+  create_stage : (SessionFormatStageInput) -> Result[SessionFormatStage, SessionFormatError]
+  validate_target_header : (SessionFormatHeader) -> Result[Unit, SessionFormatError]
+}
+
+pub(all) enum SessionFormatRecovery {
+  Strict
+  Recoverable
+} derive(Eq, @debug.Debug)
+
+pub(all) enum SessionFormatSourceKind {
+  Decoded
+  Transformed
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SessionFormatStage {
+  header_inherited_event_count : Int?
+  transform_event : (SessionFormatEvent, SessionFormatContext) -> Result[Unit, SessionFormatError]
+  finish : (SessionFormatContext) -> Result[Int, SessionFormatError]
+}
+
+pub(all) struct SessionFormatStageInput {
+  source_header : SessionFormatHeader
+  target_header : SessionFormatHeader
+  source_inherited_event_count : Int?
+  source_kind : SessionFormatSourceKind
+}
+
+pub struct SessionFormatStream {
+  header : SessionFormatHeader
+  stages : Array[CompiledStage]
+  source_inherited_event_count : Int?
+  output : SessionFormatContext
+}
+pub fn SessionFormatStream::emit_event(Self, SessionFormatEvent) -> Result[Unit, SessionFormatError]
+pub fn SessionFormatStream::finish(Self) -> Result[Int, SessionFormatError]
+pub fn SessionFormatStream::header(Self) -> SessionFormatHeader
+
+pub(all) enum SessionFormatSurfaceOp {
+  Append
+  Replace(start_seq~ : Int, end_seq~ : Int)
+} derive(Eq, @debug.Debug)
+
+// Type aliases
+
+// Traits
