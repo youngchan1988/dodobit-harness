@@ -167,6 +167,11 @@ fn message_text(message : @llm.Message) -> String? {
 ///|
 /// Assert one model-switch notice names the route it came from and the route it
 /// announces. Source: `model-selection.spec.ts:29-37` `expectedNotice`.
+///
+/// 0.2.1-rc.2's spec expects the dedicated `model-selection` source kind; the
+/// port asserts the structural stand-in its closed `MessageSource` carries
+/// instead (`Named("model-selection", Notice(summary))`) — see
+/// `model_selection.mbt` `model_switch_notice`.
 fn assert_notice(
   message : @llm.Message,
   from : String,
@@ -183,7 +188,7 @@ fn assert_notice(
     ),
   )
   match message.source {
-    @llm.Plugin(plugin, @llm.Notice(summary)) => {
+    @llm.Named(plugin, @llm.Notice(summary)) => {
       assert_eq(plugin, "model-selection")
       assert_eq(summary, from + " → " + to)
     }

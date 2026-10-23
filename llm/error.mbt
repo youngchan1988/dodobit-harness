@@ -32,9 +32,10 @@
 ///|
 /// Base error for all harness failures.
 ///
-/// Carries a `code` (stable, programmatic — e.g. `NO_ADAPTER`, `INVALID_ARGS`,
-/// `INVARIANT`) distinct from the human-readable message, and chains a cause.
-/// Source: `error.ts:13` `HarnessError`.
+/// Carries a `code` (stable, programmatic — e.g. `NO_ADAPTER`,
+/// `INVALID_ARGS`) distinct from the human-readable message, and chains a
+/// cause. Source: `error.ts:13` `HarnessError`. (`INVARIANT` left the
+/// vocabulary with the removed runtime-invariants subsystem.)
 pub suberror HarnessError {
   /// `(message, code, cause)` — route on the code, never by parsing the message.
   HarnessError(String, String, Error?)
@@ -65,6 +66,12 @@ pub const CONTEXT_WINDOW_EXCEEDED_CODE : String = "CONTEXT_WINDOW_EXCEEDED"
 /// Canonical provider-neutral code for an exhausted account quota or balance.
 /// Source: `error.ts:28` `QUOTA_EXCEEDED_CODE`.
 pub const QUOTA_EXCEEDED_CODE : String = "QUOTA"
+
+///|
+/// Account-token quota that can be replenished through the first-party
+/// billing page. Source: `error.ts:31` `ACCOUNT_QUOTA_EXCEEDED_CODE` (added
+/// by the 0.2.1-rc.2 sync).
+pub const ACCOUNT_QUOTA_EXCEEDED_CODE : String = "ACCOUNT_QUOTA"
 
 ///|
 /// Canonical provider-neutral code for a response that completed normally but

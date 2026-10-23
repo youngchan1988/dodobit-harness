@@ -99,6 +99,16 @@
 // type can reach `register` malformed and the guards have no subject. The
 // reachable guards — the output JSON Schema, the timeout budget, the reserved
 // name, the duplicate name — are all ported.
+//
+// **0.2.1-rc.2 sync.** `ToolPresentationMode` loses `Both` (upstream removed
+// the `'both'` member, so the wire projection for every non-native mode is
+// exactly the `run_code` transport); `schemaOf` preserves `deferLoading` on
+// every projection; the SDK renderer seam takes the runtime's `programFormat`
+// (a `function-body` SDK and a REPL SDK render different output
+// instructions); and `createRunCodeTool` upstream gained a `ctx` parameter and
+// a `resolveWorkingDirectory` bridge option — both dispatch-bridge facts that
+// the port's `PtcDispatchSeam` documents rather than implements (see
+// `ptc_schema.mbt`'s header and `ptc_calls.mbt`).
 
 ///|
 /// The `tools` service name a context provides the registry under.
@@ -156,25 +166,26 @@ pub let tool_runtime_scheduler : String = "@deepseek-ai/dsh-tools.scheduler"
 
 ///|
 /// How the registry presents its tools to the model.
-/// Source: `index.ts:653` `ToolPresentationMode`.
+/// Source: `index.ts:672` `ToolPresentationMode`. Upstream 0.2.1 removed the
+/// `'both'` member: `ptc` now sends only `run_code` plus the generated SDK
+/// prompt and the executor collapses to the same surface, and `native` sends
+/// every visible schema. The port drops the `Both` variant with it; the TS
+/// config schema's rejection of `'both'` is enforced by this closed enum.
 pub(all) enum ToolPresentationMode {
   /// Every visible schema is sent (the default).
   Native
   /// Only `run_code` plus a generated SDK prompt; the executor collapses to the
   /// same surface.
   Ptc
-  /// Both forms are sent.
-  Both
 } derive(Eq, Debug)
 
 ///|
 /// The mode's config spelling.
-/// Source: `index.ts:653` — the string-literal union members.
+/// Source: `index.ts:672` — the string-literal union members.
 pub fn ToolPresentationMode::name(self : ToolPresentationMode) -> String {
   match self {
     Native => "native"
     Ptc => "ptc"
-    Both => "both"
   }
 }
 
@@ -439,9 +450,13 @@ pub(all) struct ToolSdkSchema {
 
 ///|
 /// One registered SDK renderer: the whole `tools:sdk` section text for a set of
-/// schemas, in the language it renders.
-/// Source: `index.ts:54` — `Record<string, (schemas: ToolSdkSchema[]) => string>`.
-pub type SdkRenderer = (Array[ToolSdkSchema]) -> String
+/// schemas, in the language it renders, for the runtime's program syntax.
+/// Source: `index.ts:62` —
+/// `Record<string, (schemas: ToolSdkSchema[], programFormat: 'function-body' | 'repl') => string>`
+/// (the `programFormat` parameter is upstream 0.2.1: a `function-body` runtime
+/// SDK shows `return`-based output instructions, a REPL runtime shows
+/// statement output).
+pub type SdkRenderer = (Array[ToolSdkSchema], PtcProgramFormat) -> String
 
 ///|
 /// The renderer table, keyed by runtime language.
@@ -1006,8 +1021,10 @@ pub fn[V] ToolRuntime::mode_for(
 /// statement that only `run_code` may be called. Its order places the rule
 /// before that guidance rather than after it.
 ///
-/// `both` renders empty: native calls do execute there, so the rule is false.
-/// Source: `index.ts:856-865` `collapseSection`.
+/// Native scopes render no instruction (upstream 0.2.1: the `both` mode that
+/// used to render empty here is gone, and a native scope executes the calls
+/// the rule would forbid).
+/// Source: `index.ts:866-875` `collapseSection`.
 pub fn[V] ToolRuntime::collapse_section(
   self : ToolRuntime[V],
 ) -> @system_prompt.PromptSection {
@@ -1078,7 +1095,8 @@ pub fn[V] ToolRuntime::sdk_section(
         Err(_) => ""
         Ok(runtime) =>
           match sdk_renderer(runtime.language) {
-            Some(render) => render(self.sdk_schemas(scope?))
+            Some(render) =>
+              render(self.sdk_schemas(scope?), runtime.program_format)
             None => ""
           }
       }
@@ -1261,24 +1279,17 @@ pub fn[V] ToolRuntime::wire_schemas(
       return @system_prompt.ToolProviderResult::new([], failure=message)
     None => ()
   }
+  // `ptc` sends only `run_code` (upstream 0.2.1 removed `both`, so the
+  // non-native projection is exactly the reserved transport — `index.ts:1033`
+  // filters the visible schemas to `run_code` for every non-native mode).
   let schemas : Array[@llm.ToolSchema] = []
   for definition in view.visible.values() {
-    schemas.push(schema_of(definition, false))
-  }
-  if mode is Ptc {
-    let transport : Array[@llm.ToolSchema] = []
-    for schema in schemas {
-      if schema.name == RUN_CODE_NAME {
-        transport.push(schema)
-      }
+    let schema = schema_of(definition, false)
+    if schema.name == RUN_CODE_NAME {
+      schemas.push(schema)
     }
-    return @system_prompt.ToolProviderResult::new(transport, known_names=[
-      RUN_CODE_NAME,
-    ])
   }
-  let known_names = view.known_names.copy()
-  known_names.push(RUN_CODE_NAME)
-  @system_prompt.ToolProviderResult::new(schemas, known_names~)
+  @system_prompt.ToolProviderResult::new(schemas, known_names=[RUN_CODE_NAME])
 }
 
 ///|
@@ -1629,7 +1640,10 @@ pub fn[V] ToolRuntime::sdk_schemas(
 
 ///|
 /// Project one definition onto the model-facing schema fields.
-/// Source: `index.ts:1262-1269` `schemaOf`.
+/// Source: `index.ts:1288-1298` `schemaOf`. `deferLoading` is preserved on
+/// every projection (upstream 0.2.1 spreads `deferLoading === true` into the
+/// projected schema): the registry's `schemas()`, the system-prompt assembly's
+/// `wireSchemas`, and the SDK projection all read the same flag.
 fn schema_of(
   definition : ToolDefinition,
   detach_parameters : Bool,
@@ -1648,6 +1662,7 @@ fn schema_of(
         name: definition.name,
         description: definition.description,
         parameters,
+        defer_loading: definition.defer_loading,
       }
     None =>
       abort(
@@ -1744,6 +1759,7 @@ fn[V] ToolRuntime::require_ptc_transport(
           name: RUN_CODE_NAME,
           description: run_code_description(peek),
           parameters: run_code_parameters(peek),
+          defer_loading: false,
           output: {
             schema: run_code_output_schema(),
             render: output.render,
@@ -1763,6 +1779,7 @@ fn[V] ToolRuntime::require_ptc_transport(
           present_call: None,
           present_result: None,
           finalize_content: None,
+          project_content: None,
         }
         self.state.ptc_transport = Some(transport)
         Ok(transport)

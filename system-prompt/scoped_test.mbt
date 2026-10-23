@@ -347,7 +347,40 @@ test "a toolOrder entry restricted away for a scope is a normal absence, while a
 }
 
 ///|
-test "an agent.ctx assemble listener shapes only its own scope's assemblies (scoped.spec.ts:208)" {
+test "refreshes through the same scoped providers and suppression as assembly (scoped.spec.ts:208)" {
+  let (_ctx, prompt) = mount()
+  let scope = mint_scope(_ctx)
+  let current : Ref[String] = { val: "before", }
+  let _ = prompt.context(context_of("fact", 0.0, "global"))
+  let scoped_prompt = prompt_of(scope.ctx())
+  let _ = scoped_prompt.context(
+    @system_prompt.PromptContext::new(
+      "fact",
+      0.0,
+      @system_prompt.PromptText::Dynamic(fn(_context) { current.val }),
+      required=true,
+    ),
+  )
+  let _ = scoped_prompt.context(context_of("optional", 10.0, "optional"))
+  let context = @system_prompt.AssembleContext::for_scope(scope_key(scope))
+  let accepted = expect_ok(prompt.assemble(context~))
+  current.val = "after"
+  let restore = expect_ok(scoped_prompt.suppress_runtime_context())
+  let refreshed = prompt.refresh_context(accepted, context~)
+  assert_eq(refreshed.contexts.length(), 1)
+  assert_eq(refreshed.contexts[0].name, "fact")
+  assert_eq(refreshed.contexts[0].text, "after")
+  restore()
+  // Without the scope, the global registration is what refresh re-resolves.
+  let global = expect_ok(prompt.assemble())
+  let refreshed_global = prompt.refresh_context(global)
+  assert_eq(refreshed_global.contexts.length(), 1)
+  assert_eq(refreshed_global.contexts[0].name, "fact")
+  assert_eq(refreshed_global.contexts[0].text, "global")
+}
+
+///|
+test "an agent.ctx assemble listener shapes only its own scope's assemblies (scoped.spec.ts:229)" {
   let (_ctx, prompt) = mount()
   let scope = mint_scope(_ctx)
   let shaped : Ref[Int] = { val: 0, }

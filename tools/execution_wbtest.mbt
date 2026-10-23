@@ -135,6 +135,7 @@ test "a tool-owned finalizer is snapshotted before the body runs (index.ts:1415)
       seen.push("ran")
       None
     }),
+    projector: None,
     deferred_contexts: [],
     concludes_turn: false,
   }
@@ -151,6 +152,7 @@ test "a finalizer that returns content replaces only the content (index.ts:1658)
     finalizer: Some(fn(_exec, _result) {
       Some([@llm.Text({ text: "replaced", })])
     }),
+    projector: None,
     deferred_contexts: [],
     concludes_turn: false,
   }
@@ -170,7 +172,12 @@ test "a finalizer that returns content replaces only the content (index.ts:1658)
 test "the per-call record holds the deferred contexts and the conclusion flag (index.ts:401)" {
   let step : PreparedExecution = {
     execution: wb_execution("t"),
-    record: { finalizer: None, deferred_contexts: [], concludes_turn: false, },
+    record: {
+      finalizer: None,
+      projector: None,
+      deferred_contexts: [],
+      concludes_turn: false,
+    },
   }
   let context = run_context_for(step)
   assert_eq(context.name, "t")
@@ -180,7 +187,7 @@ test "the per-call record holds the deferred contexts and the conclusion flag (i
     @llm.create_user_message(
       id=@llm.message_id("m1"),
       content=[@llm.Text({ text: "deferred", })],
-      source=@llm.Plugin("probe", @llm.Undeclared),
+      source=@llm.Named("probe", @llm.Undeclared),
     ),
   )
   assert_eq(step.record.deferred_contexts.length(), 1)
@@ -279,7 +286,7 @@ test "the exported vocabulary builders round-trip through their accessors" {
   assert_eq(tool_failure(message="m").info, None)
 
   assert_eq(pre_decision_allow(), Allow)
-  assert_eq(pre_decision_ask(), Ask(None))
+  assert_eq(pre_decision_ask(), Ask(None, None))
   match
     post_decision_accept_content([@llm.Text({ text: "c", })], additional_contexts=[]) {
     Accept(content, value, contexts) => {
@@ -501,14 +508,12 @@ test "the remaining error-message arms and non-text feedback kinds render as dec
     "[image content]",
   )
   assert_eq(
-    failure_message_from_content([
-      @llm.ToolResult({
-        tool_call_id: @llm.tool_call_id("c"),
-        content: [],
-        is_error: false,
-      }),
-    ]),
-    "[tool-result content]",
+    failure_message_from_content([@llm.ToolAddition("historical-tool")]),
+    "[tool-addition content]",
+  )
+  assert_eq(
+    failure_message_from_content([@llm.ToolRemoval("historical-tool")]),
+    "[tool-removal content]",
   )
   assert_eq(
     failure_message_from_content([

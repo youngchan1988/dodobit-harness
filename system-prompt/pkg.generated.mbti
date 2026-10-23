@@ -48,8 +48,6 @@ pub let system_prompt_service : String
 
 pub let tool_order_rest : String
 
-pub fn validate_assembly(PromptAssembly) -> Result[Unit, String]
-
 pub fn validate_tool_order(Array[String]?) -> Result[Array[String]?, String]
 
 // Errors
@@ -68,6 +66,7 @@ pub fn AssembleContext::with_field(Self, String, Json) -> Self
 pub(all) struct AssembledContext {
   name : String
   text : String
+  interpolate : Bool?
 }
 
 pub(all) struct AssembledSection {
@@ -111,8 +110,10 @@ pub(all) struct PromptContext {
   name : String
   order : Double
   text : PromptText
+  interpolate : Bool?
+  required : Bool?
 }
-pub fn PromptContext::new(String, Double, PromptText) -> Self
+pub fn PromptContext::new(String, Double, PromptText, interpolate? : Bool, required? : Bool) -> Self
 
 pub struct PromptLayer {
   // private fields
@@ -148,6 +149,7 @@ pub fn[V] SystemPrompt::get_section_order(Self[V], String) -> Double?
 pub fn[V] SystemPrompt::new(@cordis.Context[V], config? : PromptConfig) -> Result[Self[V], String]
 pub fn[V] SystemPrompt::on_assemble(Self[V], @cordis.Context[V], (PromptAssembly, AssembleContext, () -> PromptAssembly) -> PromptAssembly, prepend? : Bool, global? : Bool) -> () -> Bool
 pub fn[V] SystemPrompt::on_change(Self[V], () -> Result[Unit, String]) -> () -> Unit
+pub fn[V] SystemPrompt::refresh_context(Self[V], PromptAssembly, context? : AssembleContext) -> PromptAssembly
 pub fn[V] SystemPrompt::register(Self[V], (Self[V]) -> V) -> Result[() -> Unit, @cordis.RegistryError]
 pub fn[V] SystemPrompt::section(Self[V], PromptSection) -> Result[() -> Unit, String]
 pub fn[V] SystemPrompt::suppress_runtime_context(Self[V]) -> Result[() -> Unit, String]

@@ -16,12 +16,15 @@
 // the fold needs membership plus removal, which an insertion-ordered `Map` of
 // units provides directly.
 //
-// **The exhaustive `default:` arm becomes the `_` arm.** `accountsForClaim`
+// **The exhaustive `default:` arm becomes named arms.** `accountsForClaim`
 // (`consumed-work.ts:42-58`) switches over `TurnEndReason` with a `default`
 // that returns `true`, guarded by a comment explaining that the one unnamed
-// built-in requires a step. The delivered `TurnEndReason` is a closed enum that
-// *names* `MaxTokens`, so the port can list it — and still returns `true`, which
-// is what the TS default does for it.
+// built-in requires a step. 0.2.1-rc.2's version of that comment adds the
+// second never-live reason: `max-tokens` requires a step and short-circuits
+// before this call; `forked` exists only in constructor seed history, while
+// production callers fold an operation-owned suffix. The delivered
+// `TurnEndReason` is a closed enum that *names* both, so the port lists them —
+// and still returns `true`, which is what the TS default does for them.
 
 ///|
 /// How one agent log accounts for the work it consumed.
@@ -47,7 +50,7 @@ pub(all) struct ConsumedWork {
 fn accounts_for_claim(reason : @session.TurnEndReason) -> Bool {
   match reason {
     Completed => false
-    Blocked | Aborted(_) | Interrupted | Error(_) | MaxTokens => true
+    Blocked | Aborted(_) | Interrupted | Error(_) | MaxTokens | Forked => true
   }
 }
 

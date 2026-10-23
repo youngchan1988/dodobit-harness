@@ -2,7 +2,7 @@
 // prompt variables.
 //
 // Ported from deepseek-harness `packages/core/system-prompt/src/index.ts`
-// (`PromptLayer` at `:372-403`, `SystemPrompt` at `:406-636`).
+// (`PromptLayer` at `:395-426`, `SystemPrompt` at `:429-689`).
 //
 // # Deviations from the TS source, all deliberate
 //
@@ -18,7 +18,7 @@
 // itself does not need it.
 //
 // **Config is a plain struct, not a schemastery schema.** `Config` is validated
-// and defaulted by the schema in TS (`index.ts:407-414`), so `?? true` at the
+// and defaulted by the schema in TS (`index.ts:429-444`), so `?? true` at the
 // constructor is only a narrowing the schema already guaranteed. The port folds
 // both into `PromptConfig`, and `PromptConfig::new()` is the loaded-with-no-
 // input shape the schema defaults describe.
@@ -33,20 +33,26 @@
 // so a fiber's disposal removes its contributions exactly as the plugin test
 // requires (`system-prompt.spec.ts:213-236`). The `{ label }` option TS passes
 // is not ported, because effect labels are not (stage 3).
+//
+// **`refreshContext` returns the assembly directly.** Unlike `assemble`, the
+// TS method has no failure path — no tool-order validation, no waterfall — so
+// the port does not wrap it in `Result` either; context providers are plain
+// `String` functions and cannot report a failure (only `ToolProvider` carries
+// the port's `failure` slot, and refresh never runs tools).
 
 ///|
 /// One tool-schema provider stored in a prompt layer.
-/// Source: `index.ts:366` `ToolProvider`.
+/// Source: `index.ts:389` `ToolProvider`.
 pub type ToolProvider = (AssembleContext) -> ToolProviderResult
 
 ///|
 /// One prompt-variable provider stored in a prompt layer.
-/// Source: `index.ts:369` `VariableProvider`.
+/// Source: `index.ts:392` `VariableProvider`.
 pub type VariableProvider = (AssembleContext) -> String?
 
 ///|
 /// All prompt registrations owned by one global or scoped layer.
-/// Source: `index.ts:372-403` `PromptLayer`.
+/// Source: `index.ts:395-426` `PromptLayer`.
 ///
 /// Named tables reject duplicates with the diagnostic their ownership scope
 /// warrants; anonymous tables keep equal registrations separate, which is what
@@ -61,7 +67,7 @@ pub struct PromptLayer {
 
 ///|
 /// Create one prompt layer with diagnostics specific to its ownership scope.
-/// Source: `index.ts:383-393` — the constructor's three `NamedEntries`, whose
+/// Source: `index.ts:398-419` — the constructor's three `NamedEntries`, whose
 /// duplicate messages differ only in whether the registration is global.
 pub fn PromptLayer::new(scope : @scope.ScopeKey?) -> PromptLayer {
   let section_error = fn(name : String) -> String {
@@ -105,7 +111,7 @@ pub fn PromptLayer::new(scope : @scope.ScopeKey?) -> PromptLayer {
 
 ///|
 /// Whether this layer owns no prompt registrations.
-/// Source: `index.ts:396-402` `isEmpty` — whole-layer emptiness is what lets
+/// Source: `index.ts:420-425` `isEmpty` — whole-layer emptiness is what lets
 /// `ScopedLayers` reclaim scoped state without discarding a sibling table.
 pub impl @scope.ScopeLayer for PromptLayer with fn is_empty(self) {
   self.sections.is_empty() &&
@@ -117,7 +123,7 @@ pub impl @scope.ScopeLayer for PromptLayer with fn is_empty(self) {
 
 ///|
 /// Registry service for the prompt inputs assembled before each model step.
-/// Source: `index.ts:406-636` `SystemPrompt`.
+/// Source: `index.ts:429-689` `SystemPrompt`.
 ///
 /// `V` is the host's service value type: this handle is generic over it so a
 /// host can keep its own value vocabulary, and the registry never needs to know
@@ -136,7 +142,7 @@ pub struct SystemPrompt[V] {
 ///|
 /// Build the registry: validate the tool order, register the harness-owned
 /// sections, and apply the runtime-context suppression the config asks for.
-/// Source: `index.ts:422-445` — the TS constructor, whose `ctx.plugin` wrapper
+/// Source: `index.ts:437-467` — the TS constructor, whose `ctx.plugin` wrapper
 /// is what validates and defaults `Config` first; `PromptConfig` is already
 /// defaulted, so only the tool-order validation can reject here.
 pub fn[V] SystemPrompt::new(
@@ -199,7 +205,7 @@ pub fn[V] SystemPrompt::new(
 
 ///|
 /// The service name the registry registers itself under.
-/// Source: `index.ts:423` — `super(ctx, 'systemPrompt')`.
+/// Source: `index.ts:446` — `super(ctx, 'systemPrompt')`.
 pub let system_prompt_service : String = "systemPrompt"
 
 ///|
@@ -230,7 +236,7 @@ pub fn[V] SystemPrompt::accessor(self : SystemPrompt[V]) -> @cordis.Context[V] {
 
 ///|
 /// Store this handle as this context's `systemPrompt` service.
-/// Source: `index.ts:423` — `super(ctx, 'systemPrompt')` registers the instance
+/// Source: `index.ts:446` — `super(ctx, 'systemPrompt')` registers the instance
 /// through `ctx.reflect.provide`. The port cannot register itself: the context's
 /// value type is the host's, so the host supplies the wrapper that puts the
 /// handle into it.
@@ -243,7 +249,7 @@ pub fn[V] SystemPrompt::register(
 
 ///|
 /// Resolve the handle this context holds under `system_prompt_service`.
-/// Source: `index.ts:423` with the proxy read `ctx.systemPrompt`; `unwrap` is
+/// Source: `index.ts:446` with the proxy read `ctx.systemPrompt`; `unwrap` is
 /// the host's inverse of the `wrap` it registered with.
 pub fn[V] SystemPrompt::from_context(
   ctx : @cordis.Context[V],
@@ -291,7 +297,7 @@ pub fn[V] SystemPrompt::on_change(
 /// section shadows a global section with the same name; duplicates within one
 /// layer and non-finite orders are rejected. Registration and disposal emit
 /// `system-prompt/change`.
-/// Source: `index.ts:455-464` `section`.
+/// Source: `index.ts:471-488` `section`.
 pub fn[V] SystemPrompt::section(
   self : SystemPrompt[V],
   section : PromptSection,
@@ -308,7 +314,7 @@ pub fn[V] SystemPrompt::section(
 
 ///|
 /// Resolve the centrally owned placement of a repository prompt section.
-/// Source: `index.ts:471-473` `getSectionOrder`.
+/// Source: `index.ts:490-496` `getSectionOrder`.
 pub fn[V] SystemPrompt::get_section_order(
   _self : SystemPrompt[V],
   name : String,
@@ -318,7 +324,7 @@ pub fn[V] SystemPrompt::get_section_order(
 
 ///|
 /// Resolve the centrally owned placement of a repository runtime context.
-/// Source: `index.ts:480-482` `getContextOrder`.
+/// Source: `index.ts:499-505` `getContextOrder`.
 pub fn[V] SystemPrompt::get_context_order(
   _self : SystemPrompt[V],
   name : String,
@@ -329,7 +335,7 @@ pub fn[V] SystemPrompt::get_context_order(
 ///|
 /// Register ordered dynamic context in the calling context's scope. Scoped
 /// entries shadow global entries with the same name.
-/// Source: `index.ts:490-499` `context`.
+/// Source: `index.ts:508-528` `context`.
 pub fn[V] SystemPrompt::context(
   self : SystemPrompt[V],
   context : PromptContext,
@@ -345,10 +351,10 @@ pub fn[V] SystemPrompt::context(
 }
 
 ///|
-/// Suppress every dynamic runtime-context contribution in the calling
+/// Suppress optional dynamic runtime-context contributions in the calling
 /// context's scope without changing the services that own or enforce those
 /// facts. Multiple suppressors remain independently disposable.
-/// Source: `index.ts:507-513` `suppressRuntimeContext`.
+/// Source: `index.ts:525-536` `suppressRuntimeContext`.
 pub fn[V] SystemPrompt::suppress_runtime_context(
   self : SystemPrompt[V],
 ) -> Result[@cordis.Disposable, String] {
@@ -362,7 +368,7 @@ pub fn[V] SystemPrompt::suppress_runtime_context(
 /// Register a tool-schema provider in the calling context's scope. Global and
 /// matching scoped providers both contribute; returning the reserved
 /// `tool_order_rest` name makes assembly fail.
-/// Source: `index.ts:522-528` `tools`.
+/// Source: `index.ts:538-558` `tools`.
 pub fn[V] SystemPrompt::tools(
   self : SystemPrompt[V],
   provider : ToolProvider,
@@ -377,7 +383,7 @@ pub fn[V] SystemPrompt::tools(
 /// shadow globals; invalid or duplicate names are rejected. A provider may
 /// return `None`, but rendering a section that references that value then
 /// fails.
-/// Source: `index.ts:538-547` `variable`.
+/// Source: `index.ts:554-580` `variable`.
 pub fn[V] SystemPrompt::variable(
   self : SystemPrompt[V],
   name : String,
@@ -396,12 +402,82 @@ pub fn[V] SystemPrompt::variable(
 }
 
 ///|
+/// Refresh accepted registered runtime facts for request admission. Contexts
+/// added only by the assembly waterfall retain their accepted values. Current
+/// suppression removes optional contexts, and missing required registrations
+/// are restored in registry order. Sections, tools, and interpolation variables
+/// retain the accepted assembly; their providers and waterfall do not rerun.
+/// Source: `index.ts:573-600` `refreshContext`.
+pub fn[V] SystemPrompt::refresh_context(
+  self : SystemPrompt[V],
+  assembly : PromptAssembly,
+  context? : AssembleContext,
+) -> PromptAssembly {
+  let context = match context {
+    Some(context) => context
+    None => AssembleContext::none()
+  }
+  let providers = self.layers.merge(context.scope, fn(layer) { layer.contexts })
+  let scope_layers = self.layers.chain_layers(context.scope)
+  let mut suppressed = !self.layers.global().suppressors.is_empty()
+  for layer in scope_layers {
+    if !layer.suppressors.is_empty() {
+      suppressed = true
+    }
+  }
+  // The merged map's insertion order is the registry order TS's `[...providers]`
+  // yields — see the `map_entries` deviation in `types.mbt`.
+  let required : Map[String, PromptContext] = Map([])
+  for entry in map_entries(providers) {
+    if entry.1.required == Some(true) {
+      required[entry.0] = entry.1
+    }
+  }
+  let contexts : Array[AssembledContext] = []
+  for accepted in assembly.contexts {
+    let provider = providers.get(accepted.name)
+    required.remove(accepted.name)
+    let provider_required = match provider {
+      Some(entry) => entry.required == Some(true)
+      None => false
+    }
+    if suppressed && !provider_required {
+      continue
+    }
+    match provider {
+      // A context the waterfall contributed has no registered provider: its
+      // accepted value is kept verbatim, as TS keeps the accepted entry.
+      None => contexts.push(accepted)
+      Some(entry) => contexts.push(resolve_context(entry, context))
+    }
+  }
+  // Missing required registrations are restored in registry order, each before
+  // the first remaining entry whose provider is registered at a later order;
+  // an entry with no provider (a waterfall addition) never sorts one way or
+  // the other.
+  for entry in map_entries(required) {
+    let provider = entry.1
+    let mut at = contexts.length()
+    for index, positioned in contexts {
+      if at == contexts.length() {
+        match providers.get(positioned.name) {
+          Some(next) => if next.order > provider.order { at = index }
+          None => ()
+        }
+      }
+    }
+    contexts.insert(at, resolve_context(provider, context))
+  }
+  { ..assembly, contexts, }
+}
+
+///|
 /// Assemble global and scoped providers, detach tool parameters, apply
 /// canonical ordering, then run the assembly waterfall. Scoped sections and
 /// variables shadow globals. The returned waterfall value is authoritative
 /// except that an effective complete section is restored afterwards as the
 /// sole prompt section.
-/// Source: `index.ts:559-635` `assemble`.
+/// Source: `index.ts:602-689` `assemble`.
 pub fn[V] SystemPrompt::assemble(
   self : SystemPrompt[V],
   context? : AssembleContext,
@@ -466,6 +542,7 @@ pub fn[V] SystemPrompt::assemble(
           )
       }
       schemas.push({
+        defer_loading: schema.defer_loading,
         name: schema.name,
         description: schema.description,
         parameters,
@@ -521,20 +598,21 @@ pub fn[V] SystemPrompt::assemble(
     }
     sections.push(assembled)
   }
+  // Suppression drops OPTIONAL contributions; required operational context
+  // remains. Only `order` participates in the sort, and equal orders keep
+  // registration order — see the stable-sort deviation in `types.mbt`.
   let contexts : Array[AssembledContext] = []
-  if !runtime_context_suppressed {
-    let definitions : Array[PromptContext] = []
-    for entry in map_entries(context_by_name) {
+  let definitions : Array[PromptContext] = []
+  for entry in map_entries(context_by_name) {
+    if !runtime_context_suppressed || entry.1.required == Some(true) {
       definitions.push(entry.1)
     }
-    // Only `order` participates, and equal orders keep registration order —
-    // see the stable-sort deviation in `types.mbt`.
-    let definitions = stable_sort_by(definitions, fn(left, right) {
-      compare_doubles(left.order, right.order)
-    })
-    for entry in definitions {
-      contexts.push({ name: entry.name, text: entry.text.resolve(context), })
-    }
+  }
+  let definitions = stable_sort_by(definitions, fn(left, right) {
+    compare_doubles(left.order, right.order)
+  })
+  for entry in definitions {
+    contexts.push(resolve_context(entry, context))
   }
   let tools = match order_tools(collected, self.tool_order, known_names) {
     Ok(tools) => tools
@@ -552,13 +630,27 @@ pub fn[V] SystemPrompt::assemble(
   if complete_section is None && !runtime_context_suppressed {
     return Ok(transformed)
   }
+  // Suppression also prunes optional contexts the waterfall itself added;
+  // required registrations survive.
+  let required_contexts : Map[String, Unit] = Map([])
+  for entry in map_entries(context_by_name) {
+    if entry.1.required == Some(true) {
+      required_contexts[entry.1.name] = ()
+    }
+  }
   Ok({
     sections: match complete_section {
       None => transformed.sections
       Some(section) => [section]
     },
     contexts: if runtime_context_suppressed {
-      []
+      let kept : Array[AssembledContext] = []
+      for entry in transformed.contexts {
+        if required_contexts.contains(entry.name) {
+          kept.push(entry)
+        }
+      }
+      kept
     } else {
       transformed.contexts
     },

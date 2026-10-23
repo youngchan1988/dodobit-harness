@@ -2,8 +2,27 @@
 // the derived LLM message history. Persistence is a plugin concern (subscribe
 // to the session event feed, drain on flush).
 //
-// Ported from deepseek-harness `packages/core/session/src/index.ts` (1317
-// lines; the Session class and validators are ~779 of them).
+// Ported from deepseek-harness `packages/core/session/src/index.ts` (1453
+// lines; the Session class and validators are ~900 of them).
+//
+// # Deviations introduced by the 0.2.1-rc.2 sync, all deliberate
+//
+// **Plugin records carry `Json` payloads.** Upstream's
+// `appendPluginRecord<K extends keyof PluginRecordMap>` types each payload
+// through the merge-extensible map; the port takes `Json` and applies the
+// grammar check plus the lossless-JSON snapshot (see
+// `snapshot_json_value`/`copy_json`), leaving payload validation to the owner
+// exactly as upstream's stored-record rule does. The "not losslessly
+// JSON-serializable" rejection (`plugin-records.spec.ts:104`, a `NaN`
+// payload) is unrepresentable against the typed `Json` and is declared in
+// that test's header.
+// **`toolHistory()` snapshots are cached copies.** The TS projection
+// deep-freezes its history and hands out the frozen reference; the port
+// returns deep copies from a dirty-flagged cache (`tool_history.mbt`), so
+// consecutive reads with no intervening event return the same value.
+// **`OPEN_TURN` is gone.** Fork no longer rejects a boundary inside an open
+// turn: `build_fork_seed` closes the tail with `forked`-cause synthetic
+// events, and the fork error code loses its `OpenTurn` variant with it.
 //
 // # Deviations from the TS source, all deliberate
 //
@@ -191,28 +210,27 @@ pub impl Show for SessionError with fn output(self, logger) {
 /// Rejection codes for session forking: the fork source id is unknown to the
 /// live store (`SESSION_NOT_FOUND`) or names a session object that is not the
 /// store's live instance (`SESSION_NOT_LIVE`); the requested child id is
-/// already taken (`SESSION_ALREADY_EXISTS`); the boundary is not a contiguous
-/// existing seq (`INVALID_BOUNDARY`); or the selected prefix ends inside an
-/// open turn (`OPEN_TURN`).
-/// Source: `index.ts:886` `SessionForkErrorCode`.
+/// already taken (`SESSION_ALREADY_EXISTS`); or the boundary is not a
+/// contiguous existing seq (`INVALID_BOUNDARY`).
+/// Source: `index.ts:1034` `SessionForkErrorCode`. The baseline's `OPEN_TURN`
+/// code is gone: a boundary inside an open turn now receives synthetic fork
+/// closers (`fork.mbt`) instead of a rejection.
 pub(all) enum SessionForkErrorCode {
   SessionNotFound
   SessionNotLive
   SessionAlreadyExists
   InvalidBoundary
-  OpenTurn
 } derive(Eq, Debug)
 
 ///|
 /// The TS wire spelling of one fork code.
-/// Source: `index.ts:887-891` — the string-literal union members.
+/// Source: `index.ts:1035-1038` — the string-literal union members.
 pub fn SessionForkErrorCode::code(self : SessionForkErrorCode) -> String {
   match self {
     SessionNotFound => "SESSION_NOT_FOUND"
     SessionNotLive => "SESSION_NOT_LIVE"
     SessionAlreadyExists => "SESSION_ALREADY_EXISTS"
     InvalidBoundary => "INVALID_BOUNDARY"
-    OpenTurn => "OPEN_TURN"
   }
 }
 
@@ -231,6 +249,7 @@ fn session_event_data_type(data : SessionEventData) -> String {
     StepEnd(_) => "step/end"
     UserMessage(_) => "user/message"
     SystemMessage(_) => "system/message"
+    DeveloperMessage(_) => "developer/message"
     AssistantMessage(_) => "assistant/message"
     AssistantAttempt(_) => "assistant/attempt"
     ToolCall(_) => "tool/call"
@@ -344,19 +363,12 @@ fn snapshot_session_header(
 }
 
 ///|
-/// Copy one content block so a detaching copy shares no mutable array.
-fn copy_block(block : @llm.ContentBlock) -> @llm.ContentBlock {
-  match block {
-    ToolResult(result) =>
-      ToolResult({ ..result, content: result.content.map(copy_block), })
-    _ => block
-  }
-}
-
-///|
-/// Copy one message, detaching its content array.
+/// Copy one message, detaching its content array. Every `ContentBlock` is a
+/// value — with the wrapper `ToolResult` block gone in this sync, no block
+/// aliases an array — so the content array itself is the only container to
+/// detach.
 fn copy_message(message : @llm.Message) -> @llm.Message {
-  { ..message, content: message.content.map(copy_block), }
+  { ..message, content: message.content.copy(), }
 }
 
 ///|
@@ -374,12 +386,13 @@ fn copy_json(value : Json) -> Json {
 }
 
 ///|
-/// Copy one stream chunk, detaching a block-end payload and a replay envelope.
-/// `FinishReason` itself carries no array (`LlmFailure` is all scalars), so the
-/// reason is shared.
+/// Copy one stream chunk, detaching a replay envelope. `BlockEnd` carries a
+/// `ContentBlock`, which is a value with no aliased container since the
+/// wrapper `ToolResult` block left the vocabulary, so only the envelope's
+/// block list detaches. `FinishReason` itself carries no array (`LlmFailure`
+/// is all scalars), so the reason is shared.
 fn copy_stream_chunk(chunk : @llm.StreamChunk) -> @llm.StreamChunk {
   match chunk {
-    BlockEnd(index, block) => BlockEnd(index, copy_block(block))
     Finish(reason, envelope) => Finish(reason, copy_envelope(envelope))
     _ => chunk
   }
@@ -459,6 +472,8 @@ fn copy_event_data(data : SessionEventData) -> SessionEventData {
     UserMessage(message) => UserMessage(copy_message(message))
     SystemMessage(data) =>
       SystemMessage({ ..data, message: copy_message(data.message), })
+    DeveloperMessage(data) =>
+      DeveloperMessage({ ..data, message: copy_message(data.message), })
     AssistantMessage(data) =>
       AssistantMessage({
         ..data,
@@ -509,9 +524,11 @@ fn copy_event(event : SessionEvent) -> SessionEvent {
 /// The wire name of one message role, for the rejection texts below.
 fn role_name(role : @llm.Role) -> String {
   match role {
-    System => "system"
-    User => "user"
-    Assistant => "assistant"
+    @llm.System => "system"
+    @llm.Developer => "developer"
+    @llm.User => "user"
+    @llm.Assistant => "assistant"
+    @llm.Tool => "tool"
   }
 }
 
@@ -520,9 +537,11 @@ fn role_name(role : @llm.Role) -> String {
 /// Source: `index.ts:320` `MESSAGE_ROLE_BY_TYPE`.
 fn expected_message_role(type_name : String) -> @llm.Role {
   match type_name {
-    "system/message" => System
-    "assistant/message" => Assistant
-    _ => User
+    "system/message" => @llm.System
+    "developer/message" => @llm.Developer
+    "user/message" => @llm.User
+    "assistant/message" => @llm.Assistant
+    _ => @llm.Tool
   }
 }
 
@@ -541,6 +560,7 @@ fn assert_message_event_shape(
 ) -> Unit raise SessionError {
   let (message, type_name) = match event.data {
     SystemMessage(data) => (data.message, "system/message")
+    DeveloperMessage(data) => (data.message, "developer/message")
     UserMessage(message) => (message, "user/message")
     AssistantMessage(data) => (data.message, "assistant/message")
     ToolResult(data) => (data.message, "tool/result")
@@ -557,16 +577,15 @@ fn assert_message_event_shape(
   }
   match type_name {
     "system/message" =>
+      // System prompts belong to the system-prompt producer; the retired
+      // plugin-attributed shape is refused at every adoption boundary.
       match message.source {
-        Plugin(plugin, _) =>
-          if plugin == "" {
-            raise Rejected("\{subject} message must have plugin source")
-          }
-        _ => raise Rejected("\{subject} message must have plugin source")
+        @llm.SystemPrompt => ()
+        _ => raise Rejected("\{subject} message must have system-prompt source")
       }
     "assistant/message" =>
       match message.source {
-        Model(provider, model, _) =>
+        @llm.Model(provider, model, _) =>
           if provider == "" || model == "" {
             raise Rejected("\{subject} message must have model source")
           }
@@ -574,33 +593,23 @@ fn assert_message_event_shape(
       }
     "tool/result" => {
       let call_id = match message.source {
-        Tool(call_id) =>
+        @llm.Tool(call_id) =>
           if call_id.value == "" {
             raise Rejected("\{subject} message must have tool source")
           } else {
-            Some(call_id)
+            call_id
           }
         _ => raise Rejected("\{subject} message must have tool source")
       }
-      // Exactly one tool-result block, correlated with the source's call id.
-      match (message.content.length(), call_id) {
-        (1, Some(call_id)) =>
-          match message.content[0] {
-            @llm.ToolResult(block) =>
-              if block.tool_call_id != call_id {
-                raise Rejected(
-                  "\{subject} message has mismatched tool call ids",
-                )
-              }
-            _ =>
-              raise Rejected(
-                "\{subject} message must contain one tool-result block",
-              )
+      // The tool-result message answers the call its source names; the
+      // content itself is the message's own and stays unconstrained here.
+      match message.tool_call_id {
+        Some(id) =>
+          if id != call_id {
+            raise Rejected("\{subject} message has mismatched tool call ids")
           }
-        (_, _) =>
-          raise Rejected(
-            "\{subject} message must contain one tool-result block",
-          )
+        None =>
+          raise Rejected("\{subject} message has mismatched tool call ids")
       }
     }
     _ => ()
@@ -679,7 +688,7 @@ fn assert_current_llm_shape(
       assert_message_event_shape(event, subject)
       assert_assistant_settlement_shape(data.turn, data.step, subject)
     }
-    SystemMessage(_) | UserMessage(_) | ToolResult(_) =>
+    SystemMessage(_) | DeveloperMessage(_) | UserMessage(_) | ToolResult(_) =>
       assert_message_event_shape(event, subject)
     _ => ()
   }
@@ -773,10 +782,17 @@ pub(all) struct Session {
   header : SessionHeader
   /// Number of leading events inherited from this Session's fork parent.
   inherited_event_count : SessionLogOffset
-  /// The first seq appended IN THIS PROCESS: the length of the constructor seed
-  /// (0 without one). See the TS doc for why it differs from
-  /// `inherited_event_count`.
+  /// The constructor seed length (0 without one), before any marker appended
+  /// during construction. See the TS doc for why it differs from
+  /// `inherited_event_count`: a fork seed can already contain the child's
+  /// inherited marker and synthetic closers, and a resumed session's seed is
+  /// its full stored log while the inherited count keeps the durable fork cut.
   first_live_seq : SessionLogOffset
+  /// First event produced for this object lifecycle. A new fork includes its
+  /// child-owned seed marker and closers; a restored Session starts after its
+  /// complete stored prefix. This in-process capture offset is not persisted.
+  /// Source: `index.ts:578` `firstLifecycleSeq`.
+  first_lifecycle_seq : SessionLogOffset
   /// Module-private store-attachment identity.
   priv identity : Int
   /// Injected clock, read by `append` and by a synthesized header.
@@ -789,6 +805,12 @@ pub(all) struct Session {
   priv mut context_fold : RequestContext?
   /// Log position the context fold has reached.
   priv mut context_fold_seq : Int
+  /// Cached historical tool definitions and updates for request projection —
+  /// see `tool_history`.
+  priv tool_history_projection : ToolHistoryProjection
+  /// Index of the next committed event not yet consumed by the tool-history
+  /// fold.
+  priv mut tool_history_seq : Int
   /// The derived-message cache: projections, extended per unseen node.
   priv mut derived : Array[@llm.Message]
   /// Surface position (nodes projected) the cache has reached.
@@ -971,12 +993,44 @@ fn Session::build(
   if inherited_event_count.value > log.length() {
     raise Rejected("session inherited event count exceeds its event log")
   }
+  // A fork seed built by `build_fork_seed` already carries its inherited
+  // marker at the cut (followed by child-owned closers); the constructor must
+  // not append a second one, and the count must identify the FINAL such
+  // marker.
+  let seed_marker = if inherited_event_count.value < log.length() {
+    Some(log[inherited_event_count.value])
+  } else {
+    None
+  }
+  let marked_seed = match seed_marker {
+    Some({ data: SessionEndSeed({ inherited: true, }), .. }) => true
+    _ => false
+  }
   if is_snapshot &&
     header.is_seeded &&
-    inherited_event_count.value != log.length() {
+    inherited_event_count.value != log.length() &&
+    !marked_seed {
     raise Rejected(
-      "seeded session constructor seed must equal its inherited prefix",
+      "seeded session constructor seed must equal its inherited prefix or mark its inherited cut",
     )
+  }
+  if marked_seed {
+    let mut index = inherited_event_count.value + 1
+    while index < log.length() {
+      match log[index].data {
+        SessionEndSeed({ inherited: true, }) =>
+          raise Rejected(
+            "session inherited event count must identify the final inherited marker",
+          )
+        _ => ()
+      }
+      index = index + 1
+    }
+  }
+  let first_lifecycle_seq = if is_snapshot && header.is_seeded {
+    inherited_event_count
+  } else {
+    first_live_seq
   }
   let session : Session = {
     log,
@@ -984,12 +1038,15 @@ fn Session::build(
     header,
     inherited_event_count,
     first_live_seq,
+    first_lifecycle_seq,
     identity: next_identity(),
     clock,
     header_fold: None,
     header_fold_seq: 0,
     context_fold: None,
     context_fold_seq: 0,
+    tool_history_projection: ToolHistoryProjection::new(),
+    tool_history_seq: 0,
     derived: [],
     derived_nodes: 0,
     derived_generation: 0,
@@ -997,9 +1054,11 @@ fn Session::build(
   // A fresh seeded child always owns one tagged marker at its inherited cut,
   // even when the copied prefix already ends in an ancestor marker. Restore
   // retains that durable marker and appends only the ordinary resume marker.
-  if seed is Some(_) && is_snapshot && session.header.is_seeded {
+  if seed is Some(_) && is_snapshot && session.header.is_seeded && !marked_seed {
     let _ = session.append(SessionEndSeed({ inherited: true, }))
-  } else if seed is Some(_) && !ends_in_end_seed(log) {
+  } else if seed is Some(_) &&
+    !(is_snapshot && session.header.is_seeded) &&
+    !ends_in_end_seed(log) {
     let _ = session.append(SessionEndSeed({ inherited: false, }))
   }
   session
@@ -1096,14 +1155,43 @@ pub fn Session::append(
   // Detach the caller's payload and surface metadata BEFORE validation, so the
   // value the log validates is the value it keeps: a caller that mutates the
   // container it passed, after `append` returns, cannot reach the committed
-  // event. Source: `index.ts:729` `snapshotJsonValue(data)` and `:733`
-  // `snapshotJsonValue(surfaceMetadata)`, both feeding the `:745` event.
+  // event. Source: `index.ts:794` `snapshotJsonValue(data)` and `:798`
+  // `snapshotJsonValue(surfaceMetadata)`, both feeding the `:810` event.
   let data = copy_event_data(data)
   let source_event_seqs = match source_event_seqs {
     Some(seqs) => Some(seqs.copy())
     None => None
   }
-  let type_name = session_event_data_type(data)
+  let entry = self.publication_entry()
+  let event : SessionEvent = {
+    seq: seq_of(self.log.length()),
+    time: (self.clock)(),
+    data,
+    ignorable: false,
+    surface_op,
+    source_event_seqs,
+  }
+  let type_name = session_event_data_type(event.data)
+  match
+    validate_session_event_data(
+      event,
+      "session event \"\{type_name}\" at seq \{event.seq.value}",
+    ) {
+    Ok(_) => ()
+    Err(error) => raise Rejected(error.message())
+  }
+  self.commit(event, entry)
+  event
+}
+
+///|
+/// Read the store attachment for one append, refusing an append that reenters
+/// while another append is being published.
+/// @returns the attachment, or `None` for a detached Session.
+/// Source: `index.ts:855` `publicationEntry`.
+fn Session::publication_entry(
+  self : Session,
+) -> SessionEntry? raise SessionError {
   let entry = attachments.get(self.identity)
   match entry {
     Some(entry) =>
@@ -1114,22 +1202,20 @@ pub fn Session::append(
       }
     None => ()
   }
-  let event : SessionEvent = {
-    seq: seq_of(self.log.length()),
-    time: (self.clock)(),
-    data,
-    ignorable: false,
-    surface_op,
-    source_event_seqs,
-  }
-  match
-    validate_session_event_data(
-      event,
-      "session event \"\{type_name}\" at seq \{event.seq.value}",
-    ) {
-    Ok(_) => ()
-    Err(error) => raise Rejected(error.message())
-  }
+  entry
+}
+
+///|
+/// Accept one candidate at the next sequence number, enter it into the log,
+/// and notify `session/event` observers with per-listener containment.
+/// @param event - the candidate built at the current log length.
+/// @param entry - the attachment read before the candidate was built.
+/// Source: `index.ts:868` `commit`.
+fn Session::commit(
+  self : Session,
+  event : SessionEvent,
+  entry : SessionEntry?,
+) -> Unit raise SessionError {
   match self.surface_manager.validate_next(event) {
     Ok(_) => ()
     Err(error) => raise Rejected(error.message())
@@ -1159,7 +1245,145 @@ pub fn Session::append(
     }
     None => ()
   }
-  event
+}
+
+///|
+/// Grammar of one `PluginRecordType`: `plugin:` followed by slash-separated
+/// segments of lowercase letters, digits, `.`, `_`, and `-`, each segment
+/// starting with a letter or digit. Source: `index.ts:434`
+/// `PLUGIN_RECORD_TYPE`.
+fn is_plugin_record_type(type_name : String) -> Bool {
+  if !type_name.has_prefix("plugin:") {
+    return false
+  }
+  let segments = type_name[7:].split("/").collect()
+  if segments.length() == 0 {
+    return false
+  }
+  for segment in segments {
+    if segment.length() == 0 || !is_segment_start(segment.get_char(0)) {
+      return false
+    }
+    for char in segment.iter() {
+      if !is_segment_char(char) {
+        return false
+      }
+    }
+  }
+  true
+}
+
+///|
+/// Whether a character can start one plugin-record segment: a lowercase
+/// letter or a digit.
+fn is_segment_start(char : Char?) -> Bool {
+  match char {
+    Some(char) => (char >= 'a' && char <= 'z') || (char >= '0' && char <= '9')
+    None => false
+  }
+}
+
+///|
+/// Whether a character can appear in one plugin-record segment: lowercase
+/// letters, digits, `.`, `_`, and `-`.
+fn is_segment_char(char : Char) -> Bool {
+  (char >= 'a' && char <= 'z') ||
+  (char >= '0' && char <= '9') ||
+  char == '.' ||
+  char == '_' ||
+  char == '-'
+}
+
+///|
+/// Append one experimental plugin record: an event marked `ignorable` whose
+/// type follows the `plugin:` record grammar, outside `SessionEventMap`. The
+/// plugin record catalog lists it separately from released event schemas. A
+/// reader that does not recognize the type retains and skips the record,
+/// which never enters the model-visible surface, and fork and resume carry it
+/// with the rest of the log.
+///
+/// @param session - the Session whose log receives the record.
+/// @param type_name - declared record name: `plugin:` followed by
+///   slash-separated segments of lowercase letters, digits, `.`, `_`, and
+///   `-`, each starting with a letter or digit.
+/// @param data - JSON payload, snapshotted before it enters the log.
+/// @returns the sequence number of the committed record.
+/// @throws when `type` is outside that grammar or the call reenters another
+///   append's publication; a rejected record does not change the log.
+/// Source: `index.ts:496` `appendPluginRecord`. The typed-payload half of
+/// upstream's signature (the `PluginRecordMap[K]` generic) has no port; see
+/// the file header.
+pub fn append_plugin_record(
+  session : Session,
+  type_name : String,
+  data : Json,
+) -> SessionSeq raise SessionError {
+  session.append_record(type_name, data)
+}
+
+///|
+/// Commit one plugin record; `append_plugin_record` is the only caller.
+/// @param type_name - record type, checked against the plugin record grammar.
+/// @param data - JSON payload, snapshotted before it enters the log.
+/// @returns the record's sequence number.
+/// Source: `index.ts:842` `#appendRecord`.
+fn Session::append_record(
+  self : Session,
+  type_name : String,
+  data : Json,
+) -> SessionSeq raise SessionError {
+  if !is_plugin_record_type(type_name) {
+    raise Rejected(
+      "plugin record type \"\{type_name}\" must be \"plugin:\" followed by lowercase slash-separated segments",
+    )
+  }
+  // Plugin payloads are the one caller-supplied JSON this module stores, so
+  // this is where the upstream lossless-JSON rule bites: a value JSON cannot
+  // preserve (a non-finite number) is refused instead of being stored as an
+  // approximation.
+  let data_snapshot = match @util.snapshot_json_value(data) {
+    Some(value) => value
+    None =>
+      raise Rejected(
+        "plugin record \"\{type_name}\" carries non-JSON-serializable data",
+      )
+  }
+  let entry = self.publication_entry()
+  let record : SessionEvent = {
+    seq: seq_of(self.log.length()),
+    time: (self.clock)(),
+    data: Extension(type_name, data_snapshot),
+    ignorable: true,
+    surface_op: None,
+    source_event_seqs: None,
+  }
+  self.commit(record, entry)
+  record.seq
+}
+
+///|
+/// Read one committed event as a plugin record. The V3-to-V4 format edge also
+/// renames each unknown ignorable V3 event into the `plugin:` namespace, so an
+/// owner names its records under its own package name and validates `data`.
+/// @param event - any committed Session event, live or restored.
+/// @returns the record, or `None` when the event is not an ignorable event
+///   whose type follows the plugin record grammar.
+/// Source: `index.ts:517` `pluginRecordOf`.
+pub fn plugin_record_of(event : SessionEvent) -> PluginRecord? {
+  if !event.ignorable {
+    return None
+  }
+  let type_name = event.event_type()
+  if !is_plugin_record_type(type_name) {
+    return None
+  }
+  match event.data {
+    Extension(_, data) =>
+      Some({ record_type: type_name, seq: event.seq, time: event.time, data, })
+    // A typed payload with a `plugin:` type name cannot occur (the grammar
+    // excludes every known core type), but the guard keeps the mapping total.
+    _ => None
+  }
 }
 
 ///|
@@ -1199,6 +1423,28 @@ pub fn Session::request_context(self : Session) -> RequestContext? {
 }
 
 ///|
+/// Fold unseen committed events into capability-independent tool history.
+/// Initial access reconstructs inherited history; later reads consume only
+/// new events.
+/// @returns an immutable snapshot for LLM request projection, including
+///   historical addition definitions.
+/// Source: `index.ts:955` `toolHistory`.
+pub fn Session::tool_history(
+  self : Session,
+) -> @llm.ToolHistory raise SessionError {
+  // A raising `apply` leaves `tool_history_seq` before the failed event, and
+  // both raising branches (missing addition definitions) validate before
+  // mutating, so a retried call re-applies the same event safely.
+  let mut index = self.tool_history_seq
+  while index < self.log.length() {
+    self.tool_history_projection.apply(self.log[index])
+    index = index + 1
+  }
+  self.tool_history_seq = self.log.length()
+  self.tool_history_projection.snapshot()
+}
+
+///|
 /// Derive the LLM message history by walking the ordered sequences of
 /// message-producing events maintained by the surface. The surface is the
 /// single source of derived history: every message-producing append records its
@@ -1210,7 +1456,7 @@ pub fn Session::request_context(self : Session) -> RequestContext? {
 /// projection rebuilds. The returned array is a fresh snapshot per call — later
 /// appends never grow an array a caller already holds — while the `Message`
 /// values in it are shared.
-/// Source: `index.ts:841` `deriveMessages`.
+/// Source: `index.ts:1023` `deriveMessages`.
 pub fn Session::derive_messages(
   self : Session,
 ) -> Array[@llm.Message] raise SessionError {
@@ -1886,11 +2132,14 @@ pub fn SessionStore::list(self : SessionStore) -> Array[Session] {
 }
 
 ///|
-/// Create a live child session from a stable prefix of a live source.
+/// Create a live child session from an exact prefix of a live source.
 /// `boundary` is an inclusive source event seq; omitted means the source's
-/// current last event. The selected slice may end with a between-turn event but
-/// must not end inside an open turn.
-/// Source: `index.ts:1236` `fork`.
+/// current last event. An open tail receives synthetic tool results and
+/// step/turn closers with the forked cause. Closed steps and turns remain
+/// unchanged, including any failed tool calls already missing results.
+/// `inherited_eventCount` counts only copied source events, excluding these
+/// closers.
+/// Source: `index.ts:1386` `fork`.
 pub fn SessionStore::fork(
   self : SessionStore,
   source : SessionForkSource,
@@ -1910,8 +2159,13 @@ pub fn SessionStore::fork(
     None => ()
   }
   let live_source = self.resolve_fork_source(source)
-  let requested_boundary = boundary
-  let seed = fork_seed(live_source, requested_boundary?)
+  // Source: the deprecated `snapshotEvents` read the TS routes through here.
+  let events = live_source.snapshot_events()
+  let resolved = fork_boundary(live_source.header.id, events, boundary)
+  let (seed, inherited_count) = match resolved {
+    None => ([], 0)
+    Some(boundary) => (build_fork_seed(events, boundary), boundary.value + 1)
+  }
   let meta : SessionMetaOptions = {
     cwd: live_source.header.cwd,
     parent_session: Some(live_source.header.id),
@@ -1926,80 +2180,56 @@ pub fn SessionStore::fork(
     id?,
     options=Created({
       seed: Some(seed),
-      inherited_event_count: Some(offset_of(seed.length())),
+      inherited_event_count: Some(offset_of(inherited_count)),
       meta: Some(meta),
     }),
   )
 }
 
 ///|
-/// Select the inclusive prefix a fork inherits, rejecting a boundary that is
-/// not a contiguous existing seq or that ends inside an open turn.
-/// Source: `index.ts:1253` `_forkSeed`. The TS safe-integer guard on `boundary`
-/// is unrepresentable — a `SessionSeq` is minted by `session_seq`, which
-/// rejects a negative or fractional input — so only the range check remains.
-fn fork_seed(
-  session : Session,
-  requested_boundary? : SessionSeq,
-) -> Array[SessionEvent] raise SessionError {
-  let all = session.snapshot_events()
-  let last_event = if all.length() == 0 {
+/// Resolve the requested fork boundary to an existing contiguous source seq,
+/// rejecting one outside the log. `None` (an empty source log, or an omitted
+/// boundary over one) inherits an empty prefix.
+/// Source: `index.ts:1414` `_forkBoundary`. The TS safe-integer guard on
+/// `boundary` is unrepresentable — a `SessionSeq` is minted by
+/// `session_seq`, which rejects a negative or fractional input — so only the
+/// range check remains.
+fn fork_boundary(
+  session_id : SessionId,
+  events : Array[SessionEvent],
+  requested_boundary : SessionSeq?,
+) -> SessionSeq? raise SessionError {
+  let last_event = if events.length() == 0 {
     None
   } else {
-    Some(all[all.length() - 1])
+    Some(events[events.length() - 1])
   }
   let boundary = match requested_boundary {
     Some(boundary) => boundary
     None =>
       match last_event {
-        None => return []
+        None => return None
         Some(last) => last.seq
       }
   }
-  if boundary.value >= session.seq().value {
+  if boundary.value >= events.length() {
     let last_seq = match last_event {
       Some(last) => last.seq.value.to_string()
       None => "none"
     }
     raise SessionForkError(
-      "fork boundary \{boundary.value} does not exist in session \"\{session.header.id.value}\" (last seq: \{last_seq})",
+      "fork boundary \{boundary.value} does not exist in session \"\{session_id.value}\" (last seq: \{last_seq})",
       InvalidBoundary,
     )
   }
-  let contiguous = match session.event_at(boundary) {
-    Some(event) => event.seq.value == boundary.value
-    None => false
-  }
-  if !contiguous {
+  let boundary_event = events[boundary.value]
+  if boundary_event.seq.value != boundary.value {
     raise SessionForkError(
-      "fork boundary \{boundary.value} does not match a contiguous event seq in session \"\{session.header.id.value}\"",
+      "fork boundary \{boundary.value} does not match a contiguous event seq in session \"\{session_id.value}\"",
       InvalidBoundary,
     )
   }
-  let events = session.snapshot_events(
-    from=offset_of(0),
-    to=offset_of(boundary.value + 1),
-  )
-  let mut last_turn_boundary : SessionEvent? = None
-  for event in events {
-    match event.data {
-      TurnStart(_) | TurnEnd(_) => last_turn_boundary = Some(event)
-      _ => ()
-    }
-  }
-  match last_turn_boundary {
-    Some(event) =>
-      match event.data {
-        TurnStart(data) =>
-          raise SessionForkError(
-            "fork boundary \{boundary.value} in session \"\{session.header.id.value}\" ends inside open turn \{data.turn}",
-            OpenTurn,
-          )
-        _ => ()
-      }
-    None => ()
-  }
-  events
+  Some(boundary)
 }
 
 ///|

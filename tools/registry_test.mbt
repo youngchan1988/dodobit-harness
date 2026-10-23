@@ -329,6 +329,8 @@ test "executionMode returns exclusive when the classifier is false for these arg
   let _ = expect_ok(
     runtime.register(
       @tools.define_tool({
+        defer_loading: false,
+        project_content: None,
         name: "rw",
         description: "read or write",
         parameters: jobj({
@@ -372,6 +374,8 @@ test "executionMode classifies invalid defineTool arguments as exclusive without
   let _ = expect_ok(
     runtime.register(
       @tools.define_tool({
+        defer_loading: false,
+        project_content: None,
         name: "needs-mode",
         description: "requires mode",
         parameters: jobj({
@@ -477,6 +481,8 @@ test "schemas() detaches parameters, so the registry does not alias a live defin
   let _ = expect_ok(
     runtime.register(
       @tools.define_tool({
+        defer_loading: false,
+        project_content: None,
         name: "echo",
         description: "echo arguments back",
         parameters: jobj({ "text": jobj({ "type": jstr("string") }) }),
@@ -635,36 +641,6 @@ test "mode 'ptc' states the run_code-only rule BEFORE the per-tool guidance that
 }
 
 ///|
-test "mode 'both' omits the run_code-only rule, because native calls do execute there (ptc.spec.ts:195)" {
-  install_stub_renderers()
-  let (ctx, runtime) = mount(config={
-    ..@tools.ToolConfig::new(),
-    mode: @tools.ToolPresentationMode::Both,
-  })
-  runtime.mount_ptc_runtime(Some(runtime_seam("typescript")))
-  let _ = expect_ok(runtime.register(plain_tool("echo")))
-  let assembly = expect_ok(prompt_of(ctx).assemble())
-  // Registered (the deployment is non-native) but empty, so the renderer drops
-  // it: `both` executes the native call the rule would forbid.
-  assert_eq(section_text(assembly, @tools.ptc_only_section_name), "")
-  assert_true(tool_names(assembly).contains("echo"))
-}
-
-///|
-test "mode 'both' contributes every native schema plus run_code, and the SDK section (ptc.spec.ts:245)" {
-  install_stub_renderers()
-  let (ctx, runtime) = mount(config={
-    ..@tools.ToolConfig::new(),
-    mode: @tools.ToolPresentationMode::Both,
-  })
-  runtime.mount_ptc_runtime(Some(runtime_seam("typescript")))
-  let _ = expect_ok(runtime.register(plain_tool("echo")))
-  let assembly = expect_ok(prompt_of(ctx).assemble())
-  assert_eq(tool_names(assembly), ["echo", @tools.RUN_CODE_NAME])
-  assert_true(section_names(assembly).contains(@tools.sdk_section_name))
-}
-
-///|
 test "one scope can shadow the default SDK section (ptc.spec.ts:232)" {
   install_stub_renderers()
   let (ctx, _runtime) = mount(config={
@@ -728,7 +704,7 @@ test "the run_code transport stays outside scoped deny-list filtering (ptc.spec.
   install_stub_renderers()
   let (ctx, runtime) = mount(config={
     ..@tools.ToolConfig::new(),
-    mode: @tools.ToolPresentationMode::Both,
+    mode: @tools.ToolPresentationMode::Ptc,
   })
   runtime.mount_ptc_runtime(Some(runtime_seam("typescript")))
   let scope = mint_scope(ctx)
@@ -740,7 +716,7 @@ test "the run_code transport stays outside scoped deny-list filtering (ptc.spec.
   )
 
   let assembly = assembly_of(ctx, scope=key)
-  assert_eq(tool_names(assembly), ["kept", @tools.RUN_CODE_NAME])
+  assert_eq(tool_names(assembly), [@tools.RUN_CODE_NAME])
   let sdk = section_text(assembly, @tools.sdk_section_name)
   assert_false(sdk.contains("denied:"))
   assert_true(sdk.contains("kept: unknown;"))
@@ -793,7 +769,7 @@ test "run_code stays in the toolOrder universe without becoming a restriction ta
   install_stub_renderers()
   let (ctx, runtime) = mount(config={
     ..@tools.ToolConfig::new(),
-    mode: @tools.ToolPresentationMode::Both,
+    mode: @tools.ToolPresentationMode::Ptc,
   })
   runtime.mount_ptc_runtime(Some(runtime_seam("typescript")))
   let _ = expect_ok(runtime.register(plain_tool("echo")))
@@ -1083,9 +1059,9 @@ test "a second declaration for the same agent is refused (ptc.spec.ts:2100)" {
   // silently keeping either one would make the composition unreadable.
   assert_eq(
     expect_err(
-      tools_of(scope.ctx()).present_as(@tools.ToolPresentationMode::Both),
+      tools_of(scope.ctx()).present_as(@tools.ToolPresentationMode::Native),
     ),
-    "tools.presentAs(\"both\") conflicts with \"ptc\" already declared for this scope; one composition selects one presentation",
+    "tools.presentAs(\"native\") conflicts with \"ptc\" already declared for this scope; one composition selects one presentation",
   )
 }
 
@@ -1117,14 +1093,14 @@ test "the missing runtime is reported against the agent's own mode (ptc.spec.ts:
   let (ctx, _runtime) = mount()
   let scope = mint_scope(ctx)
   let _ = expect_ok(
-    tools_of(scope.ctx()).present_as(@tools.ToolPresentationMode::Both),
+    tools_of(scope.ctx()).present_as(@tools.ToolPresentationMode::Ptc),
   )
   let message = expect_err(
     prompt_of(ctx).assemble(
       context=@system_prompt.AssembleContext::for_scope(scope_key(scope)),
     ),
   )
-  assert_true(message.contains("mode \"both\" requires a PTC runtime"))
+  assert_true(message.contains("mode \"ptc\" requires a PTC runtime"))
 }
 
 ///|
@@ -1206,7 +1182,6 @@ test "the tools service resolves by value, not by name alone (cordis/context_tes
 test "every presentation mode round-trips its config spelling (index.ts:653)" {
   assert_eq(@tools.ToolPresentationMode::Native.name(), "native")
   assert_eq(@tools.ToolPresentationMode::Ptc.name(), "ptc")
-  assert_eq(@tools.ToolPresentationMode::Both.name(), "both")
 }
 
 ///|

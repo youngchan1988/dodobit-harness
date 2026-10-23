@@ -31,7 +31,7 @@ fn plugin_form_message(
   @llm.create_user_message(
     id=@llm.message_id("plugin-message"),
     content=[@llm.Text({ text: "context", })],
-    source=@llm.Plugin(plugin, form),
+    source=@llm.Named(plugin, form),
   )
 }
 
@@ -102,7 +102,7 @@ test "round-trips a plugin message with an undeclared form (message_json.mbt)" {
   let original = plugin_message("dsh-context", "workspace rules")
   let decoded = round_trip(original)
   assert_eq(decoded, original)
-  assert_eq(decoded.source, @llm.Plugin("dsh-context", @llm.Undeclared))
+  assert_eq(decoded.source, @llm.Named("dsh-context", @llm.Undeclared))
 }
 
 ///|
@@ -111,7 +111,7 @@ test "round-trips a plugin message with an instructions form (message_json.mbt)"
   let original = plugin_form_message("dsh-instructions", @llm.Instructions)
   let decoded = round_trip(original)
   assert_eq(decoded, original)
-  assert_eq(decoded.source, @llm.Plugin("dsh-instructions", @llm.Instructions))
+  assert_eq(decoded.source, @llm.Named("dsh-instructions", @llm.Instructions))
 }
 
 ///|
@@ -120,7 +120,7 @@ test "round-trips a plugin message with a catalog form (message_json.mbt)" {
   let original = plugin_form_message("dsh-catalog", @llm.Catalog)
   let decoded = round_trip(original)
   assert_eq(decoded, original)
-  assert_eq(decoded.source, @llm.Plugin("dsh-catalog", @llm.Catalog))
+  assert_eq(decoded.source, @llm.Named("dsh-catalog", @llm.Catalog))
 }
 
 ///|
@@ -129,7 +129,7 @@ test "round-trips a plugin message with a relay form (message_json.mbt)" {
   let original = plugin_form_message("dsh-relay", @llm.Relay)
   let decoded = round_trip(original)
   assert_eq(decoded, original)
-  assert_eq(decoded.source, @llm.Plugin("dsh-relay", @llm.Relay))
+  assert_eq(decoded.source, @llm.Named("dsh-relay", @llm.Relay))
 }
 
 ///|
@@ -138,7 +138,7 @@ test "round-trips a plugin message with a recall form (message_json.mbt)" {
   let original = plugin_form_message("dsh-recall", @llm.Recall)
   let decoded = round_trip(original)
   assert_eq(decoded, original)
-  assert_eq(decoded.source, @llm.Plugin("dsh-recall", @llm.Recall))
+  assert_eq(decoded.source, @llm.Named("dsh-recall", @llm.Recall))
 }
 
 ///|
@@ -146,7 +146,7 @@ test "round-trips a plugin message with a recall form (message_json.mbt)" {
 ///
 /// A snapshot's sections ride BESIDE its `form` tag, which is the shape TS's
 /// `ContextFormed` declares (`message.ts:96-100`) and the shape the
-/// runtime-context projection produces (`@llm.Plugin(SOURCE, @llm.Snapshot(...))`).
+/// runtime-context projection produces (`@llm.Named(SOURCE, @llm.Snapshot(...))`).
 /// The round trip is therefore exact, including the section order.
 test "round-trips a snapshot-form plugin message (message_json.mbt)" {
   let sections : Array[@llm.ContextSnapshotSection] = [
@@ -156,7 +156,7 @@ test "round-trips a snapshot-form plugin message (message_json.mbt)" {
   let original = plugin_form_message("dsh-context", @llm.Snapshot(sections))
   let decoded = round_trip(original)
   assert_eq(decoded, original)
-  assert_eq(decoded.source, @llm.Plugin("dsh-context", @llm.Snapshot(sections)))
+  assert_eq(decoded.source, @llm.Named("dsh-context", @llm.Snapshot(sections)))
 }
 
 ///|
@@ -174,7 +174,7 @@ test "round-trips a notice-form plugin message with its summary (message_json.mb
   assert_eq(decoded, original)
   assert_eq(
     decoded.source,
-    @llm.Plugin("dsh-compaction", @llm.Notice("compaction ran")),
+    @llm.Named("dsh-compaction", @llm.Notice("compaction ran")),
   )
 }
 
@@ -225,10 +225,9 @@ test "round-trips a failing tool-result message (message_json.mbt)" {
   assert_eq(decoded.id, original.id)
   assert_eq(decoded.role, original.role)
   assert_eq(decoded.source, @llm.Tool(@llm.tool_call_id("call-1")))
-  match decoded.content {
-    [@llm.ToolResult(result)] => assert_true(result.is_error)
-    _ => abort("expected exactly one tool-result block")
-  }
+  assert_eq(decoded.role, @llm.Tool)
+  assert_eq(decoded.tool_call_id, Some(@llm.tool_call_id("call-1")))
+  assert_eq(decoded.is_error, Some(true))
 }
 
 ///|
@@ -246,10 +245,9 @@ test "round-trips a successful tool-result message (message_json.mbt)" {
   let decoded = round_trip(original)
   assert_eq(decoded, original)
   assert_eq(decoded.role, original.role)
-  match decoded.content {
-    [@llm.ToolResult(result)] => assert_false(result.is_error)
-    _ => abort("expected exactly one tool-result block")
-  }
+  assert_eq(decoded.role, @llm.Tool)
+  assert_eq(decoded.tool_call_id, Some(@llm.tool_call_id("call-2")))
+  assert_eq(decoded.is_error, Some(false))
 }
 
 ///|
@@ -321,21 +319,24 @@ test "round-trips a tool-call block (message_json.mbt)" {
 }
 
 ///|
-/// Source: the `tool-result` arm, whose `content` is itself a block list — a
-/// nested round trip within one message.
-test "round-trips a tool-result block with nested content (message_json.mbt)" {
-  let block : @llm.ContentBlock = @llm.ToolResult({
-    tool_call_id: @llm.tool_call_id("call-1"),
-    content: [
-      @llm.Text({ text: "step one", }),
-      @llm.Reasoning({ text: "step two", }),
-    ],
-    is_error: false,
-  })
-  let original = model_message([block])
+/// Source: a tool-role message whose content is a block LIST — the v4 shape,
+/// where the result is the message's own content rather than a wrapper block.
+test "round-trips a tool-role message with several content blocks (message_json.mbt)" {
+  let blocks : Array[@llm.ContentBlock] = [
+    @llm.Text({ text: "step one", }),
+    @llm.Reasoning({ text: "step two", }),
+  ]
+  let original = @llm.create_tool_result_message(
+    id=@llm.message_id("tool-message"),
+    input={
+      call_id: @llm.tool_call_id("call-1"),
+      content: blocks,
+      is_error: false,
+    },
+  )
   let decoded = round_trip(original)
   assert_eq(decoded, original)
-  assert_eq(decoded.content, [block])
+  assert_eq(decoded.content, blocks)
 }
 
 ///|
@@ -350,16 +351,13 @@ test "round-trips a message carrying every block kind (message_json.mbt)" {
       attachment: { attachment_id: "file-1", name: "notes.txt", bytes: 42, },
     }),
     tool_call("call-1", "{}"),
-    @llm.ToolResult({
-      tool_call_id: @llm.tool_call_id("call-1"),
-      content: [@llm.Text({ text: "ok", })],
-      is_error: false,
-    }),
+    @llm.ToolAddition("read_file"),
+    @llm.ToolRemoval("grep"),
   ]
   let original = model_message(content)
   let decoded = round_trip(original)
   assert_eq(decoded, original)
-  assert_eq(decoded.content.length(), 6)
+  assert_eq(decoded.content.length(), 7)
   assert_eq(decoded.id, original.id)
 }
 

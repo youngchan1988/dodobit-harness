@@ -3,7 +3,8 @@
 // argument-normalization boundary, and the iterative JSON presentation the
 // tool's own result renderer is built on.
 //
-// Ported from deepseek-harness `packages/core/tools/src/ptc.ts` (763 lines),
+// Ported from deepseek-harness `packages/core/tools/src/ptc.ts` (792 lines at
+// 0.2.1-rc.2),
 // limited to the schema half this stage declares: `:22-288`, plus the schema
 // emission members of `createRunCodeTool` (`:326-370` output schema and render
 // closure, `:737-761` language-aware description and parameters). The dispatch
@@ -44,6 +45,28 @@
 //   `jsonNormalizeArgs`'s rejections) raise the builtin `Failure`, MoonBit's
 //   spelling of a plain error. `@llm.error_chain` renders it as its bare
 //   message, which is what the TS callers read off `.message`.
+// - 0.2.1 additions and where they live. `runCodeFlavor` is now a factory
+//   (`run_code_flavor`) over three shipped flavors: the generic per-language
+//   one, the TypeScript `function-body` variant, and Python; `resolve_flavor`
+//   picks the `function-body` variant for a TypeScript runtime whose
+//   `programFormat` says so, so the model-facing schema and the SDK
+//   instructions always agree on the execution syntax. The working-directory
+//   sentence now states that each program starts in the Session's current
+//   directory and keeps it. The `justification` control asks for the user's
+//   language. The dispatch-bridge behaviors 0.2.1 added — the
+//   `createRunCodeTool(registry, options, ctx)` third parameter, the
+//   `resolveWorkingDirectory` bridge option, `PtcCalls` gating, per-agent
+//   `stateOwner` registration, and `meta` on the `tool/ptc-dispatch` event —
+//   are NOT ported: the port has no `dsh-ptc-runtime` executor, the transport
+//   remains the `PtcDispatchSeam` declared in `registry.mbt`, and
+//   `ptc_calls.mbt` ports the `PtcCalls` policy gate on its own so the seam's
+//   future implementation has the contract to satisfy. The deferred
+//   image-context message upstream now carries source kind `'ptc-mode'`
+//   (`ptc.ts:15`, emitted at `ptc.ts:644`); the port's `MessageSource` has no
+//   such variant — the closed-enum stand-in for open upstream kinds is
+//   `Named(String, ContextForm)`, so a ported bridge records it as
+//   `Named("ptc-mode", ...)`. (The registry likewise declares a `'tool-registry'`
+//   message source upstream, `index.ts:35`, with no emission site.)
 // - `CodeRunFailedError extends HarnessError` becomes the suberror
 //   `CodeRunFailedError` carrying the message, with `code` and `name`
 //   accessors. MoonBit has no subclassing, so `HarnessError`'s payload cannot
@@ -107,27 +130,86 @@ pub(all) struct RunCodeFlavor {
 } derive(Eq, Debug)
 
 ///|
-/// The TypeScript flavor: the fallback for a schema read with no runtime
-/// mounted (see `resolve_flavor` for which readers reach that). A real assembly
-/// always resolves a runtime first, so the model never sees this fallback
-/// outside its own language.
-/// Source: `ptc.ts:45` `TYPESCRIPT_FLAVOR`.
-pub fn typescript_flavor() -> RunCodeFlavor {
-  {
-    description: "Execute a TypeScript program against the available tools. Takes two required arguments: `code`, the BODY of an async function (erasable syntax only; top-level `await` and `return` work), and `description`, a short summary of what the program does. Call tools as `await tools.name(args)` per the declarations in the system prompt. Only what you print or return is program output — curate it. Image-bearing subtool results are attached after the run.",
-    code_description: "The program: the body of an async TypeScript function.",
+/// The program-syntax a mounted runtime evaluates: a `function-body` runtime
+/// wraps the program in an async function (a `return` hands back a result); a
+/// `repl` runtime evaluates statements (the program emits output).
+///
+/// Source: `PtcRuntime.programFormat` — the `'function-body' | 'repl'` union
+/// (`ptc.ts:157` reads it, `ts-types.ts` defaults its SDK renderer parameter
+/// to `'function-body'`). The schema half needs it because a TypeScript
+/// runtime's flavor — and therefore the model-facing `code` description —
+/// depends on it.
+pub(all) enum PtcProgramFormat {
+  FunctionBody
+  Repl
+} derive(Eq, Debug)
+
+///|
+/// The runtime-facing spelling of one program syntax.
+/// Source: `ptc.ts:157` — the `'function-body'` / `'repl'` literals.
+pub fn PtcProgramFormat::name(self : PtcProgramFormat) -> String {
+  match self {
+    FunctionBody => "function-body"
+    Repl => "repl"
   }
 }
 
 ///|
-/// The Python flavor: the body of an async function, top-level `await` and
-/// `return`, answer via `print` and/or the returned value.
-/// Source: `ptc.ts:61` `PYTHON_FLAVOR`.
-pub fn python_flavor() -> RunCodeFlavor {
-  {
-    description: "Execute a Python program against the available tools. Takes two required arguments: `code`, the BODY of an async function (top-level `await` and `return` work), and `description`, a short summary of what the program does. Call tools as `await tools.name(args)` per the declarations in the system prompt. Use `print(...)` and/or `return <value>` for program output — curate it. Image-bearing subtool results are attached after the run.",
-    code_description: "The program: the body of an async Python function.",
+/// Build one language's `run_code` schema text. The tool-call rules stay here;
+/// the runtime owns evaluation syntax and state retention.
+///
+/// Source: `ptc.ts:49` `runCodeFlavor` (added upstream in 0.2.1, replacing the
+/// two hand-written `TYPESCRIPT_FLAVOR` / `PYTHON_FLAVOR` constants). The
+/// defaults are the factory's own: the generic program description, the
+/// curated-output instruction, and the per-language code description.
+pub fn run_code_flavor(
+  language : String,
+  program_description? : String = "the program to execute",
+  output_instruction? : String = "Curate the program output.",
+  code_description? : String,
+) -> RunCodeFlavor {
+  let code_description = match code_description {
+    Some(description) => description
+    None =>
+      "The \{language} program to execute, following this tool's execution instructions."
   }
+  {
+    description: "Execute a \{language} program against the available tools. Takes two required arguments: `code`, \{program_description}, and `description`, a short summary of what the program does. Call tools as `await tools.name(args)` per the declarations in the system prompt. \{output_instruction} Image-bearing subtool results are attached after the run.",
+    code_description,
+  }
+}
+
+///|
+/// The TypeScript flavor: the fallback for a schema read with no runtime
+/// mounted (see `resolve_flavor` for which readers reach that) and for a
+/// TypeScript runtime evaluating REPL statements. A real `function-body`
+/// assembly resolves `typescript_function_body_flavor` instead, so the model
+/// never sees this fallback outside its own language and syntax.
+/// Source: `ptc.ts:71` `TYPESCRIPT_FLAVOR`.
+pub fn typescript_flavor() -> RunCodeFlavor {
+  run_code_flavor("TypeScript")
+}
+
+///|
+/// The TypeScript `function-body` flavor: the erasable-syntax body contract
+/// with a `return`, matching the SDK instructions a `function-body` runtime
+/// renders.
+/// Source: `ptc.ts:72-76` `TYPESCRIPT_FUNCTION_FLAVOR`.
+pub fn typescript_function_body_flavor() -> RunCodeFlavor {
+  run_code_flavor(
+    "TypeScript",
+    program_description="the BODY of an async function (erasable syntax only; top-level `await` and `return` work)",
+    output_instruction="Only what you print or return is program output — curate it.",
+    code_description="The program: the body of an async TypeScript function.",
+  )
+}
+
+///|
+/// The Python flavor: the program to execute, matching `py-types.ts`'s SDK
+/// instructions.
+/// Source: `ptc.ts:77` `PYTHON_FLAVOR`.
+pub fn python_flavor() -> RunCodeFlavor {
+  run_code_flavor("Python")
 }
 
 ///|
@@ -190,6 +272,11 @@ pub(all) struct PtcRuntimeSeam {
   /// The loaded SDK language, an unconstrained string: a runtime may report one
   /// neither flavor table knows, which `resolve_flavor` rejects.
   language : String
+  /// The program syntax the runtime evaluates; a TypeScript `function-body`
+  /// runtime selects `typescript_function_body_flavor`. Upstream
+  /// `PtcRuntime.programFormat` (`ptc.ts:157`); a missing runtime degrades to
+  /// the REPL-agnostic generic flavor.
+  program_format : PtcProgramFormat
   /// Instructions the runtime wants appended to the model-facing description;
   /// absent when it has none.
   execution_instructions : String?
@@ -202,15 +289,19 @@ pub(all) struct PtcRuntimeSeam {
 } derive(Eq, Debug)
 
 ///|
-/// One runtime seam over its four fields. Source: the `PtcRuntime` member read
-/// sites listed on `PtcRuntimeSeam`.
+/// One runtime seam over its fields. Source: the `PtcRuntime` member read
+/// sites listed on `PtcRuntimeSeam`. `program_format` defaults to
+/// `FunctionBody`, the TS SDK renderer parameter's default (`ts-types.ts`);
+/// the seam needs no runtime mounted to carry the default a real runtime must
+/// declare.
 pub fn ptc_runtime_seam(
   language~ : String,
+  program_format? : PtcProgramFormat = PtcProgramFormat::FunctionBody,
   execution_instructions? : String,
   timeout? : PtcTimeoutBudget,
   sandbox_mode? : String,
 ) -> PtcRuntimeSeam {
-  { language, execution_instructions, timeout, sandbox_mode, }
+  { language, program_format, execution_instructions, timeout, sandbox_mode, }
 }
 
 ///|
@@ -232,7 +323,16 @@ pub fn resolve_flavor(
     Some(runtime) => {
       let flavors = run_code_flavors()
       match flavors.get(runtime.language) {
-        Some(flavor) => flavor
+        Some(flavor) =>
+          // A TypeScript `function-body` runtime presents the erasable-syntax
+          // body contract; every other combination keeps its language flavor.
+          // Source: `ptc.ts:157` `resolveFlavor`'s program-format switch.
+          if runtime.language == "typescript" &&
+            runtime.program_format is FunctionBody {
+            typescript_function_body_flavor()
+          } else {
+            flavor
+          }
         None => {
           let known : Array[String] = []
           for name, _ in flavors {
@@ -326,7 +426,7 @@ pub fn run_code_controls() -> Map[String, Json] {
     (
       "description",
       Json::string(
-        "Reason this complete program needs wider access, shown to the user for approval.",
+        "Reason this complete program needs wider access, shown to the user for approval. Use the language of the user’s current request.",
       ),
     ),
   ])
@@ -400,7 +500,12 @@ pub fn run_code_description(
     None => ""
   }
   let working_directory = match runtime {
-    Some(_) => " The working directory is the Session's current directory."
+    // 0.2.1: working-directory state is captured at program start by the
+    // bridge's `resolveWorkingDirectory` (`index.ts:949-956`, `ptc.ts:337`),
+    // so the description promises the directory a program STARTS with and
+    // that running programs keep it.
+    Some(_) =>
+      " Each program starts in the Session's current directory. Running programs keep their initial directory."
     None => ""
   }
   let flavor_description = resolve_flavor(peek_runtime).description

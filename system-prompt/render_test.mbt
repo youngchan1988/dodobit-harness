@@ -42,6 +42,55 @@ test "attributes context interpolation failures to the contributing context (sys
 }
 
 ///|
+test "preserves literal context in both the joined snapshot and attributed sections (system-prompt.spec.ts:124)" {
+  let (_ctx, prompt) = mount()
+  let _ = prompt.variable("project", fn(_context) { Some("expanded") })
+  let literal = "/workspace/{{project}}/{{unregistered}}/{{malformed-name}}"
+  let _ = prompt.context(
+    @system_prompt.PromptContext::new(
+      "literal",
+      0.0,
+      @system_prompt.PromptText::Static(literal),
+      interpolate=false,
+    ),
+  )
+  let _ = prompt.context(
+    @system_prompt.PromptContext::new(
+      "template",
+      1.0,
+      @system_prompt.PromptText::Static("{{project}}"),
+      interpolate=true,
+    ),
+  )
+  let _ = prompt.context(context_of("default", 2.0, "{{project}}"))
+  let assembly = expect_ok(prompt.assemble())
+  assert_eq(assembly.contexts.length(), 3)
+  assert_eq(assembly.contexts[0].name, "literal")
+  assert_eq(assembly.contexts[0].text, literal)
+  assert_eq(assembly.contexts[0].interpolate, Some(false))
+  assert_eq(assembly.contexts[1].name, "template")
+  assert_eq(assembly.contexts[1].text, "{{project}}")
+  assert_eq(assembly.contexts[1].interpolate, Some(true))
+  assert_eq(assembly.contexts[2].name, "default")
+  assert_eq(assembly.contexts[2].text, "{{project}}")
+  assert_eq(assembly.contexts[2].interpolate, None)
+  let sections = expect_ok(@system_prompt.render_context_sections(assembly))
+  assert_eq(sections.length(), 3)
+  assert_eq(sections[0].name, "literal")
+  assert_eq(sections[0].text, literal)
+  assert_eq(sections[1].name, "template")
+  assert_eq(sections[1].text, "expanded")
+  assert_eq(sections[2].name, "default")
+  assert_eq(sections[2].text, "expanded")
+  assert_eq(
+    snapshot(assembly),
+    "Current runtime context. This snapshot supersedes earlier runtime-context snapshots.\n\n" +
+    literal +
+    "\n\nexpanded\n\nexpanded",
+  )
+}
+
+///|
 test "joinContextSections wraps only a non-empty snapshot (system-prompt.spec.ts:304)" {
   assert_eq(@system_prompt.join_context_sections([]), "")
   assert_eq(

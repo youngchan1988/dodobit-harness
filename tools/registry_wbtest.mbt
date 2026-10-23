@@ -53,6 +53,8 @@ fn wb_tool(name : String) -> ToolDefinition {
       "type": Json::string("object"),
       "properties": Json::object({}),
     }),
+    // `deferLoading?: true` is absent, which is `false` on this projection.
+    defer_loading: false,
     output: {
       // `register` validates the output schema, so the fixture declares a
       // supported one. Source: `index.ts:1051` `assertSupportedJsonSchema`.
@@ -60,6 +62,7 @@ fn wb_tool(name : String) -> ToolDefinition {
       render: fn(_args, _value) { [] },
       presentation_meta: None,
     },
+    project_content: None,
     finalize_content: None,
     execute: fn(_args, _exec) { Json::null() },
     timeout_ms: None,
@@ -218,9 +221,11 @@ test "requirePtcRuntime names the mode, then the missing renderer (index.ts:1026
   // No runtime mounted: the deployment default is native, so nothing rejects
   // until a non-native mode asks.
   assert_eq(runtime.mode_for(), Native)
+  // Upstream 0.2.1 removed the `both` member, so the mode this rejection can
+  // still name is `ptc`.
   assert_eq(
-    wb_err(runtime.require_ptc_runtime(Both)),
-    "dsh-tools: mode \"both\" requires a PTC runtime — load a ctx.ptcRuntime implementation (e.g. @deepseek-ai/dsh-ptc-runtime-node) or set tools mode to \"native\"",
+    wb_err(runtime.require_ptc_runtime(Ptc)),
+    "dsh-tools: mode \"ptc\" requires a PTC runtime — load a ctx.ptcRuntime implementation (e.g. @deepseek-ai/dsh-ptc-runtime-node) or set tools mode to \"native\"",
   )
   runtime.mount_ptc_runtime(Some(ptc_runtime_seam(language="ruby")))
   // The known-language list is the renderer table's membership, which is
@@ -231,7 +236,7 @@ test "requirePtcRuntime names the mode, then the missing renderer (index.ts:1026
       "no SDK renderer registered for runtime language \"ruby\" (known: ",
     ),
   )
-  register_sdk_renderer("python", fn(_schemas) { "py" })
+  register_sdk_renderer("python", fn(_schemas, _format) { "py" })
   assert_true(wb_err(runtime.require_ptc_runtime(Ptc)).contains("\"python\""))
 }
 
@@ -416,7 +421,7 @@ test "every view of one registry shares its mutable state (index.ts:789)" {
   assert_true(view.state.ptc_runtime is Some(_))
   // The renderer table is module-global, exactly as `SDK_RENDERERS` is, so a
   // test that asks for a resolved runtime registers the language it names.
-  register_sdk_renderer("typescript", fn(_schemas) { "ts" })
+  register_sdk_renderer("typescript", fn(_schemas, _format) { "ts" })
   assert_eq(
     runtime.require_ptc_runtime(Native).map(fn(seam) { seam.language }),
     Ok("typescript"),

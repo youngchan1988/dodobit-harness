@@ -2,9 +2,9 @@
 // interpolation, the joined prompt, and the runtime-context snapshot.
 //
 // Ported from deepseek-harness `packages/core/system-prompt/src/index.ts`
-// (`renderPrompt` at `:280-285`, `renderContextSnapshot` at `:292-294`,
-// `joinContextSections` at `:304-308`, `renderContextSections` at `:319-323`,
-// and `interpolate` at `:326-363`).
+// (`renderPrompt` at `:290-296`, `renderContextSnapshot` at `:302-304`,
+// `joinContextSections` at `:314-316`, `renderContextSections` at `:330-337`,
+// `interpolate` at `:340-377`, and `resolveContext` at `:380-387`).
 //
 // Deviations from the TS source:
 // - The three renderers return `Result[_, String]` where TS throws: an
@@ -24,7 +24,7 @@
 
 ///|
 /// Which registry input an interpolated text came from, for diagnostics.
-/// Source: `index.ts:329` — the `'section' | 'context'` argument.
+/// Source: `index.ts:343` — the `'section' | 'context'` argument.
 priv enum TextKind {
   Section
   Context
@@ -32,7 +32,7 @@ priv enum TextKind {
 
 ///|
 /// The label one kind contributes to a diagnostic.
-/// Source: `index.ts:339`, `:348`, `:353`, `:357`.
+/// Source: `index.ts:353`, `:362`, `:367`, `:371`.
 fn TextKind::label(self : TextKind) -> String {
   match self {
     Section => "section"
@@ -42,7 +42,7 @@ fn TextKind::label(self : TextKind) -> String {
 
 ///|
 /// Valid variable names: how they are written between the braces.
-/// Source: `index.ts:186` `VARIABLE_NAME = /^[a-z][a-z0-9_]*$/`.
+/// Source: `index.ts:196` `VARIABLE_NAME = /^[a-z][a-z0-9_]*$/`.
 fn is_variable_name(name : String) -> Bool {
   let length = name.length()
   if length == 0 {
@@ -67,7 +67,7 @@ fn is_variable_name(name : String) -> Bool {
 
 ///|
 /// The code-unit value of `{` or `}`.
-/// Source: `index.ts:189` `GROUP_AT = /^\{\{([^{}]*)\}\}/` — the character
+/// Source: `index.ts:199` `GROUP_AT = /^\{\{([^{}]*)\}\}/` — the character
 /// class the scan stops on.
 fn is_brace(unit : Int) -> Bool {
   unit == 123 || unit == 125
@@ -75,7 +75,7 @@ fn is_brace(unit : Int) -> Bool {
 
 ///|
 /// Where `needle` next occurs in `text` at or after `from`, or `-1`.
-/// Source: `index.ts:334` / `:338` / `:362` — `String.prototype.indexOf`.
+/// Source: `index.ts:348` / `:352` / `:376` — `String.prototype.indexOf`.
 fn find_from(text : String, needle : String, from : Int) -> Int {
   let length = text.length()
   let pattern = needle.length()
@@ -105,7 +105,7 @@ fn find_from(text : String, needle : String, from : Int) -> Int {
 
 ///|
 /// `text[from:to]` with both ends clamped to the string, as `slice` does.
-/// Source: `index.ts:339` / `:359` — `String.prototype.slice`.
+/// Source: `index.ts:353` / `:373` — `String.prototype.slice`.
 fn slice_units(text : String, from : Int, to : Int) -> String {
   let length = text.length()
   let start = if from < 0 { 0 } else if from > length { length } else { from }
@@ -120,7 +120,7 @@ fn slice_units(text : String, from : Int, to : Int) -> String {
 ///|
 /// The length of a complete `{{...}}` group starting at `open`, or `None` when
 /// the text there is not one.
-/// Source: `index.ts:189` `GROUP_AT = /^\{\{([^{}]*)\}\}/` — the inner class
+/// Source: `index.ts:199` `GROUP_AT = /^\{\{([^{}]*)\}\}/` — the inner class
 /// excludes both braces, so the scan is deterministic.
 fn group_at(text : String, open : Int) -> Int? {
   let length = text.length()
@@ -145,7 +145,7 @@ fn group_at(text : String, open : Int) -> Int? {
 
 ///|
 /// Interpolate strict `{{variable}}` references in one section or context.
-/// Source: `index.ts:326-363` `interpolate`.
+/// Source: `index.ts:340-377` `interpolate`.
 ///
 /// A lone `{{` with no later `}}` is literal prose; a `{{` that has one is
 /// malformed. Substituted values are not scanned again, because the cursor
@@ -230,10 +230,24 @@ fn interpolate(
 }
 
 ///|
+/// Resolve one registered runtime fact without assembling sections or tools.
+/// Source: `index.ts:380-387` `resolveContext`.
+fn resolve_context(
+  entry : PromptContext,
+  context : AssembleContext,
+) -> AssembledContext {
+  {
+    name: entry.name,
+    text: entry.text.resolve(context),
+    interpolate: entry.interpolate,
+  }
+}
+
+///|
 /// Interpolate strict `{{variable}}` references, drop empty sections, and join
 /// the rest with blank lines. Sections with `interpolate: false` retain literal
 /// text. Malformed, unknown, or undefined references in other sections fail.
-/// Source: `index.ts:280-285` `renderPrompt`.
+/// Source: `index.ts:290-296` `renderPrompt`.
 pub fn render_prompt(assembly : PromptAssembly) -> Result[String, String] {
   let rendered : Array[String] = []
   for section in assembly.sections {
@@ -255,7 +269,7 @@ pub fn render_prompt(assembly : PromptAssembly) -> Result[String, String] {
 
 ///|
 /// The model-facing snapshot text for an already-rendered section list.
-/// Source: `index.ts:304-308` `joinContextSections`.
+/// Source: `index.ts:314-316` `joinContextSections`.
 pub fn join_context_sections(
   sections : Array[@llm.ContextSnapshotSection],
 ) -> String {
@@ -274,16 +288,22 @@ pub fn join_context_sections(
 
 ///|
 /// The same snapshot, kept as the named contributions it was assembled from.
-/// Source: `index.ts:319-323` `renderContextSections`.
+/// Contributions with `interpolate: false` preserve literal text instead of
+/// resolving prompt variables.
+/// Source: `index.ts:330-337` `renderContextSections`.
 pub fn render_context_sections(
   assembly : PromptAssembly,
 ) -> Result[Array[@llm.ContextSnapshotSection], String] {
   let sections : Array[@llm.ContextSnapshotSection] = []
   for context in assembly.contexts {
-    let text = match
-      interpolate(context.name, context.text, assembly.variables, Context) {
-      Ok(text) => text
-      Err(message) => return Err(message)
+    let text = match context.interpolate {
+      Some(false) => context.text
+      _ =>
+        match
+          interpolate(context.name, context.text, assembly.variables, Context) {
+          Ok(text) => text
+          Err(message) => return Err(message)
+        }
     }
     if text.length() > 0 {
       sections.push({ name: context.name, text, })
@@ -293,8 +313,9 @@ pub fn render_context_sections(
 }
 
 ///|
-/// Render the complete dynamic context snapshot.
-/// Source: `index.ts:292-294` `renderContextSnapshot`.
+/// Render the complete dynamic context snapshot, preserving literal
+/// contributions.
+/// Source: `index.ts:302-304` `renderContextSnapshot`.
 pub fn render_context_snapshot(
   assembly : PromptAssembly,
 ) -> Result[String, String] {

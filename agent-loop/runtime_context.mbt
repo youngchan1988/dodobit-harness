@@ -36,8 +36,8 @@
 // (`session/session.mbt`), so `SystemPromptIntent` carries the pair.
 //
 // **`isOwned` pattern-matches the source.** `:17-19` tests
-// `message.source.kind === 'plugin' && message.source.plugin === SOURCE`. The
-// port's `MessageSource::Plugin(String, ContextForm)` is matched directly,
+// `message.source.kind === SOURCE`. The
+// port's `MessageSource::Named(String, ContextForm)` is matched directly,
 // which is the same test with the `kind` tag carried by the variant.
 //
 // **`textOf` is `text_of` and reads the single block.** `:21-24` returns the
@@ -83,7 +83,7 @@ fn text_of(message : @llm.Message) -> String? {
 /// Whether a message is this plugin's own context. Source: `:17-19` `isOwned`.
 fn is_owned(message : @llm.Message) -> Bool {
   match message.source {
-    Plugin(plugin, _) => plugin == system_prompt_source
+    Named(name, _) => name == system_prompt_source
     _ => false
   }
 }
@@ -215,11 +215,7 @@ fn SystemPromptProjection::replace(
   text : String,
 ) -> SystemPromptCommit {
   {
-    message: @llm.create_system_message(
-      id=(self.ids)(),
-      text~,
-      plugin=system_prompt_source,
-    ),
+    message: @llm.create_system_message(id=(self.ids)(), text~),
     intent: { op: @session.Replace(seq, seq), source_event_seqs: Some([seq]), },
   }
 }
@@ -232,11 +228,7 @@ fn SystemPromptProjection::append(
   rendered : String,
 ) -> SystemPromptCommit {
   {
-    message: @llm.create_system_message(
-      id=(self.ids)(),
-      text=rendered,
-      plugin=system_prompt_source,
-    ),
+    message: @llm.create_system_message(id=(self.ids)(), text=rendered),
     intent: { op: @session.Append, source_event_seqs: None, },
   }
 }
@@ -423,9 +415,9 @@ pub fn RuntimeContextProjection::project(
       content=[@llm.Text({ text: snapshot, })],
       source=if sections.length() == 0 {
         // The cleared marker has no contributions left to attribute.
-        @llm.Plugin(system_prompt_source, @llm.Undeclared)
+        @llm.Named(system_prompt_source, @llm.Undeclared)
       } else {
-        @llm.Plugin(system_prompt_source, @llm.Snapshot(sections))
+        @llm.Named(system_prompt_source, @llm.Snapshot(sections))
       },
     ),
   )

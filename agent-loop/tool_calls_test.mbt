@@ -272,30 +272,23 @@ fn tool_results(session : @session.Session) -> Array[@session.ToolResultData] {
 ///|
 /// The call identity one tool-result event cites.
 fn result_call_id(data : @session.ToolResultData) -> String {
-  match data.message.content {
-    [@llm.ToolResult(block), ..] => block.tool_call_id.value
-    _ => ""
+  match data.message.tool_call_id {
+    Some(call_id) => call_id.value
+    None => ""
   }
 }
 
 ///|
 /// Whether one tool-result event is an error.
 fn result_is_error(data : @session.ToolResultData) -> Bool {
-  match data.message.content {
-    [@llm.ToolResult(block), ..] => block.is_error
-    _ => false
-  }
+  data.message.is_error.unwrap_or(false)
 }
 
 ///|
 /// The JSON text of a tool-result message's first content block.
 fn tool_result_text(data : @session.ToolResultData) -> String {
   match data.message.content {
-    [@llm.ToolResult(block), ..] =>
-      match block.content {
-        [@llm.Text(text), ..] => text.text
-        _ => ""
-      }
+    [@llm.Text(text), ..] => text.text
     _ => ""
   }
 }
@@ -371,11 +364,9 @@ test "derived history pairs calls in model order (tool-calls.spec.ts:246)" {
   )
   let derived : Array[String] = []
   for message in harness.session.derive_messages() {
-    for block in message.content {
-      match block {
-        ToolResult(result) => derived.push(result.tool_call_id.value)
-        _ => ()
-      }
+    match message.tool_call_id {
+      Some(call_id) => derived.push(call_id.value)
+      None => ()
     }
   }
   assert_eq(derived, ["c1", "c2"])
@@ -447,7 +438,7 @@ test "injects additional contexts in model call order, not settlement order (too
       match event.data {
         UserMessage(message) =>
           match message.source {
-            Plugin(_, _) => true
+            Named(_, _) => true
             _ => false
           }
         _ => false

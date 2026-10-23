@@ -105,13 +105,8 @@ fn ScriptedLlm::seam(self : ScriptedLlm) -> @agent_loop.LlmSeam {
             @llm.Text(text) =>
               if message.role is Assistant {
                 assistant_texts.push(text.text)
-              }
-            @llm.ToolResult(result) =>
-              for inner in result.content {
-                match inner {
-                  @llm.Text(text) => tool_result_texts.push(text.text)
-                  _ => ()
-                }
+              } else if message.role is Tool {
+                tool_result_texts.push(text.text)
               }
             _ => ()
           }
@@ -483,7 +478,7 @@ test "runs a tool call and continues the same turn (agent.ts:487)" {
   // The advertised schema reaches the request: the registered tool is named.
   assert_eq(harness.llm.seen()[0].tool_names, ["echo"])
   assert_eq(driver_roles(harness.session), [
-    "system", "user", "assistant", "user", "assistant",
+    "system", "user", "assistant", "tool", "assistant",
   ])
 }
 

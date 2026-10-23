@@ -4,6 +4,29 @@
 // `packages/llm/llm/src/brand.ts` (brands erased: ids are plain `String`).
 //
 // Semantic differences from the TS sources are noted at each block.
+//
+// Deviations introduced by the 0.2.1-rc.2 sync, all deliberate:
+// - `ToolResultBlock` is gone: a tool result is now a first-class `Tool`-role
+//   `Message` (`message.mbt`), and tool *changes* ride developer messages as
+//   `ToolAddition(String)` / `ToolRemoval(String)` content blocks. Upstream's
+//   `tool?: never` reserved field has no value-level counterpart; the port
+//   carries the tool name directly, per the sync contract.
+// - `RequestMessage` closes TS's `Message | RequestUserInput` union as an
+//   enum: `Durable(Message)` for log-derived messages, `RequestOnlyUser` for
+//   identity-free one-shot user inputs.
+// - `ProjectedToolUpdates.tools` is a plain array; upstream's `undefined`
+//   ("keep the caller's declarations") becomes an empty array ("no
+//   declarations"), per the sync contract. `project_tool_updates` always
+//   returns concrete declarations, so no reference-identity escape hatch is
+//   needed.
+// - TS interface inheritance (`LlmResolvedModelInfo extends LlmModelInfo`,
+//   `LlmCallConfig extends LlmCallControls`) becomes repeated fields; MoonBit
+//   structs do not inherit.
+// - `ToolSchema.defer_loading` is a `Bool` (default `false`); upstream types
+//   it `true`-only (`deferLoading?: true`).
+// - `GenerateOptions.signal` (an `AbortSignal`) is not portable; the port's
+//   seam carries cancellation outside the request value. `sessionId`'s
+//   cordis brand is a plain `String?` here.
 
 ///|
 /// Raster image formats accepted by the version-one attachment path.
@@ -94,26 +117,40 @@ pub(all) struct ToolCallBlock {
 } derive(Eq, Debug)
 
 ///|
-/// The result of a tool invocation, sent back to the model.
-/// Source: `types.ts` `ToolResultBlock`.
-pub(all) struct ToolResultBlock {
-  tool_call_id : ToolCallId
-  content : Array[ContentBlock]
-  is_error : Bool
+/// Activates a tool definition from a developer event's referenced request
+/// header. Carries exactly one tool name; the historical request header owns
+/// the schema (upstream reserves an inline `tool?: never` definition against
+/// misuse, which has no value-level counterpart here).
+/// Source: `types.ts` `ToolAdditionBlock`.
+pub(all) struct ToolAdditionBlock {
+  /// Name of exactly one tool in the referenced historical header.
+  tool_name : String
+} derive(Eq, Debug)
+
+///|
+/// Records the dynamic removal of a tool identified by its session-local
+/// name. Source: `types.ts` `ToolRemovalBlock`.
+pub(all) struct ToolRemovalBlock {
+  tool_name : String
 } derive(Eq, Debug)
 
 ///|
 /// Any known content block. TS keys these by a merge-extensible `type` map
 /// (`ContentBlockMap`); MoonBit closes the union as one enum, so unknown
 /// plugin block kinds have no representation yet (open question in the port
-/// plan). Source: `types.ts` `ContentBlock`.
+/// plan). Tool-change blocks belong to developer messages;
+/// `project_tool_updates` selects what each route receives.
+/// Source: `types.ts` `ContentBlock`.
 pub(all) enum ContentBlock {
   Text(TextBlock)
   Reasoning(ReasoningBlock)
   Image(ImageBlock)
   File(FileBlock)
   ToolCall(ToolCallBlock)
-  ToolResult(ToolResultBlock)
+  /// Activates one historically declared tool; the payload is the tool name.
+  ToolAddition(String)
+  /// Removes one active tool; the payload is the tool name.
+  ToolRemoval(String)
 } derive(Eq, Debug)
 
 ///|
@@ -125,7 +162,8 @@ pub(all) enum BlockType {
   ImageT
   FileT
   ToolCallT
-  ToolResultT
+  ToolAdditionT
+  ToolRemovalT
 } derive(Eq, Debug)
 
 ///|
@@ -236,11 +274,17 @@ pub(all) enum StreamChunk {
 /// `parameters` as `Record<string, unknown>`; here it is a JSON value.
 /// Source: `types.ts` `ToolSchema`.
 pub(all) struct ToolSchema {
+  /// Requests deferred loading of the tool definition into model context,
+  /// independently of whether a tool-addition block records the tool.
+  /// Uses Anthropic's defer_loading terminology. Upstream types the field
+  /// `deferLoading?: true`; a `Bool` carries the same two states (`false`
+  /// is the omitted field) without a second absent/true split.
+  defer_loading : Bool
   name : String
   description : String
   /// JSON Schema object for the arguments.
   parameters : Json
-}
+} derive(Eq, Debug)
 
 ///|
 /// Declared mid-conversation system prompt handling of one resolved route.
@@ -268,3 +312,247 @@ pub fn image_media_type_name(media_type : ImageMediaType) -> String {
     Gif => "image/gif"
   }
 }
+
+///|
+/// How a model accepts native tool declarations that change mid-conversation.
+/// `AdditionOnly`: the model reads a `tool-addition` block in a later
+/// developer message as activating a tool declared with `defer_loading`, so
+/// an added tool follows the cached history instead of rewriting the
+/// declaration list. `InHistory`: the model additionally reads `tool-removal`
+/// blocks, so a removed tool keeps its declaration and the removal follows
+/// the history. Absent (`None` at a use site) means every request declares
+/// the complete current tool list. Source: `types.ts` `ToolUpdate`.
+pub(all) enum ToolUpdate {
+  InHistory
+  AdditionOnly
+} derive(Eq, Debug)
+
+///|
+/// One developer message's tool changes, with added definitions resolved
+/// from the event's referenced request header.
+/// Source: `types.ts` `ToolHistory.updates` member.
+pub(all) struct ToolHistoryUpdate {
+  /// Identity used to locate this update in the derived request history.
+  message_id : MessageId
+  /// Added definitions resolved from the event's referenced request header.
+  additions : Array[ToolSchema]
+} derive(Eq, Debug)
+
+///|
+/// Logged tool declarations and update identities since the last declaration
+/// reset. Source: `types.ts` `ToolHistory`.
+pub(all) struct ToolHistory {
+  /// Complete active declarations at the start of this history.
+  tools : Array[ToolSchema]
+  /// Ordered developer messages, with additions resolved from their
+  /// historical headers.
+  updates : Array[ToolHistoryUpdate]
+} derive(Eq, Debug)
+
+///|
+/// A durable conversation message or a user input used only for one request.
+/// Upstream's `RequestUserInput` is an identity-free, source-free user-role
+/// value; the port closes the union as an enum variant carrying its content.
+/// Source: `types.ts` `RequestMessage` / `RequestUserInput`.
+pub(all) enum RequestMessage {
+  Durable(Message)
+  /// Identity-free user input for one request; no durable Session identity
+  /// or source.
+  RequestOnlyUser(Array[ContentBlock])
+} derive(Eq, Debug)
+
+///|
+/// Request messages and tools after one route's tool update projection.
+/// Source: `content.ts` `ProjectedToolUpdates`.
+///
+/// Upstream types `tools` `readonly ToolSchema[] | undefined`, where
+/// `undefined` tells the caller to keep its own declarations; the port's
+/// empty array means "no declarations" (sync contract), and
+/// `project_tool_updates` always returns the concrete declaration list.
+pub(all) struct ProjectedToolUpdates {
+  /// History with only the developer updates supported by this route and
+  /// declaration series.
+  messages : Array[RequestMessage]
+  /// Provider declarations, including deferred and retained definitions when
+  /// supported; empty when the route receives no declarations.
+  tools : Array[ToolSchema]
+} derive(Eq, Debug)
+
+///|
+/// Merge-extensible provider model modality vocabulary, closed here. The
+/// variants carry a `Modality` prefix because bare `Text`/`Image` would clash
+/// with the `ContentBlock` constructors in this package.
+/// Source: `types.ts` `ModelModality`.
+pub(all) enum ModelModality {
+  ModalityText
+  ModalityImage
+} derive(Eq, Debug)
+
+///|
+/// One adapter-discovered model; catalog membership is advisory, not request
+/// validation. Source: `types.ts` `LlmModelInfo`.
+pub(all) struct LlmModelInfo {
+  /// Provider route that owns this model entry.
+  provider : String
+  /// Model id passed to `GenerateOptions.model`.
+  id : String
+  /// Human-readable model name for selectors.
+  name : String
+  /// Optional user-facing distinction from otherwise similar models.
+  description : String?
+  /// Accepted request modalities; absent means unknown, while an explicit
+  /// omission is negative capability.
+  input_modalities : Array[ModelModality]?
+} derive(Eq, Debug)
+
+///|
+/// Provider-owned context capacity for one exact provider/model route.
+/// Source: `types.ts` `LlmModelContext`.
+pub(all) struct LlmModelContext {
+  /// Maximum combined request and response context in tokens.
+  context_window : Int
+} derive(Eq, Debug)
+
+///|
+/// Display metadata for one adapter-owned reasoning effort.
+/// Source: `types.ts` `LlmReasoningEffortInfo`.
+pub(all) struct LlmReasoningEffortInfo {
+  /// Opaque stable value accepted by `GenerateOptions.reasoning_effort`.
+  id : ReasoningEffortId
+  /// Human-readable effort name for selectors and diagnostics.
+  name : String
+  /// Optional user-facing distinction from otherwise similar efforts.
+  description : String?
+} derive(Eq, Debug)
+
+///|
+/// Selectable reasoning efforts for one exact provider/model route.
+/// Source: `types.ts` `LlmModelReasoningInfo`.
+pub(all) struct LlmModelReasoningInfo {
+  /// Supported efforts from least to greatest selectable reasoning effort,
+  /// not predicted token use or latency.
+  efforts : Array[LlmReasoningEffortInfo]
+  /// Adapter-configured default materialized into requests when callers omit
+  /// an effort. Absence preserves the provider's own default.
+  default_effort : ReasoningEffortId?
+} derive(Eq, Debug)
+
+///|
+/// Exact-route model metadata resolved by its owning adapter. TS declares
+/// `extends LlmModelInfo`; the port repeats those fields (no inheritance).
+/// Source: `types.ts` `LlmResolvedModelInfo`.
+pub(all) struct LlmResolvedModelInfo {
+  /// Provider route that owns this model entry.
+  provider : String
+  /// Model id passed to `GenerateOptions.model`.
+  id : String
+  /// Human-readable model name for selectors.
+  name : String
+  /// Optional user-facing distinction from otherwise similar models.
+  description : String?
+  /// Accepted request modalities; absent means unknown.
+  input_modalities : Array[ModelModality]?
+  /// Provider-owned context capacity when known.
+  context : LlmModelContext?
+  /// Adapter-configured per-request output cap materialized when callers
+  /// omit one.
+  default_max_tokens : Int?
+  /// Adapter-owned selectable reasoning levels when exposed.
+  reasoning : LlmModelReasoningInfo?
+  /// Declared mid-conversation system prompt handling; absent means only a
+  /// leading system message is read.
+  system_prompt_update : SystemPromptUpdate?
+  /// Declared mid-conversation tool declaration handling; absent means every
+  /// request declares the complete tool list.
+  tool_update : ToolUpdate?
+} derive(Eq, Debug)
+
+///|
+/// Authentication a provider route performs without a credential reference
+/// in its profile. Source: `types.ts` `LlmNativeAuth`.
+pub(all) struct LlmNativeAuth {
+  /// Environment variables the route's authentication reads, in lookup
+  /// order; empty when it reads none.
+  env : Array[String]
+  /// Whether a stored OAuth sign-in can authenticate the route.
+  oauth : Bool
+} derive(Eq, Debug)
+
+///|
+/// One provider route an adapter plugin can activate through configuration,
+/// whether or not the route is currently registered. Source: `types.ts`
+/// `LlmConfigurableProvider`.
+pub(all) struct LlmConfigurableProvider {
+  /// Provider route key this entry activates when configured.
+  provider : String
+  /// Human-readable provider name for configuration surfaces.
+  display_name : String
+  /// User-settings namespace whose section configures this provider.
+  settings_ns : String
+  /// Path from that namespace's section root to this provider's profile
+  /// object; empty when the whole section is the profile.
+  settings_path : Array[String]
+  /// Whether the owning adapter knows this route only because configuration
+  /// declared it. Absent means the adapter draws no such distinction.
+  declared : Bool?
+  /// Route endpoint the adapter uses when the profile sets no `baseURL`; the
+  /// adapter may still send an individual model to that model's own endpoint.
+  /// Absent when the route has no fixed endpoint.
+  default_base_url : String?
+  /// Environment variables used to construct a provider endpoint; absent
+  /// when none are reported.
+  base_url_env : Array[String]?
+  /// Authentication the adapter performs when the profile names no
+  /// credential reference; absent when it reports none.
+  native_auth : LlmNativeAuth?
+  /// Configuration diagnostic for repair; unaffected models may remain
+  /// serviceable.
+  error : String?
+} derive(Eq, Debug)
+
+///|
+/// Provider-neutral classification for an auxiliary model call. Ordinary
+/// conversation requests leave it unset. Source: `types.ts`
+/// `GenerateOptions.purpose`.
+pub(all) enum RequestPurpose {
+  Compaction
+  SessionTitle
+} derive(Eq, Debug)
+
+///|
+/// A single model request, fully assembled. Source: `types.ts`
+/// `GenerateOptions`.
+///
+/// Deviations: `signal` (a JS `AbortSignal`) has no portable value
+/// representation; the port's host seam carries cancellation outside the
+/// request. `sessionId`'s cordis brand is a plain optional string.
+pub(all) struct GenerateOptions {
+  /// Registered provider route selecting the adapter instance.
+  provider : String
+  model : String
+  /// Adapter-owned reasoning effort selected for this exact model.
+  reasoning_effort : ReasoningEffortId?
+  /// Ordered conversation messages, exactly as the provider sees them. A
+  /// loop-built request passes the derived history, whose leading system-role
+  /// message carries the system prompt; a hand-built one-shot may include
+  /// identity-free user inputs.
+  messages : Array[RequestMessage]
+  /// System prompt text for one-shot callers; adapters map it to the
+  /// provider's system slot ahead of `messages`. Loop-built requests leave
+  /// it undefined.
+  system : String?
+  /// Tool schemas (adapters map to the provider's `tools` field).
+  tools : Array[ToolSchema]?
+  /// Session-folded tool history used for route projection; omission sends
+  /// complete declarations without tool updates.
+  tool_history : ToolHistory?
+  temperature : Double?
+  max_tokens : Int?
+  /// Stop sequences: generation halts as soon as the model produces any one
+  /// of these strings. The stop string itself is not included in the output.
+  stop : Array[String]?
+  /// Session identity stamped by the loop for request routing.
+  session_id : String?
+  /// Provider-neutral classification for an auxiliary model call.
+  purpose : RequestPurpose?
+} derive(Eq, Debug)

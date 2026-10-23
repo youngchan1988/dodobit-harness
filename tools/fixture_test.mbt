@@ -83,8 +83,9 @@ test "render reads the canonical value back as content blocks (testing.ts:36)" {
 test "every modeled block kind survives the fixture's content projection (testing.ts:36)" {
   // The projection is total over `ContentBlock`, so a fixture that returns one
   // of each kind gets all of them back. Two properties are worth pinning here:
-  // `offloaded` and `isError` are optional in the TS wire shape and are written
-  // only in the true case, and the nested tool-result content is recursive.
+  // `offloaded` is optional in the TS wire shape and is written only in the
+  // true case. `ContentBlock` has no tool-result variant: a tool result is a
+  // `tool`-role message, not a block.
   let blocks : Array[@llm.ContentBlock] = [
     text_block("t"),
     @llm.Reasoning({ text: "r", }),
@@ -103,11 +104,6 @@ test "every modeled block kind survives the fixture's content projection (testin
       attachment: { attachment_id: "sha256-2", name: "a.txt", bytes: 3, },
     }),
     @llm.ToolCall({ id: @llm.tool_call_id("c1"), name: "t", arguments: "{}", }),
-    @llm.ToolResult({
-      tool_call_id: @llm.tool_call_id("c1"),
-      content: [text_block("inner")],
-      is_error: true,
-    }),
   ]
   let tool = @tools.define_content_tool_fixture({
     name: "all-kinds",

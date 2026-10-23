@@ -104,6 +104,13 @@ fn route_label(
 ///|
 /// The durable user-role notice a provider/model change appends to the next
 /// admitted request. Source: `model-selection.ts:41-56` `modelSwitchNotice`.
+///
+/// The notice source stands in structurally: 0.2.1-rc.2 declares a dedicated
+/// `model-selection` message-source kind through module augmentation of
+/// `@deepseek-ai/dsh-llm`'s `MessageSourceMap`, and the port's closed
+/// `MessageSource` keeps the producer-tagged stand-in instead —
+/// `Named("model-selection", Notice(summary))`, which names the same plugin
+/// and the same summary. See `model_selection_test.mbt` `assert_notice`.
 fn model_switch_notice(
   previous : @llm.LlmCallConfig,
   selected : ModelSelection,
@@ -118,7 +125,7 @@ fn model_switch_notice(
   @llm.create_user_message(
     id=mint_notice_id(),
     content=[@llm.Text(@llm.TextBlock::{ text, })],
-    source=@llm.Plugin(
+    source=@llm.Named(
       "model-selection",
       @llm.Notice(@llm.bound_context_summary(from + " → " + to)),
     ),

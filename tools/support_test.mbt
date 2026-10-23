@@ -346,6 +346,7 @@ fn plain_tool(
 ) -> @tools.ToolDefinition raise Error {
   let description = if description == "" { name } else { description }
   @tools.define_tool({
+    defer_loading: false,
     name,
     description,
     parameters: jobj({}),
@@ -355,6 +356,7 @@ fn plain_tool(
     present_call: None,
     present_result: None,
     finalize_content: None,
+    project_content: None,
     execute: fn(_args, _exec) { Json::null() },
   })
 }
@@ -398,7 +400,10 @@ fn sorted_schema_names(
 /// order, which is the property the registry's own tests need (the section is
 /// regenerated from the calling scope, byte-identical across unchanged
 /// assemblies, and gated on the registered language).
-fn stub_sdk_renderer(schemas : Array[@tools.ToolSdkSchema]) -> String {
+fn stub_sdk_renderer(
+  schemas : Array[@tools.ToolSdkSchema],
+  _format : @tools.PtcProgramFormat,
+) -> String {
   let raw : Array[String] = []
   for schema in schemas {
     raw.push(schema.name)
@@ -512,12 +517,14 @@ fn raw_tool(
     name,
     description: name,
     parameters: jobj({ "type": jstr("object"), "properties": jobj({}) }),
+    defer_loading: false,
     output: {
       schema: output_schema,
       render: fn(_args, _value) { [] },
       presentation_meta: None,
     },
     finalize_content: None,
+    project_content: None,
     execute: fn(_args, _exec) { Json::null() },
     timeout_ms,
     is_concurrency_safe: None,
@@ -573,12 +580,13 @@ fn argument_text(arguments : Json) -> String {
 
 ///|
 /// One plugin-sourced user message — the spec's `createUserMessage({ content,
-/// source: { kind: 'plugin', plugin } })`.
+/// source: { kind: <producer name> } })`; the port's closed source vocabulary
+/// carries that producer name in `Named`.
 fn context_message(value : String, plugin : String) -> @llm.Message {
   @llm.create_user_message(
     id=@llm.message_id("context-" + plugin + "-" + value),
     content=[text(value)],
-    source=@llm.Plugin(plugin, @llm.Undeclared),
+    source=@llm.Named(plugin, @llm.Undeclared),
   )
 }
 
@@ -586,7 +594,7 @@ fn context_message(value : String, plugin : String) -> @llm.Message {
 /// The plugin behind one context message, or `""`.
 fn context_plugin(message : @llm.Message) -> String {
   match message.source {
-    @llm.Plugin(plugin, _) => plugin
+    @llm.Named(plugin, _) => plugin
     _ => ""
   }
 }
@@ -656,6 +664,8 @@ fn has_error_info(
 /// Source: `tools.spec.ts:35-47`.
 fn echo_tool() -> @tools.ToolDefinition raise Error {
   @tools.define_tool({
+    defer_loading: false,
+    project_content: None,
     name: "echo",
     description: "echo arguments back",
     parameters: jobj({ "text": jobj({ "type": jstr("string") }) }),
@@ -701,6 +711,7 @@ fn string_tool(
 ) -> @tools.ToolDefinition raise Error {
   let reply = if reply == "" { "ran:" + name } else { reply }
   @tools.define_tool({
+    defer_loading: false,
     name,
     description: if description == "" {
       "tool " + name
@@ -718,6 +729,7 @@ fn string_tool(
     present_call: None,
     present_result: None,
     finalize_content: None,
+    project_content: None,
     execute: fn(_args, _exec) { Json::string(reply) },
   })
 }

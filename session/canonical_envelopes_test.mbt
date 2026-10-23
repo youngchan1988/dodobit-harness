@@ -85,9 +85,7 @@ test "rejects failure metadata on a result the block reports as successful (cano
     @session.ToolResult({ ..tool_data(false), error: Some(failure()), }),
   )
   let message = data_rejection(contradictory, subject)
-  assert_true(
-    message.contains("error requires message content[0].isError === true"),
-  )
+  assert_true(message.contains("error requires message.isError === true"))
   assert_true(message.contains("seq 0"))
 }
 

@@ -41,11 +41,13 @@
 //   branch array, which is what the TS sparse-array write amounts to given the
 //   compiler schedules branches in index order.
 //
-// `DefineToolOptions` callbacks that are NOT ported, and why:
+// `DefineToolOptions` callback notes:
 //
-// - `finalizeContent` (TS `ToolDefinition.finalizeContent`) takes the registry's
-//   `ToolExecution` and `ToolExecutionResult`. Both are execution-pipeline
-//   vocabulary; stage 9 owns them.
+// - `finalizeContent` (TS `ToolDefinition.finalizeContent`) and the 0.2.1
+//   `projectContent` both take the registry's `ToolExecution` and
+//   `ToolExecutionResult`; the execution pipeline landed in stage 9, so both
+//   callbacks are ported here. `deferLoading` (0.2.1) is a plain boolean flag
+//   forwarded verbatim.
 // - `presentCall` / `presentResult` return `ToolCallView` / `ToolResultView`,
 //   the render-intent unions of `presentation.ts`; stage 8 owns that module and
 //   has landed it, so both callbacks are ported here with the identical
@@ -631,9 +633,20 @@ pub(all) struct DefineToolOptions {
   /// Pure completed-state presenter, validated softly.
   /// Source: `schema.ts:544` `presentResult`.
   present_result : ((Json, ToolResult) -> ToolResultView?)?
+  /// Requests deferred loading of the tool definition until a developer
+  /// message names it; `false` is the TS option's absence. Preserved through
+  /// every schema projection (`index.ts:1297`).
+  /// Source: `schema.ts:500` `DefineToolOptions.deferLoading` (added upstream
+  /// in 0.2.1).
+  defer_loading : Bool
   /// Synchronous last-mile content transform, snapshotted when the call starts.
   /// Source: `schema.ts:522` `finalizeContent`.
   finalize_content : ContentFinalizer?
+  /// Execution-prepared content installed before result policies, snapshotted
+  /// when the call starts.
+  /// Source: `schema.ts:516` `DefineToolOptions.projectContent` (added upstream
+  /// in 0.2.1).
+  project_content : ContentProjector?
   /// Execute the tool after argument validation.
   execute : (Json, ToolRunContext) -> Json raise Error
 }
@@ -680,6 +693,7 @@ pub fn define_tool(options : DefineToolOptions) -> ToolDefinition raise Error {
     name: options.name,
     description: options.description,
     parameters,
+    defer_loading: options.defer_loading,
     output: {
       schema: output_schema,
       render: options.output.render,
@@ -711,5 +725,6 @@ pub fn define_tool(options : DefineToolOptions) -> ToolDefinition raise Error {
       None => None
     },
     finalize_content: options.finalize_content,
+    project_content: options.project_content,
   }
 }

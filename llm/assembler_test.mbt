@@ -1,5 +1,9 @@
 // Blackbox tests for the BlockAssembler.
-// Behavior cases mirror `packages/llm/llm/tests/assembler.spec.ts`.
+// Behavior cases mirror:
+// - `packages/llm/llm/tests/assembler.spec.ts`
+// - `packages/llm/llm/tests/properties.spec.ts` (the message/blocks mirror
+//   invariant; the fc.property randomized cases are QuickCheck-style and not
+//   ported)
 
 ///|
 fn text_block(text : String) -> @llm.ContentBlock {
@@ -75,8 +79,31 @@ test "assembles interleaved text, reasoning, and tool-call deltas" {
     }),
   )
   assert_eq(assembler.finish(), @llm.ToolCalls)
-  let message = assembler.message(id=@llm.message_id("a1"))
+  let message = assembler.message(
+    id=@llm.message_id("a1"),
+    provider="mock",
+    model="mock",
+  )
   assert_eq(message.role, @llm.Assistant)
+  assert_eq(message.source, @llm.Model("mock", "mock", None))
+}
+
+///|
+/// The `properties.spec.ts:79` invariant: message content mirrors blocks().
+test "message content mirrors blocks" {
+  let assembler = @llm.BlockAssembler::new()
+  feed(assembler, [
+    @llm.BlockStart(0, @llm.TextT),
+    @llm.TextDelta(0, "Hello"),
+    @llm.TextDelta(0, " world"),
+    @llm.BlockEnd(0, text_block("Hello world")),
+  ])
+  let message = assembler.message(
+    id=@llm.message_id("a1"),
+    provider="mock",
+    model="mock",
+  )
+  assert_eq(message.content, assembler.blocks())
 }
 
 ///|

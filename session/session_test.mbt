@@ -77,15 +77,12 @@ test "derives message history from the event log (session.spec.ts:25)" {
   )
 
   let messages = session.derive_messages()
-  assert_eq(roles(messages), [@llm.User, @llm.Assistant, @llm.User])
+  assert_eq(roles(messages), [@llm.User, @llm.Assistant, @llm.Tool])
   assert_eq(messages[1].content.length(), 2)
-  assert_eq(messages[2].content, [
-    @llm.ToolResult({
-      tool_call_id: @llm.tool_call_id("c1"),
-      content: [text("ok")],
-      is_error: false,
-    }),
-  ])
+  assert_eq(messages[2].role, @llm.Tool)
+  assert_eq(messages[2].tool_call_id, Some(@llm.tool_call_id("c1")))
+  assert_eq(messages[2].is_error, Some(false))
+  assert_eq(messages[2].content, [text("ok")])
 }
 
 ///|
@@ -139,7 +136,7 @@ test "renders injected-context and user messages as plain user content (session.
       user_message_from(
         "c1",
         "file changed: a.ts",
-        @llm.Plugin("watcher", @llm.Undeclared),
+        @llm.Named("watcher", @llm.Undeclared),
       ),
     ),
     surface_op=@session.Append,
@@ -161,7 +158,7 @@ test "keeps the exact identified context message in durable history and projecti
   let message = user_message_from(
     "ctx",
     "<system-reminder>Additional instructions from: pkg/AGENTS.md</system-reminder>",
-    @llm.Plugin("agent-instructions", @llm.Undeclared),
+    @llm.Named("agent-instructions", @llm.Undeclared),
   )
   let _ = appended(
     session,
@@ -500,7 +497,7 @@ test "rejects event-specific malformed message shapes on seed/load (session.spec
           message: user_message_from(
             "m",
             "content",
-            @llm.Plugin("prompt", @llm.Undeclared),
+            @llm.Named("prompt", @llm.Undeclared),
           ),
         }),
         op=@session.Append,
@@ -514,11 +511,16 @@ test "rejects event-specific malformed message shapes on seed/load (session.spec
         @session.SystemMessage({
           turn: 1,
           step: 1,
-          message: system_message("m", "content", ""),
+          message: @llm.create_message(
+            id=@llm.message_id("m"),
+            role=@llm.System,
+            content=[text("content")],
+            source=@llm.Named("prompt", @llm.Undeclared),
+          ),
         }),
         op=@session.Append,
       ),
-      "seed system/message at index 0 message must have plugin source",
+      "seed system/message at index 0 message must have system-prompt source",
     ),
     (
       "tool source",
@@ -527,11 +529,14 @@ test "rejects event-specific malformed message shapes on seed/load (session.spec
         @session.ToolResult({
           turn: 1,
           step: 1,
-          message: @llm.create_user_message(
-            id=@llm.message_id("m"),
-            content=[text("content")],
-            source=@llm.User,
-          ),
+          message: {
+            ..@llm.create_tool_result_message(id=@llm.message_id("m"), input={
+              call_id: @llm.tool_call_id("call"),
+              content: [text("content")],
+              is_error: false,
+            }),
+            source: @llm.User,
+          },
           error: None,
           meta: None,
         }),
@@ -540,23 +545,26 @@ test "rejects event-specific malformed message shapes on seed/load (session.spec
       "seed tool/result at index 0 message must have tool source",
     ),
     (
-      "tool tuple",
+      "tool role",
       event(
         0,
         @session.ToolResult({
           turn: 1,
           step: 1,
-          message: @llm.create_user_message(
-            id=@llm.message_id("m"),
-            content=[text("not a result")],
-            source=@llm.Tool(@llm.tool_call_id("call")),
-          ),
+          message: {
+            ..@llm.create_tool_result_message(id=@llm.message_id("m"), input={
+              call_id: @llm.tool_call_id("call"),
+              content: [text("result")],
+              is_error: false,
+            }),
+            role: @llm.User,
+          },
           error: None,
           meta: None,
         }),
         op=@session.Append,
       ),
-      "seed tool/result at index 0 message must contain one tool-result block",
+      "seed tool/result at index 0 message must have role \"tool\"",
     ),
     (
       "tool correlation",
@@ -565,18 +573,15 @@ test "rejects event-specific malformed message shapes on seed/load (session.spec
         @session.ToolResult({
           turn: 1,
           step: 1,
-          // The block correlates with "call"; the source claims a different id.
-          message: @llm.create_user_message(
-            id=@llm.message_id("m"),
-            content=[
-              @llm.ToolResult({
-                tool_call_id: @llm.tool_call_id("call"),
-                content: [text("result")],
-                is_error: false,
-              }),
-            ],
-            source=@llm.Tool(@llm.tool_call_id("other-call")),
-          ),
+          // The message answers "call"; the source claims a different id.
+          message: {
+            ..@llm.create_tool_result_message(id=@llm.message_id("m"), input={
+              call_id: @llm.tool_call_id("call"),
+              content: [text("result")],
+              is_error: false,
+            }),
+            source: @llm.Tool(@llm.tool_call_id("other-call")),
+          },
           error: None,
           meta: None,
         }),
@@ -888,7 +893,7 @@ test "adopts a system/message under the plugin-source rule (session.spec.ts:473)
       @session.SystemMessage({
         turn: 1,
         step: 1,
-        message: system_message("s", "You are terse.", "dsh-system-prompt"),
+        message: system_message("s", "You are terse."),
       }),
       op=@session.Append,
     ),
@@ -898,7 +903,7 @@ test "adopts a system/message under the plugin-source rule (session.spec.ts:473)
     @session.SystemMessage({
       turn: 1,
       step: 1,
-      message: system_message("s", "You are terse.", "dsh-system-prompt"),
+      message: system_message("s", "You are terse."),
     }),
   )
 }
@@ -963,7 +968,7 @@ test "rejects a seeded header without a seed or an inherited count (index.ts:595
         clock=test_clock(),
       )
     }),
-    "seeded session constructor seed must equal its inherited prefix",
+    "seeded session constructor seed must equal its inherited prefix or mark its inherited cut",
   )
 }
 

@@ -115,7 +115,7 @@ test "an assembly dispatch through a matching carrier runs its listeners (index.
     fn(_assembly, _context, next) {
       ran.val = ran.val + 1
       let result = next()
-      result.contexts.push({ name: "late", text: "late", })
+      result.contexts.push({ name: "late", text: "late", interpolate: None, })
       result
     },
     owner,

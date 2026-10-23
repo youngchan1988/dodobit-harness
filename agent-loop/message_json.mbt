@@ -105,6 +105,21 @@ fn int_field(fields : Map[String, Json], key : String) -> Int? {
 }
 
 ///|
+/// Read one boolean field, absent-means-`None` — the tool-role `isError`
+/// wire field, which is written only in the true case.
+fn optional_bool(fields : Map[String, Json], key : String) -> Bool? {
+  match fields.get(key) {
+    Some(value) =>
+      match value {
+        True => Some(true)
+        False => Some(false)
+        _ => None
+      }
+    None => None
+  }
+}
+
+///|
 /// Read one boolean field, absent-means-false — the shape an optional-in-TS
 /// `true`-only flag round-trips as.
 fn bool_field(fields : Map[String, Json], key : String) -> Bool {
@@ -239,18 +254,16 @@ pub fn content_block_to_json(block : @llm.ContentBlock) -> Json {
         "name": Json::string(call.name),
         "arguments": Json::string(call.arguments),
       })
-    ToolResult(result) => {
-      let fields : Map[String, Json] = Map([])
-      fields["type"] = Json::string("tool-result")
-      fields["toolCallId"] = Json::string(result.tool_call_id.value)
-      fields["content"] = Json::array(
-        content_blocks_to_json_list(result.content),
-      )
-      if result.is_error {
-        fields["isError"] = Json::boolean(true)
-      }
-      Json::object(fields)
-    }
+    ToolAddition(tool_name) =>
+      Json::object({
+        "type": Json::string("tool-addition"),
+        "toolName": Json::string(tool_name),
+      })
+    ToolRemoval(tool_name) =>
+      Json::object({
+        "type": Json::string("tool-removal"),
+        "toolName": Json::string(tool_name),
+      })
   }
 }
 
@@ -307,25 +320,16 @@ pub fn content_block_from_json(value : Json) -> @llm.ContentBlock? {
                   )
                 _ => None
               }
-            "tool-result" =>
-              match
-                (
-                  fields.get("toolCallId").bind(as_string),
-                  fields
-                  .get("content")
-                  .bind(as_array)
-                  .bind(content_blocks_from_json_list),
-                ) {
-                (Some(call_id), Some(content)) =>
-                  Some(
-                    @llm.ToolResult({
-                      tool_call_id: @llm.tool_call_id(call_id),
-                      content,
-                      is_error: bool_field(fields, "isError"),
-                    }),
-                  )
-                _ => None
-              }
+            "tool-addition" =>
+              fields
+              .get("toolName")
+              .bind(as_string)
+              .map(tool_name => @llm.ToolAddition(tool_name))
+            "tool-removal" =>
+              fields
+              .get("toolName")
+              .bind(as_string)
+              .map(tool_name => @llm.ToolRemoval(tool_name))
             _ => None
           }
       }
@@ -447,10 +451,11 @@ fn context_form_from_json(fields : Map[String, Json]) -> @llm.ContextForm? {
 pub fn message_source_to_json(source : @llm.MessageSource) -> Json {
   match source {
     User => Json::object({ "kind": Json::string("user") })
-    Plugin(plugin, form) => {
+    Named(name, form) => {
       let fields : Map[String, Json] = Map([])
-      fields["kind"] = Json::string("plugin")
-      fields["plugin"] = Json::string(plugin)
+      // Upstream carries the producer's own kind on the wire; the shared
+      // `plugin` tag was removed with `MessageSourceMap`.
+      fields["kind"] = Json::string(name)
       for entry in context_form_fields(form) {
         fields[entry.0] = entry.1
       }
@@ -472,6 +477,7 @@ pub fn message_source_to_json(source : @llm.MessageSource) -> Json {
         "kind": Json::string("tool"),
         "callId": Json::string(call_id.value),
       })
+    SystemPrompt => Json::object({ "kind": Json::string("system-prompt") })
   }
 }
 
@@ -486,15 +492,7 @@ pub fn message_source_from_json(value : Json) -> @llm.MessageSource? {
         Some(kind) =>
           match kind {
             "user" => Some(@llm.User)
-            "plugin" =>
-              match
-                (
-                  fields.get("plugin").bind(as_string),
-                  context_form_from_json(fields),
-                ) {
-                (Some(plugin), Some(form)) => Some(@llm.Plugin(plugin, form))
-                _ => None
-              }
+            "system-prompt" => Some(@llm.SystemPrompt)
             "model" =>
               match
                 (
@@ -516,7 +514,11 @@ pub fn message_source_from_json(value : Json) -> @llm.MessageSource? {
               .get("callId")
               .bind(as_string)
               .map(call_id => @llm.Tool(@llm.tool_call_id(call_id)))
-            _ => None
+            // Every remaining kind is a producer-declared one: consumers fall
+            // through unknown kinds, so the form fields decide whether it is a
+            // snapshot, a notice, or opaque content.
+            _ =>
+              context_form_from_json(fields).map(form => @llm.Named(kind, form))
           }
       }
   }
@@ -526,18 +528,29 @@ pub fn message_source_from_json(value : Json) -> @llm.MessageSource? {
 /// Project one message into JSON: identity, role, content, and source.
 /// Source: the `Message` shape at `packages/llm/llm/src/message.ts:140-150`.
 pub fn message_to_json(message : @llm.Message) -> Json {
-  Json::object({
-    "id": Json::string(message.id.value),
-    "role": Json::string(
-      match message.role {
-        System => "system"
-        User => "user"
-        Assistant => "assistant"
-      },
-    ),
-    "content": Json::array(content_blocks_to_json_list(message.content)),
-    "source": message_source_to_json(message.source),
-  })
+  let fields : Map[String, Json] = Map([])
+  fields["id"] = Json::string(message.id.value)
+  fields["role"] = Json::string(
+    match message.role {
+      System => "system"
+      Developer => "developer"
+      User => "user"
+      Assistant => "assistant"
+      Tool => "tool"
+    },
+  )
+  fields["content"] = Json::array(content_blocks_to_json_list(message.content))
+  fields["source"] = message_source_to_json(message.source)
+  // `toolCallId`/`isError` are the tool-role message's own fields upstream;
+  // `isError` is written only in the true case, as the TS wire shape does.
+  match message.tool_call_id {
+    Some(call_id) => fields["toolCallId"] = Json::string(call_id.value)
+    None => ()
+  }
+  if message.is_error == Some(true) {
+    fields["isError"] = Json::boolean(true)
+  }
+  Json::object(fields)
 }
 
 ///|
@@ -550,8 +563,10 @@ pub fn message_from_json(value : Json) -> @llm.Message? {
       let id = fields.get("id").bind(as_string)
       let role = match fields.get("role").bind(as_string) {
         Some("system") => Some(@llm.System)
+        Some("developer") => Some(@llm.Developer)
         Some("user") => Some(@llm.User)
         Some("assistant") => Some(@llm.Assistant)
+        Some("tool") => Some(@llm.Tool)
         _ => None
       }
       let content = match fields.get("content").map(as_array) {
@@ -559,9 +574,40 @@ pub fn message_from_json(value : Json) -> @llm.Message? {
         Some(Some(blocks)) => content_blocks_from_json_list(blocks)
       }
       let source = fields.get("source").bind(message_source_from_json)
+      // A tool-role message must answer exactly the call its source names;
+      // either field missing is a corrupt fold state, not a partial message.
+      let tool_call_id = fields.get("toolCallId").bind(as_string)
+      let is_error = optional_bool(fields, "isError")
       match (id, role, content, source) {
         (Some(id), Some(role), Some(content), Some(source)) =>
-          Some({ id: @llm.message_id(id), role, content, source, })
+          match role {
+            Tool =>
+              match (tool_call_id, source) {
+                (Some(call_id), @llm.Tool(source_call_id)) =>
+                  if call_id != source_call_id.value {
+                    None
+                  } else {
+                    Some({
+                      id: @llm.message_id(id),
+                      role,
+                      content,
+                      source,
+                      tool_call_id: Some(@llm.tool_call_id(call_id)),
+                      is_error: Some(is_error.unwrap_or(false)),
+                    })
+                  }
+                _ => None
+              }
+            _ =>
+              Some({
+                id: @llm.message_id(id),
+                role,
+                content,
+                source,
+                tool_call_id: None,
+                is_error: None,
+              })
+          }
         _ => None
       }
     }

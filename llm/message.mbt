@@ -2,19 +2,42 @@
 // Ported from deepseek-harness `packages/llm/llm/src/message.ts`.
 //
 // Deviations from the TS source, kept deliberate:
-// - Branded ids (`MessageId`, `ToolCallId`) are plain `String`.
+// - Branded ids (`MessageId`, `ToolCallId`) are plain `String` carriers via
+//   `@util.Branded`; see `brand.mbt`.
 // - `deepFreeze`/`structuredClone` have no MoonBit equivalent; structs here
 //   are immutably shaped (no `mut` fields) and constructors never share the
-//   caller's content array — they copy it.
+//   caller's content array — they copy it. `freeze_message` states the one
+//   remaining deep-copy obligation at its site.
 // - Identity is caller-supplied (`id~`); the TS sources mint a random UUID
 //   inside `createMessage`. A later util package will own UUID generation.
+//
+// Deviations introduced by the 0.2.1-rc.2 sync, all deliberate:
+// - `Role` closes upstream's `MessageRoleMap` (system, developer, user,
+//   assistant, tool) instead of the old three-role union.
+// - Upstream removed the shared `plugin` source kind from `MessageSourceMap`
+//   (each producer now declares its own kind). The port keeps
+//   `Named(String, ContextForm)` as the structural stand-in for those
+//   open producer-declared kinds, and adds the now-first-class
+//   `SystemPrompt` variant; the sync contract fixes both choices.
+// - `Message` carries `tool_call_id`/`is_error`, set only by
+//   `create_tool_result_message` (upstream's first-class `ToolResultMessage`
+//   role); tool-result content is the message's own `content`, no wrapper
+//   block — upstream's `ToolResultBlock` is gone from `types.mbt`.
 
 ///|
-/// The provider-neutral conversation role of one message.
+/// The provider-neutral conversation role of one message. Closes upstream's
+/// `MessageRoleMap`: every model-visible role has a durable Session event
+/// and an adapter projection. Source: `message.ts` `MessageRoleMap`.
 pub(all) enum Role {
   System
+  /// Incremental agent session changes in conversation order, currently
+  /// tool additions and removals.
+  Developer
   User
   Assistant
+  /// A first-class tool-role message carrying the result of one tool
+  /// invocation.
+  Tool
 } derive(Eq, Debug)
 
 ///|
@@ -57,23 +80,30 @@ pub(all) enum ContextForm {
 
 ///|
 /// Where a message (or injected content) came from. TS keeps this
-/// merge-extensible via `MessageSourceMap` (plugins add their own kinds);
-/// the core vocabulary is closed here.
-/// Source: `message.ts` `MessageSource`.
+/// merge-extensible via `MessageSourceMap` (each producer declares its own
+/// kind in its own module; there is no shared catch-all `plugin` kind
+/// anymore). The port closes the core vocabulary and keeps `Named` as the
+/// structural stand-in for producer-declared kinds; model and tool sources
+/// answer their role messages, user messages carry any producer's kind.
+/// Source: `message.ts` `MessageSource` / `MessageSourceMap`.
 pub(all) enum MessageSource {
   User
-  /// Contributor plugin and its declared context form.
-  Plugin(String, ContextForm)
+  /// A producer-declared source kind and its context form — the structural
+  /// stand-in for upstream's open producer-declared source kinds. `kind` on
+  /// the wire is the producer's own name, never the shared `plugin` tag.
+  Named(String, ContextForm)
   /// Provider route and model id that produced the message, plus the
   /// lossless-JSON adapter replay state (opaque; empty string means absent).
   Model(String, String, String?)
-  /// The `ToolCallId` whose result this user-role message carries.
+  /// The `ToolCallId` whose result this tool-role message answers.
   Tool(ToolCallId)
+  /// A system-role message produced by the system-prompt producer.
+  SystemPrompt
 } derive(Eq, Debug)
 
 ///|
 /// One immutable message representation shared by delivery, durable history,
-/// and model requests. Source: `message.ts` `Message`.
+/// and model requests. Source: `message.ts` `Message` / `MessageRoleMap`.
 pub(all) struct Message {
   /// Stable identity preserved across every representation boundary.
   id : MessageId
@@ -83,6 +113,12 @@ pub(all) struct Message {
   content : Array[ContentBlock]
   /// Required source fields supplied by the producer.
   source : MessageSource
+  /// Provider-issued id of the tool call this message answers; set only on
+  /// tool-role messages (upstream `ToolResultMessage.toolCallId`).
+  tool_call_id : ToolCallId?
+  /// Whether the tool invocation failed; set only on tool-role messages
+  /// (upstream `ToolResultMessage.isError`).
+  is_error : Bool?
 } derive(Eq, Debug)
 
 ///|
@@ -137,7 +173,8 @@ fn copy_content(content : Array[ContentBlock]) -> Array[ContentBlock] {
 
 ///|
 /// Create one identified message. The content array is copied, mirroring the
-/// TS freeze-before-publication contract. Source: `message.ts`
+/// TS detach-before-publication contract. `tool_call_id` and `is_error` stay
+/// `None`: only `create_tool_result_message` sets them. Source: `message.ts`
 /// `createMessage` (id minting moved to the caller).
 pub fn create_message(
   id~ : MessageId,
@@ -145,7 +182,39 @@ pub fn create_message(
   content~ : Array[ContentBlock],
   source~ : MessageSource,
 ) -> Message {
-  { id, role, content: copy_content(content), source, }
+  {
+    id,
+    role,
+    content: copy_content(content),
+    source,
+    tool_call_id: None,
+    is_error: None,
+  }
+}
+
+///|
+/// Deep-copy one message so a stored reference can never observe later
+/// caller mutations. TS `freezeMessage` is
+/// `deepFreeze(structuredClone(message))` — publication freezes the message
+/// AND detaches it from caller-owned arrays. MoonBit structs are immutably
+/// shaped, but the content array is a
+/// mutable alias, so the one remaining obligation is copying it (nested
+/// blocks are values; with `ToolResultBlock` gone no block aliases an
+/// array). The identity is preserved. Source: `message.ts` `freezeMessage`.
+pub fn freeze_message(message : Message) -> Message {
+  { ..message, content: copy_content(message.content), }
+}
+
+///|
+/// Create one identified developer message: incremental agent session
+/// changes in conversation order, currently tool additions and removals.
+/// Source: `message.ts` `createDeveloperMessage`.
+pub fn create_developer_message(
+  id~ : MessageId,
+  content~ : Array[ContentBlock],
+  source~ : MessageSource,
+) -> Message {
+  create_message(id~, role=Developer, content~, source~)
 }
 
 ///|
@@ -180,15 +249,13 @@ pub fn create_assistant_message(
 
 ///|
 /// Create one identified system-role message holding a rendered system
-/// prompt assembled by `plugin`. Empty `text` records "no system prompt" and
-/// produces no content block. Source: `message.ts` `createSystemMessage`.
-pub fn create_system_message(
-  id~ : MessageId,
-  text~ : String,
-  plugin~ : String,
-) -> Message {
+/// prompt attributed to the system-prompt producer. Empty `text` records
+/// "no system prompt" and produces no content block. Source: `message.ts`
+/// `createSystemMessage` (the upstream `plugin` argument is gone with the
+/// shared `plugin` source kind; the source is `SystemPrompt`).
+pub fn create_system_message(id~ : MessageId, text~ : String) -> Message {
   let content = if text.length() == 0 { [] } else { [Text({ text, })] }
-  create_message(id~, role=System, content~, source=Plugin(plugin, Undeclared))
+  create_message(id~, role=System, content~, source=SystemPrompt)
 }
 
 ///|
@@ -201,22 +268,21 @@ pub(all) struct ToolResultMessageInput {
 }
 
 ///|
-/// Create one identified tool-result message: a user-role message whose
-/// model-facing content is exactly one tool-result block carrying call
-/// correlation. Source: `message.ts` `createToolResultMessage`.
+/// Create one identified tool-result message: a first-class tool-role
+/// message answering one tool call. The result blocks are the message's own
+/// content — upstream's wrapper `tool-result` block no longer exists — and
+/// call correlation rides `tool_call_id`/`is_error`. Source: `message.ts`
+/// `createToolResultMessage`.
 pub fn create_tool_result_message(
   id~ : MessageId,
   input~ : ToolResultMessageInput,
 ) -> Message {
-  create_user_message(
-    id~,
-    content=[
-      ToolResult({
-        tool_call_id: input.call_id,
-        content: copy_content(input.content),
-        is_error: input.is_error,
-      }),
-    ],
-    source=Tool(input.call_id),
-  )
+  {
+    id,
+    role: Tool,
+    content: copy_content(input.content),
+    source: Tool(input.call_id),
+    tool_call_id: Some(input.call_id),
+    is_error: Some(input.is_error),
+  }
 }

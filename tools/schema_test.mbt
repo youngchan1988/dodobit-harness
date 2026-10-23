@@ -902,6 +902,8 @@ test "validateArgs validates arrays of objects element-wise (tools.spec.ts:2598)
 ///|
 test "defineTool compiles both schemas and wraps execute with argument validation (tools.spec.ts:2145)" {
   let tool = @tools.define_tool({
+    defer_loading: false,
+    project_content: None,
     name: "typed-echo",
     description: "A typed echo tool",
     parameters: jobj({
@@ -1081,6 +1083,8 @@ test "defineTool does not consult isConcurrencySafe on invalid arguments (tools.
   // this stage — see `schema.mbt`'s header.
   let seen : Array[Json] = []
   let tool = @tools.define_tool({
+    defer_loading: false,
+    project_content: None,
     name: "classifier",
     description: "classifies",
     parameters: jobj({
@@ -1111,6 +1115,8 @@ test "defineTool does not consult isConcurrencySafe on invalid arguments (tools.
 ///|
 test "defineTool without an isConcurrencySafe callback leaves it absent (tools.spec.ts:2707)" {
   let tool = @tools.define_tool({
+    defer_loading: false,
+    project_content: None,
     name: "plain",
     description: "plain",
     parameters: jobj({

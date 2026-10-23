@@ -119,6 +119,184 @@ test "can suppress runtime context without evaluating providers or accepting wat
 }
 
 ///|
+test "retains required user context when optional context is suppressed (system-prompt.spec.ts:36)" {
+  let (ctx, prompt) = mount(config={
+    ..@system_prompt.PromptConfig::new(),
+    include_runtime_context: false,
+  })
+  let _ = prompt.context(
+    @system_prompt.PromptContext::new(
+      "directory",
+      0.0,
+      @system_prompt.PromptText::Static("Directory: /project"),
+      required=true,
+    ),
+  )
+  let _ = prompt.context(
+    @system_prompt.PromptContext::new(
+      "optional",
+      1.0,
+      @system_prompt.PromptText::Dynamic(fn(_context) {
+        abort("suppressed provider ran")
+      }),
+    ),
+  )
+  let _ = prompt.on_assemble(ctx, fn(assembly, _context, next) {
+    assembly.contexts.push(
+      assembled_context("unregistered", "should stay suppressed"),
+    )
+    next()
+  })
+  let assembly = expect_ok(prompt.assemble())
+  assert_true(snapshot(assembly).contains("Directory: /project"))
+  // The waterfall-added optional context is pruned again after the waterfall.
+  assert_eq(assembly.contexts.length(), 1)
+  assert_eq(assembly.contexts[0].name, "directory")
+  assert_eq(assembly.contexts[0].text, "Directory: /project")
+  // A context is a user-role snapshot, never part of the prompt itself.
+  assert_false(render(assembly).contains("Directory: /project"))
+}
+
+///|
+test "refreshes registered context without reassembling accepted sections, schemas, variables, or expert additions (system-prompt.spec.ts:54)" {
+  let (ctx, prompt) = mount()
+  let current : Ref[String] = { val: "before", }
+  let assemblies : Ref[Int] = { val: 0, }
+  let tools : Ref[Int] = { val: 0, }
+  let variables : Ref[Int] = { val: 0, }
+  let _ = prompt.context(
+    @system_prompt.PromptContext::new(
+      "live",
+      0.0,
+      @system_prompt.PromptText::Dynamic(fn(_context) { current.val }),
+      interpolate=false,
+    ),
+  )
+  let _ = prompt.variable("fixed", fn(_context) {
+    variables.val = variables.val + 1
+    Some(current.val)
+  })
+  let _ = prompt.tools(fn(_context) {
+    tools.val = tools.val + 1
+    @system_prompt.ToolProviderResult::new([
+      {
+        defer_loading: true,
+        name: "accepted_tool",
+        description: current.val,
+        parameters: Json::object({}),
+      },
+    ])
+  })
+  let _ = prompt.on_assemble(ctx, fn(_assembly, _context, next) {
+    assemblies.val = assemblies.val + 1
+    let accepted = next()
+    accepted.contexts.push(assembled_context("expert", "accepted only"))
+    accepted
+  })
+  let accepted = expect_ok(prompt.assemble())
+  current.val = "after"
+  let refreshed = prompt.refresh_context(accepted)
+  assert_eq(refreshed.contexts.length(), 2)
+  assert_eq(refreshed.contexts[0].name, "live")
+  assert_eq(refreshed.contexts[0].text, "after")
+  assert_eq(refreshed.contexts[0].interpolate, Some(false))
+  assert_eq(refreshed.contexts[1].name, "expert")
+  assert_eq(refreshed.contexts[1].text, "accepted only")
+  // The accepted assembly is untouched — refresh derives a new value.
+  assert_eq(accepted.contexts[0].text, "before")
+  assert_eq(refreshed.sections.length(), accepted.sections.length())
+  assert_eq(refreshed.tools.length(), accepted.tools.length())
+  assert_eq(refreshed.tools[0].description, "before")
+  assert_true(refreshed.tools[0].defer_loading)
+  assert_eq(refreshed.variables.length(), accepted.variables.length())
+  // Providers and waterfall did not rerun.
+  assert_eq(assemblies.val, 1)
+  assert_eq(tools.val, 1)
+  assert_eq(variables.val, 1)
+}
+
+///|
+test "restores missing required contexts with no later registered context (system-prompt.spec.ts:87)" {
+  let (_ctx, prompt) = mount()
+  let _ = prompt.context(
+    @system_prompt.PromptContext::new(
+      "required",
+      0.0,
+      @system_prompt.PromptText::Static("fresh"),
+      required=true,
+    ),
+  )
+  let _ = prompt.context(context_of("later", 10.0, "last"))
+  let accepted = expect_ok(prompt.assemble())
+  accepted.contexts.clear()
+  let refreshed = prompt.refresh_context(accepted)
+  assert_eq(refreshed.contexts.length(), 1)
+  assert_eq(refreshed.contexts[0].name, "required")
+  assert_eq(refreshed.contexts[0].text, "fresh")
+}
+
+///|
+test "restores missing required contexts before a later registered context (system-prompt.spec.ts:87)" {
+  let (_ctx, prompt) = mount()
+  let _ = prompt.context(
+    @system_prompt.PromptContext::new(
+      "required",
+      0.0,
+      @system_prompt.PromptText::Static("fresh"),
+      required=true,
+    ),
+  )
+  let _ = prompt.context(context_of("later", 10.0, "last"))
+  let accepted = expect_ok(prompt.assemble())
+  accepted.contexts.clear()
+  accepted.contexts.push(assembled_context("expert", "extra"))
+  accepted.contexts.push({ name: "later", text: "last", interpolate: None, })
+  let refreshed = prompt.refresh_context(accepted)
+  assert_eq(refreshed.contexts.length(), 3)
+  assert_eq(refreshed.contexts[0].name, "expert")
+  assert_eq(refreshed.contexts[0].text, "extra")
+  assert_eq(refreshed.contexts[1].name, "required")
+  assert_eq(refreshed.contexts[1].text, "fresh")
+  assert_eq(refreshed.contexts[2].name, "later")
+  assert_eq(refreshed.contexts[2].text, "last")
+}
+
+///|
+test "applies current suppression without evaluating optional providers or keeping expert additions (system-prompt.spec.ts:103)" {
+  let (_ctx, prompt) = mount()
+  let suppressed : Ref[Bool] = { val: false, }
+  let _ = prompt.context(
+    @system_prompt.PromptContext::new(
+      "required",
+      0.0,
+      @system_prompt.PromptText::Dynamic(fn(_context) { "current" }),
+      required=true,
+    ),
+  )
+  let _ = prompt.context(
+    @system_prompt.PromptContext::new(
+      "optional",
+      10.0,
+      @system_prompt.PromptText::Dynamic(fn(_context) {
+        if suppressed.val {
+          abort("suppressed context was evaluated")
+        }
+        "optional"
+      }),
+    ),
+  )
+  let accepted = expect_ok(prompt.assemble())
+  accepted.contexts.push(assembled_context("expert", "accepted optional"))
+  let restore = expect_ok(prompt.suppress_runtime_context())
+  suppressed.val = true
+  let refreshed = prompt.refresh_context(accepted)
+  assert_eq(refreshed.contexts.length(), 1)
+  assert_eq(refreshed.contexts[0].name, "required")
+  assert_eq(refreshed.contexts[0].text, "current")
+  restore()
+}
+
+///|
 test "tolerates a direct construction with the default config (system-prompt.spec.ts:156)" {
   // `ctx.plugin` validates + defaults the config first; a direct construction
   // skips that, so `PromptConfig::new()` is the shape the TS `?? ''` narrowing
@@ -152,7 +330,12 @@ test "assembles sections in order with context-resolved text and collected tools
   let _ = prompt.context(context_of("earlier", 10.0, "context 1"))
   let _ = prompt.tools(
     schemas_of([
-      { name: "echo", description: "echo back", parameters: Json::object({}), },
+      {
+        defer_loading: false,
+        name: "echo",
+        description: "echo back",
+        parameters: Json::object({}),
+      },
     ]),
   )
   let assembly = expect_ok(prompt.assemble())

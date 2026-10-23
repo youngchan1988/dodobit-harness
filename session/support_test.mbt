@@ -6,6 +6,11 @@
 // the typed builders default to `Append`, which is what the specs' surface
 // events carry. A markerless surface-eligible event is written out as a record
 // literal where a test needs one.
+//
+// 0.2.1-rc.2 sync: system messages carry the first-class `SystemPrompt`
+// source (the old plugin-attributed helper argument is gone), developer
+// messages and tool schemas get their own builders, and tool results are
+// tool-role messages whose content is their own (see `llm/message.mbt`).
 
 ///|
 fn seq(value : Int) -> @session.SessionSeq {
@@ -53,13 +58,40 @@ fn plugin_message(id : String, value : String, plugin : String) -> @llm.Message 
   @llm.create_user_message(
     id=@llm.message_id(id),
     content=[text(value)],
-    source=@llm.Plugin(plugin, @llm.Undeclared),
+    source=@llm.Named(plugin, @llm.Undeclared),
   )
 }
 
 ///|
-fn system_message(id : String, value : String, plugin : String) -> @llm.Message {
-  @llm.create_system_message(id=@llm.message_id(id), text=value, plugin~)
+fn system_message(id : String, value : String) -> @llm.Message {
+  @llm.create_system_message(id=@llm.message_id(id), text=value)
+}
+
+///|
+/// One developer message carrying explicit content blocks — tool additions
+/// and removals ride these.
+fn developer_message(
+  id : String,
+  blocks : Array[@llm.ContentBlock],
+) -> @llm.Message {
+  @llm.create_developer_message(
+    id=@llm.message_id(id),
+    content=blocks,
+    source=@llm.Named("test", @llm.Undeclared),
+  )
+}
+
+///|
+/// The fixture call config every request/header fixture shares.
+fn fixture_config() -> @llm.LlmCallConfig {
+  {
+    provider: "mock",
+    model: "mock",
+    reasoning_effort: None,
+    temperature: None,
+    max_tokens: None,
+    stop: None,
+  }
 }
 
 ///|
@@ -163,7 +195,34 @@ fn system_event(
     @session.SystemMessage({
       turn: 1,
       step: 1,
-      message: system_message("m\{at}", value, "test-plugin"),
+      message: system_message("m\{at}", value),
+    }),
+    op~,
+    source_event_seqs?,
+  )
+}
+
+///|
+fn developer_event(
+  at : Int,
+  blocks : Array[@llm.ContentBlock],
+  header_seq? : Int,
+  turn? : Int = 1,
+  step? : Int = 1,
+  op? : @session.SurfaceOp = @session.Append,
+  source_event_seqs? : Array[Int],
+) -> @session.SessionEvent {
+  let resolved_header_seq = match header_seq {
+    None => None
+    Some(value) => Some(seq(value))
+  }
+  event(
+    at,
+    @session.DeveloperMessage({
+      turn,
+      step,
+      message: developer_message("m\{at}", blocks),
+      header_seq: resolved_header_seq,
     }),
     op~,
     source_event_seqs?,
@@ -571,6 +630,7 @@ fn tool_result_at(
       meta: None,
     }),
     time~,
+    op=@session.Append,
   )
 }
 
