@@ -77,11 +77,7 @@ fn create_session(
 /// The spec's `createSystemMessage(text, SOURCE)` (`:42`), with a deterministic
 /// id in place of the uuid the TS constructor minted.
 fn system_prompt_message(text : String) -> @llm.Message {
-  @llm.create_system_message(
-    id=@llm.message_id("system-prompt-\{text}"),
-    text~,
-    plugin=prompt_source,
-  )
+  @llm.create_system_message(id=@llm.message_id("system-prompt-\{text}"), text~)
 }
 
 ///|
@@ -274,7 +270,9 @@ test "appends the first rendered prompt, skips an unchanged one, and replaces th
   assert_eq(first.intent.op, @session.Append)
   assert_true(first.intent.source_event_seqs is None)
   assert_eq(first.message.role, @llm.System)
-  assert_eq(first.message.source, @llm.Plugin(prompt_source, @llm.Undeclared))
+  // Upstream's `createSystemMessage` attributes to the system-prompt producer,
+  // so the source is the first-class `SystemPrompt` kind.
+  assert_eq(first.message.source, @llm.SystemPrompt)
   let head = commit(session, 1, first)
   let _ = append_user(session, "hello")
 
@@ -538,7 +536,7 @@ test "restores the latest visible owned snapshot and ignores other sessions (run
     Some(message) =>
       assert_eq(
         message.source,
-        @llm.Plugin(prompt_source, @llm.Snapshot(sections)),
+        @llm.Named(prompt_source, @llm.Snapshot(sections)),
       )
     None => abort("expected a runtime-context snapshot")
   }
@@ -556,7 +554,7 @@ test "restores the latest visible owned snapshot and ignores other sessions (run
   // the live one lose it).
   match projection.project("no sections", []) {
     Some(message) =>
-      assert_eq(message.source, @llm.Plugin(prompt_source, @llm.Undeclared))
+      assert_eq(message.source, @llm.Named(prompt_source, @llm.Undeclared))
     None => abort("expected a runtime-context snapshot")
   }
   match projection.project("", []) {
@@ -564,7 +562,7 @@ test "restores the latest visible owned snapshot and ignores other sessions (run
       assert_eq(message.content, [
         @llm.Text({ text: @agent_loop.cleared_runtime_context, }),
       ])
-      assert_eq(message.source, @llm.Plugin(prompt_source, @llm.Undeclared))
+      assert_eq(message.source, @llm.Named(prompt_source, @llm.Undeclared))
     }
     None => abort("expected the cleared runtime-context marker")
   }

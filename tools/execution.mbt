@@ -231,6 +231,9 @@ pub(all) struct ApprovalRequest {
   call_id : @llm.ToolCallId
   /// The asker's human-readable explanation, when the decision supplied one.
   reason : String?
+  /// The localized prompt text shown to the user (upstream 0.2.1
+  /// `displayReason`), separate from the audited `reason`.
+  display_reason : LocalizedText?
 }
 
 ///|
@@ -240,8 +243,9 @@ pub fn approval_request(
   tool_name~ : String,
   call_id~ : @llm.ToolCallId,
   reason? : String,
+  display_reason? : LocalizedText,
 ) -> ApprovalRequest {
-  { agent, tool_name, call_id, reason, }
+  { agent, tool_name, call_id, reason, display_reason, }
 }
 
 ///|
@@ -626,12 +630,40 @@ fn ToolExecutionResult::mark_canonical(
 }
 
 ///|
+/// Localized text for one user-facing prompt.
+///
+/// Source: `index.ts:607` `PreToolDecision`'s `ask` arm (added upstream in
+/// 0.2.1): `displayReason?: { readonly en: string; readonly [locale: string]: string }`.
+/// The TS index-signature record becomes an explicit required `en` plus a
+/// locale map, which is the same "at least English" contract without
+/// index signatures.
+pub(all) struct LocalizedText {
+  /// The English text, always present.
+  en : String
+  /// Translations by locale tag; `en` is not repeated here.
+  locales : Map[String, String]
+} derive(Eq, Debug)
+
+///|
+/// Build one localized text.
+pub fn localized_text(
+  en : String,
+  locales? : Map[String, String],
+) -> LocalizedText {
+  match locales {
+    Some(locales) => { en, locales, }
+    None => { en, locales: Map([]), }
+  }
+}
+
+///|
 /// Pre-dispatch decision.
-/// Source: `index.ts:589` `PreToolDecision`.
+/// Source: `index.ts:589-607` `PreToolDecision`.
 ///
 /// `cancel` is deleted with the cancellation model (see the file header): its
 /// whole purpose is to select `toolAbortedBeforeDispatchResult`, which does not
-/// exist here.
+/// exist here. The `ask` arm carries the 0.2.1 `displayReason`: `reason` is
+/// the audited approval reason and `display_reason` the localized prompt text.
 pub(all) enum PreToolDecision {
   /// Run the call.
   Allow
@@ -639,7 +671,7 @@ pub(all) enum PreToolDecision {
   /// identity, and never dispatch.
   Deny(String, ToolErrorInfo?)
   /// Run only after an approval service returns `AllowedOnce`.
-  Ask(String?)
+  Ask(String?, LocalizedText?)
 } derive(Eq, Debug)
 
 ///|
@@ -660,9 +692,13 @@ pub fn pre_decision_deny(
 
 ///|
 /// A decision that routes the call through the approval channel.
-/// Source: `index.ts:592` — the `ask` arm.
-pub fn pre_decision_ask(reason? : String) -> PreToolDecision {
-  Ask(reason)
+/// Source: `index.ts:592` — the `ask` arm; `display_reason` is the 0.2.1
+/// localized prompt text forwarded to the approval request.
+pub fn pre_decision_ask(
+  reason? : String,
+  display_reason? : LocalizedText,
+) -> PreToolDecision {
+  Ask(reason, display_reason)
 }
 
 ///|
@@ -731,6 +767,12 @@ priv struct ExecutionRecord {
   /// The content transform snapshotted when the call started.
   /// Source: `index.ts:812` `contentFinalizers`.
   finalizer : ContentFinalizer?
+  /// The execution-prepared content projection snapshotted when the call
+  /// started and run once on the normalized outcome entering post-execute.
+  /// Source: `index.ts:833` `contentProjectors` (added upstream in 0.2.1);
+  /// TS keys the table only for non-collapsed calls, which the capture site
+  /// in `create_execution` reproduces.
+  projector : ContentProjector?
   /// Contexts deferred through `defer_context`.
   /// Source: `index.ts:813` `deferredContexts`.
   deferred_contexts : Array[@llm.Message]
@@ -1129,7 +1171,8 @@ fn content_block_kind(block : @llm.ContentBlock) -> String {
     @llm.Image(_) => "image"
     @llm.File(_) => "file"
     @llm.ToolCall(_) => "tool-call"
-    @llm.ToolResult(_) => "tool-result"
+    @llm.ToolAddition(_) => "tool-addition"
+    @llm.ToolRemoval(_) => "tool-removal"
   }
 }
 
@@ -1296,19 +1339,59 @@ pub fn[V] ToolRuntime::execute(
   let prepared = self.prepare_execution(input)
   match prepared {
     Final(step, result) => self.finish_scheduled_execution(step, result)
-    Post(step, result) =>
+    Post(step, result) => {
+      let projected = project_entering_post(step, result) catch {
+        // A raising projector is contained as the call's final error and
+        // post-execute never runs, exactly as `finalizeScheduledExecution`'s
+        // catch does (`index.ts:1660-1662`).
+        error =>
+          return self.finish_scheduled_execution(step, tool_error_result(error))
+      }
       self.finish_scheduled_execution(
         step,
-        self.post_execute_stage(step, result),
+        self.post_execute_stage(step, projected),
       )
+    }
     Dispatch(step) =>
       match self.dispatch_scheduled_execution(step) {
         Final(result) => self.finish_scheduled_execution(step, result)
-        Post(result) =>
+        Post(result) => {
+          let projected = project_entering_post(step, result) catch {
+            error =>
+              return self.finish_scheduled_execution(
+                step,
+                tool_error_result(error),
+              )
+          }
           self.finish_scheduled_execution(
             step,
-            self.post_execute_stage(step, result),
+            self.post_execute_stage(step, projected),
           )
+        }
+      }
+  }
+}
+
+///|
+/// Install execution-prepared content on the normalized outcome before
+/// post-execute policy begins.
+///
+/// Source: `index.ts:1648-1657` `finalizeScheduledExecution`'s projection
+/// step (added upstream in 0.2.1): the snapshotted projector runs once for a
+/// normalized outcome entering post-execute; returning `None` preserves the
+/// renderer output, and a replacement is marked canonical for this dispatch.
+/// Policy replacements remain authoritative — post-execute runs after this.
+fn project_entering_post(
+  step : PreparedExecution,
+  result : ToolExecutionResult,
+) -> ToolExecutionResult raise Error {
+  match step.record.projector {
+    None => result
+    Some(project) =>
+      match project(step.execution, result) {
+        None => result
+        Some(content) =>
+          result.with_content(content).mark_canonical(step.execution.token)
       }
   }
 }
@@ -1345,6 +1428,17 @@ fn[V] ToolRuntime::create_execution(
   // this call runs. The collapse decides only whether the captured callback is
   // RETAINED: a collapsed call can never execute, so it drops the finalizer.
   let finalizer = if collapsed { None } else { visible_finalizer(visible) }
+  // Same capture for the 0.2.1 content projector (`index.ts:1477-1479`):
+  // snapshotted at call start, dropped when collapsed, run once on the
+  // normalized outcome entering post-execute.
+  let projector = if collapsed {
+    None
+  } else {
+    match visible {
+      Some(definition) => definition.project_content
+      None => None
+    }
+  }
   // TS's `snapshotJsonValue(exec.arguments)` step and its
   // "must be losslessly JSON-serializable" failure have no subject here:
   // `input.arguments` is declared `Json`, so the detached copy always exists.
@@ -1361,6 +1455,7 @@ fn[V] ToolRuntime::create_execution(
   }
   let record : ExecutionRecord = {
     finalizer,
+    projector,
     deferred_contexts: [],
     concludes_turn: false,
   }
@@ -1427,7 +1522,8 @@ fn[V] ToolRuntime::prepare_execution(
       fn() { Allow },
     )
     let decision = match gate {
-      Ask(reason) => self.service_ask(execution, reason)
+      Ask(reason, display_reason) =>
+        self.service_ask(execution, reason, display_reason)
       Allow => Allow
       Deny(_, _) => gate
     }
@@ -1436,12 +1532,12 @@ fn[V] ToolRuntime::prepare_execution(
       Deny(reason, _) => Some(reason)
       // `service_ask` never returns `Ask`; it resolves the ask to allow or
       // deny. Kept total so the arm cannot be reached silently.
-      Ask(_) => Some("approval could not be resolved")
+      Ask(_, _) => Some("approval could not be resolved")
     }
     let denial_info = match decision {
       Deny(_, info) => info
       Allow => None
-      Ask(_) => None
+      Ask(_, _) => None
     }
     match denial_reason {
       None => Dispatch(step)
@@ -1479,6 +1575,7 @@ fn[V] ToolRuntime::service_ask(
   self : ToolRuntime[V],
   exec : ToolExecution,
   reason : String?,
+  display_reason : LocalizedText?,
 ) -> PreToolDecision raise Error {
   let approval = (self.approval_of)(self.accessor)
   let channel = match approval {
@@ -1508,6 +1605,7 @@ fn[V] ToolRuntime::service_ask(
     tool_name: exec.name,
     call_id: exec.call_id,
     reason,
+    display_reason,
   })
   match outcome {
     AllowedOnce => Allow
@@ -1684,12 +1782,14 @@ fn create_success_result(
   let content : Array[@llm.ContentBlock] = []
   content.append(rendered)
   let mut meta : Json? = None
-  if execution.parent is None {
-    match tool.output.presentation_meta {
-      Some(project) =>
-        meta = Some(snapshot_tool_value(project(execution.arguments, value)))
-      None => ()
-    }
+  // Upstream 0.2.1 removed the top-level-only gate at `index.ts:1850`:
+  // `presentationMeta` now projects for native and nested calls alike, so a
+  // PTC sub-dispatch log entry carries the same replayable metadata a direct
+  // call does (the `tool/ptc-dispatch` `meta` field, `types.ts:24`).
+  match tool.output.presentation_meta {
+    Some(project) =>
+      meta = Some(snapshot_tool_value(project(execution.arguments, value)))
+    None => ()
   }
   let concludes_turn = step.record.concludes_turn
   Success({

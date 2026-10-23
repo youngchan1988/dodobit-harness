@@ -79,6 +79,7 @@ test "renders a raised value that is not a harness error as its message (error.t
 test "exposes the canonical provider-neutral codes (error.ts:25-48,172)" {
   assert_eq(@llm.CONTEXT_WINDOW_EXCEEDED_CODE, "CONTEXT_WINDOW_EXCEEDED")
   assert_eq(@llm.QUOTA_EXCEEDED_CODE, "QUOTA")
+  assert_eq(@llm.ACCOUNT_QUOTA_EXCEEDED_CODE, "ACCOUNT_QUOTA")
   assert_eq(@llm.EMPTY_RESPONSE_CODE, "EMPTY_RESPONSE")
   assert_eq(@llm.INVALID_CREDENTIAL_CODE, "INVALID_CREDENTIAL")
   assert_eq(@llm.IMAGE_OFFLOAD_REQUIRED_CODE, "IMAGE_OFFLOAD_REQUIRED")

@@ -40,6 +40,13 @@
 // - `provide` also records the property in `reflect.props` and rejects a name
 //   already declared as an accessor (`reflect.ts:279-284`); with no accessors
 //   there is nothing to collide with.
+// - 4.0.5's `index.ts` re-exports the `Volatile` / `VolatileSnapshot` types
+//   from `@deepseek-ai/cosmokit` (readonly references a volatile config schema
+//   returns, read through `.get()`). The port has no cosmokit or config-schema
+//   layer, no port file reads a volatile schema, and the loader that commits
+//   volatile-only changes (`loader/volatile-update`) is unported with the
+//   plugin-loader, so the two type re-exports have no consumer here and are
+//   not ported.
 
 ///|
 /// A disposer: the teardown callback a registration hands back.

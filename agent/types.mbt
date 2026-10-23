@@ -41,6 +41,27 @@
 // The two live lists are *functions* rather than TS's readonly properties,
 // because a property read on a ported struct would freeze a snapshot that goes
 // stale the moment the driver claims a message.
+//
+// **The turn archive admission is not ported (0.2.1-rc.2).** Upstream's new
+// `archive-admission.ts` `installTurnArchiveAdmission` answers the Workspace
+// registry's `workspace/session-activity` waterfall and `workspace/session-stop`
+// fan-out so archiving a Session hides or cancels the turn its own Agent is
+// inside. Three facts keep it out of the port: the Workspace registry
+// (`@deepseek-ai/dsh-workspace`) is an unported companion service and owns both
+// events; the port's Cordis event surface (`cordis/events.mbt`) hosts no
+// waterfall middleware (an `async ({ sessionId }, next)` interceptor), so
+// neither listener shape exists to install; and the port's agent registry
+// registers no bus middleware of its own — the lookup-by-session-id the
+// installer needs is the typert registration this package already does not
+// port (see `registry.mbt`). The upstream `archive-admission.spec.ts` is that
+// Workspace wiring's only test and is not ported here.
+//
+// **The `SessionActivityKindMap` augmentation is Workspace-owned (0.2.1-rc.2).**
+// `types.ts` merges the `turn: true` activity family into
+// `@deepseek-ai/dsh-workspace/types` so the archive admission above can report
+// it. The port declares no workspace activity vocabulary — the merge target is
+// not a delivered package — so there is nothing to augment, and with the
+// admission unported the family has no reader either.
 
 ///|
 /// Merge-extensible agent creation options. Persona belongs to system-prompt

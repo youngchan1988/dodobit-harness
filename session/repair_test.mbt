@@ -46,11 +46,7 @@ fn result_text(event : @session.SessionEvent) -> String {
   match event.data {
     @session.ToolResult(data) =>
       match data.message.content[0] {
-        @llm.ToolResult(block) =>
-          match block.content[0] {
-            @llm.Text(inner) => inner.text
-            _ => ""
-          }
+        @llm.Text(inner) => inner.text
         _ => ""
       }
     _ => ""
@@ -112,16 +108,13 @@ test "marks an assistant tool request with no recorded call as not started (repa
       assert_eq(data.turn, 2)
       assert_eq(data.step, 1)
       assert_eq(data.message.source, @llm.Tool(@llm.tool_call_id("call-1")))
+      assert_eq(data.message.role, @llm.Tool)
+      assert_eq(data.message.tool_call_id, Some(@llm.tool_call_id("call-1")))
+      assert_eq(data.message.is_error, Some(true))
       assert_eq(data.message.content, [
-        @llm.ToolResult({
-          tool_call_id: @llm.tool_call_id("call-1"),
-          content: [
-            text(
-              "The tool call was interrupted before the Harness recorded it as started. Retry it if it is still needed.",
-            ),
-          ],
-          is_error: true,
-        }),
+        text(
+          "The tool call was interrupted before the Harness recorded it as started. Retry it if it is still needed.",
+        ),
       ])
       assert_eq(
         data.error,

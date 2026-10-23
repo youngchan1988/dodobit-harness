@@ -2,8 +2,8 @@
 // resolves it to, and the canonical tool ordering applied in between.
 //
 // Ported from deepseek-harness `packages/core/system-prompt/src/index.ts`
-// (the interfaces at `:42-123`, `Config` at `:248-269`, and the ordering
-// helpers at `:198-245`).
+// (the interfaces at `:53-129`, `Config` at `:258-280`, and the ordering
+// helpers at `:208-255`).
 //
 // # Deviations from the TS source, all deliberate
 //
@@ -53,14 +53,14 @@ pub(all) struct AssembleContext {
 
 ///|
 /// A bare assembly context: no scope, no extension fields.
-/// Source: `index.ts:559` — `assemble(context: AssembleContext = {})`.
+/// Source: `index.ts:614` — `assemble(context: AssembleContext = {})`.
 pub fn AssembleContext::none() -> AssembleContext {
   { scope: None, fields: Map([]), }
 }
 
 ///|
 /// An assembly context addressing one scope.
-/// Source: `index.ts:559` — `assemble({ scope })`.
+/// Source: `index.ts:614` — `assemble({ scope })`.
 pub fn AssembleContext::for_scope(scope : @scope.ScopeKey) -> AssembleContext {
   { scope: Some(scope), fields: Map([]), }
 }
@@ -104,7 +104,7 @@ pub fn AssembleContext::string_field(
 ///|
 /// A section or context body: literal text, or a provider evaluated at each
 /// assembly.
-/// Source: `index.ts:66` and `:85` — `string | ((context: AssembleContext) => string)`.
+/// Source: `index.ts:66` and `:83` — `string | ((context: AssembleContext) => string)`.
 pub(all) enum PromptText {
   /// Text used verbatim; it may still reference `{{variable}}`s.
   Static(String)
@@ -114,7 +114,7 @@ pub(all) enum PromptText {
 
 ///|
 /// Resolve this body against one assembly context.
-/// Source: `index.ts:606` / `:620` — the `typeof text === 'function'` branch.
+/// Source: `index.ts:662` / `:383` — the `typeof text === 'function'` branch.
 pub fn PromptText::resolve(
   self : PromptText,
   context : AssembleContext,
@@ -127,7 +127,7 @@ pub fn PromptText::resolve(
 
 ///|
 /// One contributed section of the system prompt (registry input).
-/// Source: `index.ts:53-76` `PromptSection`.
+/// Source: `index.ts:53-77` `PromptSection`.
 pub(all) struct PromptSection {
   /// Unique name — a duplicate registration is rejected (see
   /// `SystemPrompt::section`).
@@ -149,7 +149,7 @@ pub(all) struct PromptSection {
 
 ///|
 /// The entries of a map, in its insertion order.
-/// Source: `index.ts:596` / `:616` — `[...map.values()]`, whose order is the
+/// Source: `index.ts:652` / `:670` — `[...map.values()]`, whose order is the
 /// map's own: the ported `Map` keeps insertion order, so this is the same list.
 fn[K : Eq + Hash, V] map_entries(map : Map[K, V]) -> Array[(K, V)] {
   let entries : Array[(K, V)] = []
@@ -164,7 +164,7 @@ fn[K : Eq + Hash, V] map_entries(map : Map[K, V]) -> Array[(K, V)] {
 
 ///|
 /// Build a section; `interpolate` and `complete` default to absent.
-/// Source: `index.ts:53-76` — the two optional fields the TS interface declares.
+/// Source: `index.ts:53-77` — the two optional fields the TS interface declares.
 pub fn PromptSection::new(
   name : String,
   order : Double,
@@ -177,7 +177,7 @@ pub fn PromptSection::new(
 
 ///|
 /// Dynamic model context materialized as a durable user-role snapshot.
-/// Source: `index.ts:79-86` `PromptContext`.
+/// Source: `index.ts:79-87` `PromptContext`.
 pub(all) struct PromptContext {
   /// Unique name — a duplicate registration is rejected (see
   /// `SystemPrompt::context`).
@@ -185,25 +185,33 @@ pub(all) struct PromptContext {
   /// Contexts are joined in ascending order. Equal orders keep registration
   /// order — see the file header on stable sorting.
   order : Double
-  /// Static text or a provider evaluated for each assembly. Empty text
-  /// contributes nothing.
+  /// Static text or a provider evaluated at assembly and admission refresh.
+  /// Empty text contributes nothing.
   text : PromptText
+  /// Whether to interpolate prompt variables. `None` defaults to yes;
+  /// `Some(false)` preserves literal text.
+  interpolate : Bool?
+  /// Keep this operational context when optional runtime context is disabled.
+  required : Bool?
 }
 
 ///|
-/// Build a context contribution.
-/// Source: `index.ts:79-86`.
+/// Build a context contribution; `interpolate` and `required` default to
+/// absent.
+/// Source: `index.ts:79-87` — the two optional fields the TS interface declares.
 pub fn PromptContext::new(
   name : String,
   order : Double,
   text : PromptText,
+  interpolate? : Bool,
+  required? : Bool,
 ) -> PromptContext {
-  { name, order, text, }
+  { name, order, text, interpolate, required, }
 }
 
 ///|
 /// One section of an assembly: `PromptSection` with its text resolved.
-/// Source: `index.ts:89-96` `AssembledSection`.
+/// Source: `index.ts:93-98` `AssembledSection`.
 pub(all) struct AssembledSection {
   /// The contributing section's unique name.
   name : String
@@ -215,17 +223,20 @@ pub(all) struct AssembledSection {
 
 ///|
 /// One resolved dynamic context contribution.
-/// Source: `index.ts:99-104` `AssembledContext`.
+/// Source: `index.ts:103-107` `AssembledContext`.
 pub(all) struct AssembledContext {
   /// The contributing context's unique name.
   name : String
   /// The resolved text before variable interpolation.
   text : String
+  /// Whether to interpolate prompt variables. `None` defaults to yes;
+  /// `Some(false)` preserves literal text.
+  interpolate : Bool?
 }
 
 ///|
 /// Tool schemas visible in one assembly and their pre-restriction name set.
-/// Source: `index.ts:107-112` `ToolProviderResult`.
+/// Source: `index.ts:113-117` `ToolProviderResult`.
 pub(all) struct ToolProviderResult {
   /// The schemas this provider contributes to THIS assembly.
   schemas : Array[@llm.ToolSchema]
@@ -248,7 +259,7 @@ pub(all) struct ToolProviderResult {
 
 ///|
 /// Build a provider result; `known_names` and `failure` default to absent.
-/// Source: `index.ts:107-112`, plus the port's failure slot (see `failure`).
+/// Source: `index.ts:113-117`, plus the port's failure slot (see `failure`).
 pub fn ToolProviderResult::new(
   schemas : Array[@llm.ToolSchema],
   known_names? : Array[String],
@@ -259,7 +270,7 @@ pub fn ToolProviderResult::new(
 
 ///|
 /// One assembled model input, in canonical order and still uninterpolated.
-/// Source: `index.ts:118-123` `PromptAssembly`. TS keeps this merge-extensible
+/// Source: `index.ts:124-129` `PromptAssembly`. TS keeps this merge-extensible
 /// for the same reason `AssembleContext` is; the fields a waterfall listener
 /// adds are the ones already here, so no extension slot is needed.
 pub(all) struct PromptAssembly {
@@ -281,14 +292,15 @@ pub fn PromptAssembly::empty() -> PromptAssembly {
 
 ///|
 /// Plugin config: the deployment-authored fragment of the system prompt.
-/// Source: `index.ts:248-269` `Config` plus the schemastery defaults at
-/// `:407-414`. TS omits `toolOrder` to mean lexicographic order; `None` is that
+/// Source: `index.ts:258-280` `Config` plus the schemastery defaults at
+/// `:437-444`. TS omits `toolOrder` to mean lexicographic order; `None` is that
 /// omission (an explicit empty list is *not* the same — it lacks the rest
 /// marker and is rejected at load).
 pub(all) struct PromptConfig {
   /// Include the fixed DeepSeek Harness identity before the deployment persona.
   include_harness_identity : Bool
-  /// Include dynamic runtime-context snapshots in model history.
+  /// Include optional runtime-context snapshots in model history; required
+  /// context remains.
   include_runtime_context : Bool
   /// Deployment-wide persona prefix template before first-party guidance.
   persona_prefix : String
@@ -313,7 +325,7 @@ pub fn PromptConfig::new() -> PromptConfig {
 
 ///|
 /// Whether an order is finite — neither NaN nor an infinity.
-/// Source: `index.ts:456` `Number.isFinite(section.order)`.
+/// Source: `index.ts:479` `Number.isFinite(section.order)`.
 pub fn is_finite_order(order : Double) -> Bool {
   !order.is_nan() && !order.is_inf()
 }
@@ -321,7 +333,7 @@ pub fn is_finite_order(order : Double) -> Bool {
 ///|
 /// Code-unit name comparison — locale-independent, so the order is identical
 /// on every machine.
-/// Source: `index.ts:233-235` `compareNames` — `a < b ? -1 : a > b ? 1 : 0`.
+/// Source: `index.ts:243-245` `compareNames` — `a < b ? -1 : a > b ? 1 : 0`.
 ///
 /// This is written out rather than using MoonBit's `<` on `String`, because the
 /// two orders differ: MoonBit compares by length first and only then
@@ -357,7 +369,7 @@ pub fn compare_names(left : String, right : String) -> Int {
 
 ///|
 /// Order sections by their explicit placement, then deterministically by name.
-/// Source: `index.ts:238-240` `comparePromptSections`.
+/// Source: `index.ts:248-250` `comparePromptSections`.
 fn compare_prompt_sections(left : PromptSection, right : PromptSection) -> Int {
   let by_order = compare_doubles(left.order, right.order)
   if by_order != 0 {
@@ -369,7 +381,7 @@ fn compare_prompt_sections(left : PromptSection, right : PromptSection) -> Int {
 
 ///|
 /// Three-way comparison of two orders.
-/// Source: `index.ts:239` — `a.order - b.order` read as a sign.
+/// Source: `index.ts:249` — `a.order - b.order` read as a sign.
 fn compare_doubles(left : Double, right : Double) -> Int {
   if left < right {
     -1
@@ -384,7 +396,7 @@ fn compare_doubles(left : Double, right : Double) -> Int {
 /// Sort a copy of `array` by `compare`, keeping the relative order of equal
 /// elements. Insertion sort is enough for the handful of entries one assembly
 /// holds, and it states the stability the TS call sites take from ES2019
-/// (`index.ts:221`, `:227`, `:617`).
+/// (`index.ts:652`, `:672`).
 pub fn[T] stable_sort_by(array : Array[T], compare : (T, T) -> Int) -> Array[T] {
   let sorted : Array[T] = []
   for item in array {
@@ -401,7 +413,7 @@ pub fn[T] stable_sort_by(array : Array[T], compare : (T, T) -> Int) -> Array[T] 
 /// Validate duplicate names and the required `tool_order_rest` marker.
 /// Registered names are checked later, at assembly, because plugins have not
 /// loaded yet.
-/// Source: `index.ts:198-209` `validateToolOrder`.
+/// Source: `index.ts:208-219` `validateToolOrder`.
 pub fn validate_tool_order(
   tool_order : Array[String]?,
 ) -> Result[Array[String]?, String] {
@@ -431,7 +443,7 @@ pub fn validate_tool_order(
 /// Apply the configured tool order, inserting unlisted tools lexicographically
 /// at `tool_order_rest`. Unknown configured names fail; known but restricted
 /// names may be absent.
-/// Source: `index.ts:216-230` `orderTools`.
+/// Source: `index.ts:226-240` `orderTools`.
 pub fn order_tools(
   tools : Array[@llm.ToolSchema],
   tool_order : Array[String]?,
@@ -507,7 +519,7 @@ pub fn order_tools(
 
 ///|
 /// Order tool schemas lexicographically by name.
-/// Source: `index.ts:243-245` `compareToolNames`.
+/// Source: `index.ts:253-255` `compareToolNames`.
 fn compare_tool_names(left : @llm.ToolSchema, right : @llm.ToolSchema) -> Int {
   compare_names(left.name, right.name)
 }

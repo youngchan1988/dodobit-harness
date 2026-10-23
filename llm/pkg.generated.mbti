@@ -7,6 +7,8 @@ import {
 }
 
 // Values
+pub const ACCOUNT_QUOTA_EXCEEDED_CODE : String = "ACCOUNT_QUOTA"
+
 pub const CONTEXT_SUMMARY_MAX_CHARS : Int = 120
 
 pub const CONTEXT_WINDOW_EXCEEDED_CODE : String = "CONTEXT_WINDOW_EXCEEDED"
@@ -41,9 +43,11 @@ pub fn content_has_image(Array[ContentBlock]) -> Bool
 
 pub fn create_assistant_message(id~ : @util.Branded[MessageIdTag], content~ : Array[ContentBlock], provider~ : String, model~ : String, replay_state? : String?) -> Message
 
+pub fn create_developer_message(id~ : @util.Branded[MessageIdTag], content~ : Array[ContentBlock], source~ : MessageSource) -> Message
+
 pub fn create_message(id~ : @util.Branded[MessageIdTag], role~ : Role, content~ : Array[ContentBlock], source~ : MessageSource) -> Message
 
-pub fn create_system_message(id~ : @util.Branded[MessageIdTag], text~ : String, plugin~ : String) -> Message
+pub fn create_system_message(id~ : @util.Branded[MessageIdTag], text~ : String) -> Message
 
 pub fn create_tool_result_message(id~ : @util.Branded[MessageIdTag], input~ : ToolResultMessageInput) -> Message
 
@@ -54,6 +58,8 @@ pub fn error_chain(Error) -> String
 pub fn expand_assistant_stream(Array[AssistantStreamRecord]) -> Array[TimedStreamChunk]
 
 pub fn file_handle_text(FileAttachmentRef, readonly_path? : String?) -> String
+
+pub fn freeze_message(Message) -> Message
 
 pub fn harness_error(String, String, cause? : Error) -> HarnessError
 
@@ -75,11 +81,13 @@ pub fn message_id(String) -> @util.Branded[MessageIdTag]
 
 pub fn offloaded_image_text(ImageAttachmentRef, access? : ImageAttachmentAccess?) -> String
 
-pub fn project_files_to_text(Array[Message], (FileAttachmentRef) -> String?) -> Array[Message]
+pub fn project_files_to_text(Array[RequestMessage], (FileAttachmentRef) -> String?) -> Array[RequestMessage]
 
-pub fn project_images_for_text_model(Array[Message]) -> Array[Message]
+pub fn project_images_for_text_model(Array[RequestMessage]) -> Array[RequestMessage]
 
-pub fn project_offloaded_images(Array[Message], (ImageAttachmentRef) -> String) -> Array[Message]
+pub fn project_offloaded_images(Array[RequestMessage], (ImageAttachmentRef) -> String) -> Array[RequestMessage]
+
+pub fn project_tool_updates(Array[RequestMessage], Array[ToolSchema], ToolUpdate?, history? : ToolHistory?) -> ProjectedToolUpdates
 
 pub fn provider_request_id(String) -> @util.Branded[ProviderRequestIdTag]
 
@@ -87,7 +95,7 @@ pub fn reasoning_effort_id(String) -> @util.Branded[ReasoningEffortIdTag]
 
 pub fn request_image_handle_text(ImageAttachmentRef, version_width~ : Int, version_height~ : Int, access? : ImageAttachmentAccess?) -> String
 
-pub fn required_image_offload(Array[Message], LlmImageRequestBudget, (ImageBlock) -> Int) -> Int
+pub fn required_image_offload(Array[RequestMessage], LlmImageRequestBudget, (ImageBlock) -> Int) -> Int
 
 pub fn run_first_token_time(AssistantStreamRun) -> Int64?
 
@@ -127,7 +135,7 @@ pub struct BlockAssembler {
 pub fn BlockAssembler::blocks(Self) -> Array[ContentBlock]
 pub fn BlockAssembler::finish(Self) -> FinishReason
 pub fn BlockAssembler::interrupted_blocks(Self) -> Array[ContentBlock]
-pub fn BlockAssembler::message(Self, id~ : @util.Branded[MessageIdTag], source? : MessageSource) -> Message
+pub fn BlockAssembler::message(Self, id~ : @util.Branded[MessageIdTag], provider~ : String, model~ : String, replay_state? : String?) -> Message
 pub fn BlockAssembler::new() -> Self
 pub fn BlockAssembler::push(Self, StreamChunk) -> Unit
 pub fn BlockAssembler::replay_state(Self) -> ReplayEnvelope?
@@ -139,8 +147,13 @@ pub(all) enum BlockType {
   ImageT
   FileT
   ToolCallT
-  ToolResultT
+  ToolAdditionT
+  ToolRemovalT
 } derive(Eq, @debug.Debug)
+
+pub(all) struct ConfigureCall {
+  apply : (LlmCallControls, LlmResolvedModelInfo) -> LlmCallControls
+}
 
 pub(all) enum ContentBlock {
   Text(TextBlock)
@@ -148,7 +161,8 @@ pub(all) enum ContentBlock {
   Image(ImageBlock)
   File(FileBlock)
   ToolCall(ToolCallBlock)
-  ToolResult(ToolResultBlock)
+  ToolAddition(String)
+  ToolRemoval(String)
 } derive(Eq, @debug.Debug)
 
 pub(all) enum ContextForm {
@@ -182,6 +196,21 @@ pub(all) enum FinishReason {
   MaxTokens
   Aborted(LlmFailure)
   Error(LlmFailure)
+} derive(Eq, @debug.Debug)
+
+pub(all) struct GenerateOptions {
+  provider : String
+  model : String
+  reasoning_effort : @util.Branded[ReasoningEffortIdTag]?
+  messages : Array[RequestMessage]
+  system : String?
+  tools : Array[ToolSchema]?
+  tool_history : ToolHistory?
+  temperature : Double?
+  max_tokens : Int?
+  stop : Array[String]?
+  session_id : String?
+  purpose : RequestPurpose?
 } derive(Eq, @debug.Debug)
 
 pub(all) struct ImageAttachmentAccess {
@@ -226,10 +255,30 @@ pub(all) struct LlmCallConfig {
   max_tokens : Int?
   stop : Array[String]?
 } derive(Eq, @debug.Debug)
+pub fn LlmCallConfig::controls(Self) -> LlmCallControls
 
 pub(all) struct LlmCallConfigAdapterDefaults {
   reasoning_effort : Bool
   max_tokens : Bool
+} derive(Eq, @debug.Debug)
+
+pub(all) struct LlmCallControls {
+  reasoning_effort : @util.Branded[ReasoningEffortIdTag]?
+  temperature : Double?
+  max_tokens : Int?
+  stop : Array[String]?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct LlmConfigurableProvider {
+  provider : String
+  display_name : String
+  settings_ns : String
+  settings_path : Array[String]
+  declared : Bool?
+  default_base_url : String?
+  base_url_env : Array[String]?
+  native_auth : LlmNativeAuth?
+  error : String?
 } derive(Eq, @debug.Debug)
 
 pub(all) struct LlmFailure {
@@ -249,11 +298,54 @@ pub(all) struct LlmImageRequestBudget {
   count_quantum : Int?
 } derive(Eq, @debug.Debug)
 
+pub(all) struct LlmModelContext {
+  context_window : Int
+} derive(Eq, @debug.Debug)
+
+pub(all) struct LlmModelInfo {
+  provider : String
+  id : String
+  name : String
+  description : String?
+  input_modalities : Array[ModelModality]?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct LlmModelReasoningInfo {
+  efforts : Array[LlmReasoningEffortInfo]
+  default_effort : @util.Branded[ReasoningEffortIdTag]?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct LlmNativeAuth {
+  env : Array[String]
+  oauth : Bool
+} derive(Eq, @debug.Debug)
+
+pub(all) struct LlmReasoningEffortInfo {
+  id : @util.Branded[ReasoningEffortIdTag]
+  name : String
+  description : String?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct LlmResolvedModelInfo {
+  provider : String
+  id : String
+  name : String
+  description : String?
+  input_modalities : Array[ModelModality]?
+  context : LlmModelContext?
+  default_max_tokens : Int?
+  reasoning : LlmModelReasoningInfo?
+  system_prompt_update : SystemPromptUpdate?
+  tool_update : ToolUpdate?
+} derive(Eq, @debug.Debug)
+
 pub(all) struct Message {
   id : @util.Branded[MessageIdTag]
   role : Role
   content : Array[ContentBlock]
   source : MessageSource
+  tool_call_id : @util.Branded[ToolCallIdTag]?
+  is_error : Bool?
 } derive(Eq, @debug.Debug)
 
 pub(all) enum MessageIdTag {
@@ -262,9 +354,20 @@ pub(all) enum MessageIdTag {
 
 pub(all) enum MessageSource {
   User
-  Plugin(String, ContextForm)
+  Named(String, ContextForm)
   Model(String, String, String?)
   Tool(@util.Branded[ToolCallIdTag])
+  SystemPrompt
+} derive(Eq, @debug.Debug)
+
+pub(all) enum ModelModality {
+  ModalityText
+  ModalityImage
+} derive(Eq, @debug.Debug)
+
+pub(all) struct ProjectedToolUpdates {
+  messages : Array[RequestMessage]
+  tools : Array[ToolSchema]
 } derive(Eq, @debug.Debug)
 
 pub(all) enum ProviderRequestIdTag {
@@ -291,10 +394,22 @@ pub(all) struct ReplayEnvelope {
   blocks : Array[String]?
 } derive(Eq, @debug.Debug)
 
+pub(all) enum RequestMessage {
+  Durable(Message)
+  RequestOnlyUser(Array[ContentBlock])
+} derive(Eq, @debug.Debug)
+
+pub(all) enum RequestPurpose {
+  Compaction
+  SessionTitle
+} derive(Eq, @debug.Debug)
+
 pub(all) enum Role {
   System
+  Developer
   User
   Assistant
+  Tool
 } derive(Eq, @debug.Debug)
 
 pub(all) enum StreamChunk {
@@ -329,6 +444,10 @@ pub(all) struct TokenUsage {
   reasoning_tokens : Int?
 } derive(Eq, @debug.Debug)
 
+pub(all) struct ToolAdditionBlock {
+  tool_name : String
+} derive(Eq, @debug.Debug)
+
 pub(all) struct ToolCallBlock {
   id : @util.Branded[ToolCallIdTag]
   name : String
@@ -339,10 +458,18 @@ pub(all) enum ToolCallIdTag {
   ToolCallIdTag
 } derive(Eq, @debug.Debug)
 
-pub(all) struct ToolResultBlock {
-  tool_call_id : @util.Branded[ToolCallIdTag]
-  content : Array[ContentBlock]
-  is_error : Bool
+pub(all) struct ToolHistory {
+  tools : Array[ToolSchema]
+  updates : Array[ToolHistoryUpdate]
+} derive(Eq, @debug.Debug)
+
+pub(all) struct ToolHistoryUpdate {
+  message_id : @util.Branded[MessageIdTag]
+  additions : Array[ToolSchema]
+} derive(Eq, @debug.Debug)
+
+pub(all) struct ToolRemovalBlock {
+  tool_name : String
 } derive(Eq, @debug.Debug)
 
 pub(all) struct ToolResultMessageInput {
@@ -352,10 +479,16 @@ pub(all) struct ToolResultMessageInput {
 }
 
 pub(all) struct ToolSchema {
+  defer_loading : Bool
   name : String
   description : String
   parameters : Json
-}
+} derive(Eq, @debug.Debug)
+
+pub(all) enum ToolUpdate {
+  InHistory
+  AdditionOnly
+} derive(Eq, @debug.Debug)
 
 // Type aliases
 pub type LlmAttemptId = @util.Branded[LlmAttemptIdTag]

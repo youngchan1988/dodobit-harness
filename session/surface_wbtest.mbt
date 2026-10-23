@@ -3,8 +3,8 @@
 // These cover the invariants the port had to write out by hand where the TS
 // source leaned on a JavaScript runtime facility: `Array.prototype.splice`
 // (`splice_one`), object spread with an overwritten field
-// (`blank_first_block_content` / `tool_result_shape`), and `Set`/`Array`
-// membership by object identity (`holds_projection`).
+// (`tool_result_shape`), and `Set`/`Array` membership by object identity
+// (`holds_projection`).
 
 ///|
 /// A numbered sequence list, for the splice cases.
@@ -116,44 +116,6 @@ test "replacement_range rejects a missing start, a missing end, and a reversed r
       "is after end seq 0",
     ),
   )
-}
-
-///|
-test "blank_first_block_content clears only the first block's nested content" {
-  let result = @llm.create_tool_result_message(id=@llm.message_id("m"), input={
-    call_id: @llm.tool_call_id("call"),
-    content: [@llm.Text({ text: "inner", })],
-    is_error: false,
-  })
-  let blanked = blank_first_block_content(result)
-  assert_eq(blanked.id, result.id)
-  assert_eq(blanked.role, result.role)
-  assert_eq(blanked.source, result.source)
-  assert_eq(blanked.content.length(), 1)
-  match blanked.content[0] {
-    @llm.ToolResult(block) => {
-      assert_eq(block.content.length(), 0)
-      assert_eq(block.tool_call_id, @llm.tool_call_id("call"))
-      assert_false(block.is_error)
-    }
-    _ => fail("expected a tool-result block")
-  }
-  // A trailing block is copied through untouched.
-  let multi = @llm.create_user_message(
-    id=@llm.message_id("multi"),
-    content=[@llm.Text({ text: "first", }), @llm.Text({ text: "second", })],
-    source=@llm.MessageSource::User,
-  )
-  let blanked_multi = blank_first_block_content(multi)
-  assert_eq(blanked_multi.content.length(), 2)
-  assert_eq(blanked_multi.content[1], multi.content[1])
-  // A first block with no nested content is copied through unchanged.
-  let plain = @llm.create_user_message(
-    id=@llm.message_id("p"),
-    content=[@llm.Text({ text: "plain", })],
-    source=@llm.MessageSource::User,
-  )
-  assert_eq(blank_first_block_content(plain).content, plain.content)
 }
 
 ///|

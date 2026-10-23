@@ -59,6 +59,8 @@ test "projects presentation metadata from the canonical value (tools.spec.ts:100
   let (ctx, runtime) = mount()
   ignore(ctx)
   let definition = @tools.define_tool({
+    defer_loading: false,
+    project_content: None,
     name: "meta-tool",
     description: "meta-tool",
     parameters: jobj({}),
@@ -124,6 +126,8 @@ test "rejects schema-mismatched body values before post-execute (tools.spec.ts:2
     @tools.post_decision_accept()
   })
   let definition = @tools.define_tool({
+    defer_loading: false,
+    project_content: None,
     name: "number-tool",
     description: "number-tool",
     parameters: jobj({}),
@@ -156,6 +160,8 @@ test "keeps value/meta through content replacement and recomputes both projectio
   let _ = expect_ok(
     runtime.register(
       @tools.define_tool({
+        defer_loading: false,
+        project_content: None,
         name: "projected",
         description: "projected",
         parameters: jobj({}),
@@ -340,6 +346,8 @@ test "rejects value replacement on a failed dispatch (tools.spec.ts:480)" {
   let _ = expect_ok(
     runtime.register(
       @tools.define_tool({
+        defer_loading: false,
+        project_content: None,
         name: "boom",
         description: "boom",
         parameters: jobj({}),
@@ -684,6 +692,8 @@ test "keeps deferred contexts when a composite tool throws, but drops them when 
   let _ = expect_ok(
     runtime.register(
       @tools.define_tool({
+        defer_loading: false,
+        project_content: None,
         name: "throwing-composite",
         description: "throwing-composite",
         parameters: jobj({}),
@@ -737,6 +747,8 @@ fn finalizing_tool(
   ]? raise Error,
 ) -> @tools.ToolDefinition raise Error {
   @tools.define_tool({
+    defer_loading: false,
+    project_content: None,
     name,
     description: name,
     parameters: jobj({}),
@@ -955,6 +967,8 @@ fn recording_tool(
 ) -> @tools.ToolDefinition raise Error {
   let reply = if reply == "" { "ran:" + name } else { reply }
   @tools.define_tool({
+    defer_loading: false,
+    project_content: None,
     name,
     description: name,
     parameters: jobj({}),
@@ -1006,6 +1020,8 @@ test "a thrown tool is normalized to an isError result BEFORE a tools/execute li
   let _ = expect_ok(
     runtime.register(
       @tools.define_tool({
+        defer_loading: false,
+        project_content: None,
         name: "boom",
         description: "boom",
         parameters: jobj({}),
@@ -1054,6 +1070,8 @@ test "a thrown tool normalized inside tools/execute still reaches post-execute (
   let _ = expect_ok(
     runtime.register(
       @tools.define_tool({
+        defer_loading: false,
+        project_content: None,
         name: "exploding",
         description: "exploding",
         parameters: jobj({}),
@@ -1167,6 +1185,8 @@ test "revalidates a cached canonical result returned from a different dispatch (
   let _ = expect_ok(
     runtime.register(
       @tools.define_tool({
+        defer_loading: false,
+        project_content: None,
         name: "object-output",
         description: "object-output",
         parameters: jobj({}),
@@ -1379,6 +1399,8 @@ test "returns isError results for unknown tools and throwing tools (tools.spec.t
   let _ = expect_ok(
     runtime.register(
       @tools.define_tool({
+        defer_loading: false,
+        project_content: None,
         name: "boom",
         description: "boom",
         parameters: jobj({}),
@@ -1420,12 +1442,14 @@ test "ToolNotFoundError carries a stable message and code (tools.spec.ts:671)" {
 }
 
 ///|
-test "suppresses presentation metadata only for nested composite dispatches (tools.spec.ts:554)" {
+test "projects presentation metadata for native and nested composite dispatches (tools.spec.ts:619)" {
   let (ctx, runtime) = mount()
   ignore(ctx)
   let _ = expect_ok(
     runtime.register(
       @tools.define_tool({
+        defer_loading: false,
+        project_content: None,
         name: "meta-tool",
         description: "meta-tool",
         parameters: jobj({}),
@@ -1452,7 +1476,9 @@ test "suppresses presentation metadata only for nested composite dispatches (too
     execute_input("nested", "meta-tool", jobj({}), parent=runtime.mint_token()),
   )
   assert_eq(nested.value(), Some(jstr("")))
-  assert_eq(nested.meta(), None)
+  // 0.2.1 removed the top-level-only gate on meta: a nested composite dispatch
+  // carries the same replayable projection as a native call.
+  assert_eq(nested.meta(), Some(jobj({ "card": Json::boolean(true) })))
 }
 
 // ---- context ferrying and nested conclusions (tools.spec.ts:977, 574) ----
@@ -1464,6 +1490,8 @@ test "preserves tool-deferred, execute-wrapper, and post-execute contexts in ord
   let _ = expect_ok(
     runtime.register(
       @tools.define_tool({
+        defer_loading: false,
+        project_content: None,
         name: "composite",
         description: "composite",
         parameters: jobj({}),
@@ -1513,6 +1541,8 @@ test "carries a nested conclusion on the nested result for its composite to forw
   let _ = expect_ok(
     runtime.register(
       @tools.define_tool({
+        defer_loading: false,
+        project_content: None,
         name: "terminal-nested",
         description: "terminal-nested",
         parameters: jobj({}),
@@ -1547,6 +1577,8 @@ test "carries a nested conclusion on the nested result for its composite to forw
   let _ = expect_ok(
     runtime.register(
       @tools.define_tool({
+        defer_loading: false,
+        project_content: None,
         name: "composite",
         description: "composite",
         parameters: jobj({}),

@@ -896,7 +896,7 @@ test "inject preserves an explicitly empty plugin source (agent.spec.ts:44)" {
   (agent.driver().inject)(plugin_message("", "[unattributed]"))
   let pending = agent.inbox().next_step()
   assert_eq(pending.length(), 1)
-  assert_eq(pending[0].source, @llm.Plugin("", @llm.Undeclared))
+  assert_eq(pending[0].source, @llm.Named("", @llm.Undeclared))
 }
 
 ///|

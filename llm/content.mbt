@@ -3,6 +3,22 @@
 // Ported from deepseek-harness `packages/llm/llm/src/content.ts` (pure
 // functions only; `resolveImageAttachmentAccess` stays out — it needs the
 // attachment-store and filesystem-provider seams, a later unit).
+//
+// Deviations from the TS source, kept deliberate:
+// - The 0.2.1-rc.2 sync removed tool-result *blocks* upstream, so the image
+//   and file walks are flat: no nested-content recursion anywhere. Tool
+//   results are first-class `Tool`-role messages whose own content the walks
+//   visit like any other message's.
+// - Request projections take `Array[RequestMessage]` (upstream widened them
+//   from `Array[Message>` the same way): durable messages copy their
+//   content array when it changes, identity-free `RequestOnlyUser` inputs
+//   stay identity-free. Upstream's object-identity preservation
+//   (`projected[0]).toBe(messages[0]`)`) is a JS reference test with no
+//   MoonBit counterpart; the port compares by value (see the test header).
+// - `project_tool_updates` ports `projectToolUpdates` exactly, except that
+//   `tools` in and out is a plain array (empty means "no declarations")
+//   where upstream uses `undefined` — the sync contract fixes this; see
+//   `types.mbt` `ProjectedToolUpdates`.
 
 ///|
 /// Execution-world path model tools can use to read one normalized
@@ -76,15 +92,14 @@ pub fn file_handle_text(
 }
 
 ///|
-/// True when typed model content contains an image block, walking nested
-/// tool-result content. This is the one recursive image walk shared by every
-/// image policy, so a consumer cannot silently diverge on nesting depth.
+/// True when typed model content contains an image block. This is the one
+/// image walk shared by every image policy (capability gating, text-only
+/// serialization, compaction survey), so a consumer cannot silently diverge.
 /// Source: `content.ts` `contentHasImage`.
 pub fn content_has_image(content : Array[ContentBlock]) -> Bool {
   for block in content {
     match block {
       Image(_) => return true
-      ToolResult(result) => if content_has_image(result.content) { return true }
       _ => ()
     }
   }
@@ -92,14 +107,13 @@ pub fn content_has_image(content : Array[ContentBlock]) -> Bool {
 }
 
 ///|
-/// True when typed model content contains a file block, walking nested
-/// tool-result content on the same recursion every file policy shares.
+/// True when typed model content contains a file block. Reads current
+/// content on every call without retaining scan results.
 /// Source: `content.ts` `contentHasFile`.
 pub fn content_has_file(content : Array[ContentBlock]) -> Bool {
   for block in content {
     match block {
       File(_) => return true
-      ToolResult(result) => if content_has_file(result.content) { return true }
       _ => ()
     }
   }
@@ -107,8 +121,27 @@ pub fn content_has_file(content : Array[ContentBlock]) -> Bool {
 }
 
 ///|
-/// Visit every image occurrence of typed content in message order, including
-/// nested tool-result content. Source: `content.ts` `visitImageBlocks`.
+/// The content blocks one request message contributes, durable or
+/// request-only. Source: `content.ts` `RequestMessage.content`.
+fn request_content(message : RequestMessage) -> Array[ContentBlock] {
+  match message {
+    Durable(message) => message.content
+    RequestOnlyUser(content) => content
+  }
+}
+
+///|
+/// The conversation role one request message answers.
+fn request_role(message : RequestMessage) -> Role {
+  match message {
+    Durable(message) => message.role
+    RequestOnlyUser(_) => User
+  }
+}
+
+///|
+/// Visit every image occurrence of typed content in message order.
+/// Source: `content.ts` `visitImageBlocks`.
 fn visit_image_blocks(
   content : Array[ContentBlock],
   visit : (ImageBlock) -> Unit,
@@ -116,16 +149,15 @@ fn visit_image_blocks(
   for block in content {
     match block {
       Image(image) => visit(image)
-      ToolResult(result) => visit_image_blocks(result.content, visit)
       _ => ()
     }
   }
 }
 
 ///|
-/// Replace every file occurrence, including nested tool results, with handle
-/// text. Returns the input list unchanged when nothing differs.
-/// Source: `content.ts` `replaceFilesWithHandles`.
+/// Replace every file occurrence with handle text. Returns the input list
+/// unchanged when nothing differs. Source: `content.ts`
+/// `replaceFilesWithHandles`.
 fn replace_files_with_handles(
   blocks : Array[ContentBlock],
   resolve_path : (FileAttachmentRef) -> String?,
@@ -143,17 +175,6 @@ fn replace_files_with_handles(
         )
         next.unwrap().push(Text({ text, }))
       }
-      ToolResult(result) => {
-        let content = replace_files_with_handles(result.content, resolve_path)
-        if content != result.content {
-          if next is None {
-            next = Some(prefix(blocks, index))
-          }
-          next.unwrap().push(ToolResult({ ..result, content, }))
-        } else if next is Some(list) {
-          list.push(block)
-        }
-      }
       _ =>
         match next {
           Some(list) => list.push(block)
@@ -168,26 +189,46 @@ fn replace_files_with_handles(
 }
 
 ///|
-/// Project durable file history into deterministic handle text for every
+/// Project request file content into deterministic handle text for every
 /// model route. Unlike images, no provider receives file blocks natively, so
 /// this projection is unconditional in request assembly. Source:
 /// `content.ts` `projectFilesToText`.
 pub fn project_files_to_text(
-  messages : Array[Message],
+  messages : Array[RequestMessage],
   resolve_path : (FileAttachmentRef) -> String?,
-) -> Array[Message] {
-  if !messages.any(m => content_has_file(m.content)) {
+) -> Array[RequestMessage] {
+  if !messages.any(message => content_has_file(request_content(message))) {
     return messages
   }
   messages.map(message => {
-    let content = replace_files_with_handles(message.content, resolve_path)
-    { ..message, content, }
+    let content = replace_files_with_handles(
+      request_content(message),
+      resolve_path,
+    )
+    if content == request_content(message) {
+      message
+    } else {
+      replace_content(message, content)
+    }
   })
 }
 
 ///|
-/// Replace every offloaded occurrence, including nested tool results, with
-/// its placeholder. Source: `content.ts` `replaceOffloadedImages`.
+/// One request message with its content replaced, preserving the durable /
+/// request-only shape. Source: `content.ts` `{ ...message, content }`.
+fn replace_content(
+  message : RequestMessage,
+  content : Array[ContentBlock],
+) -> RequestMessage {
+  match message {
+    Durable(message) => Durable({ ..message, content, })
+    RequestOnlyUser(_) => RequestOnlyUser(content)
+  }
+}
+
+///|
+/// Replace every offloaded occurrence with its placeholder. Source:
+/// `content.ts` `replaceOffloadedImages`.
 fn replace_offloaded_images(
   blocks : Array[ContentBlock],
   placeholder : (ImageAttachmentRef) -> String,
@@ -204,17 +245,6 @@ fn replace_offloaded_images(
         } else if next is Some(list) {
           list.push(block)
         }
-      ToolResult(result) => {
-        let content = replace_offloaded_images(result.content, placeholder)
-        if content != result.content {
-          if next is None {
-            next = Some(prefix(blocks, index))
-          }
-          next.unwrap().push(ToolResult({ ..result, content, }))
-        } else if next is Some(list) {
-          list.push(block)
-        }
-      }
       _ =>
         match next {
           Some(list) => list.push(block)
@@ -234,18 +264,25 @@ fn replace_offloaded_images(
 /// sends the same set; only the placeholder text is route-owned. Source:
 /// `content.ts` `projectOffloadedImages`.
 pub fn project_offloaded_images(
-  messages : Array[Message],
+  messages : Array[RequestMessage],
   placeholder : (ImageAttachmentRef) -> String,
-) -> Array[Message] {
+) -> Array[RequestMessage] {
   messages.map(message => {
-    let content = replace_offloaded_images(message.content, placeholder)
-    { ..message, content, }
+    let content = replace_offloaded_images(
+      request_content(message),
+      placeholder,
+    )
+    if content == request_content(message) {
+      message
+    } else {
+      replace_content(message, content)
+    }
   })
 }
 
 ///|
-/// Replace every image occurrence, including nested tool results, with its
-/// text-only placeholder. Source: `content.ts` `replaceImagesForTextModel`.
+/// Replace every image occurrence for a text-only model with its
+/// placeholder. Source: `content.ts` `replaceImagesForTextModel`.
 fn replace_images_for_text_model(
   blocks : Array[ContentBlock],
 ) -> Array[ContentBlock] {
@@ -259,17 +296,6 @@ fn replace_images_for_text_model(
         next
         .unwrap()
         .push(Text({ text: text_only_image_text(image.attachment), }))
-      }
-      ToolResult(result) => {
-        let content = replace_images_for_text_model(result.content)
-        if content != result.content {
-          if next is None {
-            next = Some(prefix(blocks, index))
-          }
-          next.unwrap().push(ToolResult({ ..result, content, }))
-        } else if next is Some(list) {
-          list.push(block)
-        }
       }
       _ =>
         match next {
@@ -285,17 +311,21 @@ fn replace_images_for_text_model(
 }
 
 ///|
-/// Project durable image history into deterministic text for an exact
+/// Project request image content into deterministic text for an exact
 /// text-only model. Source: `content.ts` `projectImagesForTextModel`.
 pub fn project_images_for_text_model(
-  messages : Array[Message],
-) -> Array[Message] {
-  if !messages.any(m => content_has_image(m.content)) {
+  messages : Array[RequestMessage],
+) -> Array[RequestMessage] {
+  if !messages.any(message => content_has_image(request_content(message))) {
     return messages
   }
   messages.map(message => {
-    let content = replace_images_for_text_model(message.content)
-    { ..message, content, }
+    let content = replace_images_for_text_model(request_content(message))
+    if content == request_content(message) {
+      message
+    } else {
+      replace_content(message, content)
+    }
   })
 }
 
@@ -383,13 +413,13 @@ fn offloaded_image_prefix_count(
 /// carrying this count instead of offloading on its own. Source:
 /// `content.ts` `requiredImageOffload`.
 pub fn required_image_offload(
-  messages : Array[Message],
+  messages : Array[RequestMessage],
   budget : LlmImageRequestBudget,
   version_bytes : (ImageBlock) -> Int,
 ) -> Int {
   let lengths : Array[Int] = []
   for message in messages {
-    visit_image_blocks(message.content, block => {
+    visit_image_blocks(request_content(message), block => {
       if !block.offloaded {
         let bytes = version_bytes(block)
         let represented = match budget.representation {
@@ -442,5 +472,192 @@ fn image_attachment_extension(media_type : ImageMediaType) -> String {
     Jpeg => ".jpg"
     Webp => ".webp"
     Gif => ".gif"
+  }
+}
+
+///|
+/// History without developer messages; routes that cannot read tool updates
+/// receive none. Source: `content.ts` `withoutDeveloperMessages`.
+fn without_developer_messages(
+  messages : Array[RequestMessage],
+) -> Array[RequestMessage] {
+  if !messages.any(message => request_role(message) is Developer) {
+    return messages
+  }
+  messages.filter(message => !(request_role(message) is Developer))
+}
+
+///|
+/// Index of the declaration named `name`, when present.
+fn declaration_index(declarations : Array[ToolSchema], name : String) -> Int? {
+  for index, tool in declarations {
+    if tool.name == name {
+      return Some(index)
+    }
+  }
+  None
+}
+
+///|
+/// Provider declarations from session-folded history without changing logged
+/// active tools. Later additions activate their definitions at their recorded
+/// position. Removal blocks disable tools without discarding their historical
+/// definitions on in-history routes; addition-only routes must omit inactive
+/// tools because they cannot deactivate through history.
+/// Source: `content.ts` `toolDeclarations`.
+fn tool_declarations(
+  tools : Array[ToolSchema],
+  mode : ToolUpdate,
+  history : ToolHistory,
+) -> Array[ToolSchema] {
+  let declarations : Array[ToolSchema] = []
+  for tool in history.tools {
+    declarations.push(tool)
+  }
+  for update in history.updates {
+    for tool in update.additions {
+      if declaration_index(declarations, tool.name) is None {
+        // Later additions activate these definitions at their recorded position.
+        declarations.push({ ..tool, defer_loading: true, })
+      }
+    }
+  }
+  match mode {
+    ToolUpdate::InHistory => declarations
+    ToolUpdate::AdditionOnly =>
+      declarations.filter(tool => tools.any(active => active.name == tool.name))
+  }
+}
+
+///|
+/// Construct provider declarations from session-folded history without
+/// changing logged active tools. Unsupported routes and incomplete history
+/// use current declarations without developer updates. Explicitly deferred
+/// baseline tools become available only after their first retained addition.
+///
+/// - `messages`: complete request inputs, or the prefix selected for an
+///   auxiliary call.
+/// - `tools`: currently active tool schemas; empty means the request declares
+///   no tools.
+/// - `tool_update`: the resolved route's update mode; `None` is an
+///   unsupported route.
+/// - `history`: immutable state folded from committed headers and developer
+///   messages.
+///
+/// Returns provider declarations and the corresponding filtered history.
+/// Source: `content.ts` `projectToolUpdates`.
+pub fn project_tool_updates(
+  messages : Array[RequestMessage],
+  tools : Array[ToolSchema],
+  tool_update : ToolUpdate?,
+  history? : ToolHistory? = None,
+) -> ProjectedToolUpdates {
+  match tool_update {
+    None => {
+      // Unsupported routes need immediately available tools and no update messages.
+      let immediate = if tools.any(tool => tool.defer_loading) {
+        tools.map(tool => { ..tool, defer_loading: false, })
+      } else {
+        tools
+      }
+      { messages: without_developer_messages(messages), tools: immediate, }
+    }
+    Some(mode) =>
+      match history {
+        None =>
+          // Current schemas alone cannot resolve definitions referenced by
+          // past updates.
+          { messages: without_developer_messages(messages), tools, }
+        Some(history) => {
+          let developer_ids : Array[MessageId] = []
+          for message in messages {
+            match message {
+              Durable(durable) =>
+                if durable.role is Developer {
+                  developer_ids.push(durable.id)
+                }
+              RequestOnlyUser(_) => ()
+            }
+          }
+          if history.updates.any(update => {
+              !developer_ids.contains(update.message_id)
+            }) {
+            // An auxiliary prefix may omit updates needed to activate
+            // historical declarations.
+            return { messages: without_developer_messages(messages), tools, }
+          }
+          let declarations = tool_declarations(tools, mode, history)
+          let update_ids = history.updates.map(update => update.message_id)
+          // Deferred baseline tools still need their first addition to
+          // become available.
+          let mut offered : Array[String] = []
+          for tool in history.tools {
+            if !tool.defer_loading {
+              offered.push(tool.name)
+            }
+          }
+          let projected : Array[RequestMessage] = []
+          let mut changed = false
+          for message in messages {
+            let durable = match message {
+              Durable(durable) => durable
+              RequestOnlyUser(_) => {
+                projected.push(message)
+                continue
+              }
+            }
+            if !(durable.role is Developer) {
+              projected.push(message)
+              continue
+            }
+            // Earlier declaration series do not govern the current tool set.
+            if !update_ids.contains(durable.id) {
+              changed = true
+              continue
+            }
+            let content : Array[ContentBlock] = []
+            for block in durable.content {
+              match block {
+                ToolAddition(name) =>
+                  // Only declared tools that are not already available need activation.
+                  if declaration_index(declarations, name) is Some(_) &&
+                    !offered.contains(name) {
+                    offered.push(name)
+                    content.push(block)
+                  }
+                ToolRemoval(name) =>
+                  // Addition-only routes cannot deactivate a tool through history.
+                  match mode {
+                    ToolUpdate::InHistory =>
+                      if offered.contains(name) {
+                        offered = offered.filter(existing => existing != name)
+                        content.push(block)
+                      }
+                    ToolUpdate::AdditionOnly => ()
+                  }
+                _ => content.push(block)
+              }
+            }
+            if content.length() == 0 {
+              changed = true
+              continue
+            }
+            if content.length() == durable.content.length() {
+              projected.push(message)
+            } else {
+              changed = true
+              projected.push(Durable({ ..durable, content, }))
+            }
+          }
+          {
+            messages: if changed {
+              projected
+            } else {
+              messages
+            },
+            tools: declarations,
+          }
+        }
+      }
   }
 }

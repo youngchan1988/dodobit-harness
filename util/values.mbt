@@ -1,8 +1,20 @@
 // Duplicate-install-safe JSON and immutable-value helpers.
 //
-// Ported from deepseek-harness `packages/util/values/src/index.ts` (306 lines).
+// Ported from deepseek-harness `packages/util/values/src/index.ts` (308 lines,
+// 0.2.1-rc.2).
 //
 // Deviations from the TS source, all deliberate:
+// - The 0.2.1 `hasIntrinsicConstructor` rewrite (`index.ts:17-30`) is a
+//   JavaScript realm check: it compares `Function.prototype.toString` output
+//   against the running engine's native constructor representation. MoonBit
+//   has no realms, native-code constructors, or `Function.prototype.toString`
+//   introspection, so there is no counterpart to port; the port's typed `Json`
+//   never carries foreign-realm values in the first place. The helper's only
+//   callers are the `isJsonValue`/`snapshotJsonValue` plain-object and
+//   array-prototype recognizers, whose JS motivation is recorded below.
+// - The `export { PartialArguments, type LengthReadOptions }` re-export
+//   (`index.ts:307-308`) needs no code here: the port lives in the same
+//   package as `partial_json.mbt`, so both names are already `@util` members.
 // - `JsonValue` is the built-in `Json` rather than a port-local enum. The port
 //   already meets `Json` at every JSON boundary (see `llm/types.mbt`
 //   `ToolSchema.parameters`), so a second JSON type would force a conversion at

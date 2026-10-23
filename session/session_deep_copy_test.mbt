@@ -27,6 +27,7 @@ fn rich_request_header() -> @session.EpochHeader {
         name: "bash",
         description: "run a command",
         parameters: Json::object({ "type": Json::string("object") }),
+        defer_loading: false,
       },
     ]),
   }
@@ -166,7 +167,7 @@ test "keeps the seeded route, tool schema, context, and tool meta readable (inde
 }
 
 ///|
-test "rejects a system/message whose source is not a plugin (index.ts:356)" {
+test "rejects a system/message whose source is not the system-prompt producer (index.ts:356)" {
   let message = @llm.create_message(
     id=@llm.message_id("m"),
     role=@llm.System,
@@ -184,7 +185,7 @@ test "rejects a system/message whose source is not a plugin (index.ts:356)" {
     rejection(() => {
       let _ = seeded_session("system-model-source", seed)
     }),
-    "seed system/message at index 0 message must have plugin source",
+    "seed system/message at index 0 message must have system-prompt source",
   )
 }
 
@@ -194,7 +195,7 @@ test "rejects an assistant/message whose source is not a model (index.ts:364)" {
     id=@llm.message_id("m"),
     role=@llm.Assistant,
     content=[text("x")],
-    source=@llm.Plugin("p", @llm.Undeclared),
+    source=@llm.Named("p", @llm.Undeclared),
   )
   let seed = [
     event(
@@ -220,17 +221,11 @@ test "rejects an assistant/message whose source is not a model (index.ts:364)" {
 
 ///|
 test "rejects a tool/result whose source carries an empty call id (index.ts:370)" {
-  let message = @llm.create_user_message(
-    id=@llm.message_id("m"),
-    content=[
-      @llm.ToolResult({
-        tool_call_id: @llm.tool_call_id(""),
-        content: [text("r")],
-        is_error: false,
-      }),
-    ],
-    source=@llm.Tool(@llm.tool_call_id("")),
-  )
+  let message = @llm.create_tool_result_message(id=@llm.message_id("m"), input={
+    call_id: @llm.tool_call_id(""),
+    content: [text("r")],
+    is_error: false,
+  })
   let seed = [
     event(
       0,
@@ -253,10 +248,10 @@ test "rejects a tool/result whose source carries an empty call id (index.ts:370)
 }
 
 ///|
-test "rejects a tool/result whose content is not exactly one tool-result block (index.ts:377)" {
+test "rejects a tool/result whose message is not a tool-role message (index.ts:398)" {
   let message = @llm.create_user_message(
     id=@llm.message_id("m"),
-    content=[text("first"), text("second")],
+    content=[text("result")],
     source=@llm.Tool(@llm.tool_call_id("call")),
   )
   let seed = [
@@ -276,7 +271,7 @@ test "rejects a tool/result whose content is not exactly one tool-result block (
     rejection(() => {
       let _ = seeded_session("tool-two-blocks", seed)
     }),
-    "seed tool/result at index 0 message must contain one tool-result block",
+    "seed tool/result at index 0 message must have role \"tool\"",
   )
 }
 

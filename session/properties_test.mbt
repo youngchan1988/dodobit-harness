@@ -281,7 +281,7 @@ fn expected_roles(events : Array[Appendable]) -> Array[@llm.Role] {
         if data.message.content.length() > 0 {
           roles.push(@llm.Assistant)
         }
-      @session.ToolResult(_) => roles.push(@llm.User)
+      @session.ToolResult(_) => roles.push(@llm.Tool)
       _ => ()
     }
   }
@@ -310,7 +310,7 @@ test "derives one message per message-producing event, in order (index.ts:841)" 
     @llm.User,
     @llm.Assistant,
     @llm.Assistant,
-    @llm.User,
-    @llm.User,
+    @llm.Tool,
+    @llm.Tool,
   ])
 }

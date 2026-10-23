@@ -61,7 +61,7 @@ test "keeps fork lineage outside the logical header integer fields (sequence-typ
     agent_preset: None,
   }
   assert_true(header.is_seeded)
-  assert_eq(header.version, 3)
+  assert_eq(header.version, @session.SESSION_FORMAT_VERSION)
   assert_eq(header.parent_session, Some(@session.session_id("source")))
   assert_eq(header.created_at, 1)
 }
@@ -126,12 +126,34 @@ test "carries turn-end reasons including the imported legacy cause (types.ts:200
     @session.Aborted(@session.TurnEndCancelCause::Cause(@session.User)),
   )
   assert_eq(@session.MaxTokens, @session.MaxTokens)
-  assert_eq(@session.Interrupted, @session.Interrupted)
+  assert_eq(
+    @session.TurnEndReason::Interrupted,
+    @session.TurnEndReason::Interrupted,
+  )
 }
 
 ///|
 test "records the released session format version (types.ts:88)" {
-  assert_eq(@session.SESSION_FORMAT_VERSION, 3)
+  assert_eq(@session.SESSION_FORMAT_VERSION, 4)
+}
+
+///|
+/// `ToolSchema.deferLoading?: true` is written only when the tool defers, so a
+/// request header's canonical schema text omits it for every ordinary tool and
+/// still tells a deferred declaration apart.
+test "compares tool schemas on the optional deferLoading flag (request-header.ts:33)" {
+  let eager : @llm.ToolSchema = {
+    defer_loading: false,
+    name: "fetch",
+    description: "fetch",
+    parameters: Json::object({}),
+  }
+  let deferred : @llm.ToolSchema = { ..eager, defer_loading: true, }
+  // Same name, description and parameters: only the flag differs.
+  assert_false(@session.same_tool_schema(eager, deferred))
+  assert_false(@session.same_tool_schema(deferred, eager))
+  assert_true(@session.same_tool_schema(eager, { ..eager, }))
+  assert_true(@session.same_tool_schema(deferred, { ..deferred, }))
 }
 
 ///|
@@ -147,7 +169,7 @@ fn every_event_data() -> Array[@session.SessionEventData] {
     @session.SystemMessage({
       turn: 1,
       step: 1,
-      message: system_message("m", "s", "plugin"),
+      message: system_message("m", "s"),
     }),
     @session.AssistantMessage({
       turn: 1,

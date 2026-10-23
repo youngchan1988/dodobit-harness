@@ -53,6 +53,7 @@ test "rejects tool parameters that are not lossless JSON (index.ts:590)" {
   let _ = prompt.tools(
     schemas_of([
       {
+        defer_loading: false,
         name: "bad",
         description: "bad",
         parameters: Json::number(@double.infinity),

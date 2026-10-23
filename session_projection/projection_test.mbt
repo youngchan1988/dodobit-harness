@@ -12,7 +12,7 @@
 //   MoonBit `Int`, so the `1.5` clause has no subject and the spec's
 //   `Number.isSafeInteger` guard reduces to the `>= 0` guard the port keeps.
 // * "fails loud when a unit view violates its own schema"
-//   (`registry.spec.ts:760`) ports the schema-violation half. The spec builds
+//   (`registry.spec.ts:776`) ports the schema-violation half. The spec builds
 //   that violation out of an async view (a `Promise`), which a `Json`-returning
 //   view cannot produce; the port uses a view whose JSON does not match its
 //   declared schema, which is the same boundary rejecting a different instance
@@ -656,7 +656,30 @@ test "removes registrations and change listeners when their owning context unloa
 }
 
 ///|
-test "snapshot serves client views and excludes host-only state (registry.spec.ts:528)" {
+test "keeps a yielded registration live until the composite finishes using it (registry.spec.ts:528-543)" {
+  let (ctx, registry, store) = mount()
+  let session = create_session(store)
+  let observed : Ref[Json?] = { val: None, }
+  // The spec mounts a plugin whose effect yields the registration's disposer
+  // and then a reader of the still-live state, and disposes the plugin fiber.
+  // The port's Disposable is synchronous (`cordis/context.mbt`, `() -> Unit`),
+  // so the same lifetime is proven synchronously: the composite effect runs
+  // its disposers in reverse order, the reader before the registration.
+  let dispose = ctx.effect(fn(scope) {
+    let registration = register_unit(registry, marks_unit())
+    scope.push(registration)
+    scope.push(fn() {
+      observed.val = Some(state_at(registry, session, "test/marks"))
+    })
+  })
+  let _ = append_mark(session, ["live"])
+  dispose()
+  assert_eq(observed.val, Some(marks(["live"])))
+  assert_eq(state_of(registry, session, "test/marks"), None)
+}
+
+///|
+test "snapshot serves client views and excludes host-only state (registry.spec.ts:544)" {
   let (_ctx, registry, store) = mount()
   let session = create_session(store)
   install(registry, marks_unit())
@@ -670,7 +693,7 @@ test "snapshot serves client views and excludes host-only state (registry.spec.t
 }
 
 ///|
-test "checkpoints every persisted unit with its stateVersion and per-cell watermark (registry.spec.ts:540)" {
+test "checkpoints every persisted unit with its stateVersion and per-cell watermark (registry.spec.ts:556)" {
   let (_ctx, registry, store) = mount()
   let session = create_session(store)
   install(registry, marks_unit())
@@ -694,7 +717,7 @@ test "checkpoints every persisted unit with its stateVersion and per-cell waterm
 }
 
 ///|
-test "checkpoint states are detached clones — mutating them cannot corrupt the watermark cache (registry.spec.ts:553)" {
+test "checkpoint states are detached clones — mutating them cannot corrupt the watermark cache (registry.spec.ts:569)" {
   let (_ctx, registry, store) = mount()
   let session = create_session(store)
   install(registry, marks_unit())
@@ -722,7 +745,7 @@ test "checkpoint states are detached clones — mutating them cannot corrupt the
 }
 
 ///|
-test "restoreFloor anchors one below the lowest usable watermark and at 0 for missing or mismatched rows (registry.spec.ts:566)" {
+test "restoreFloor anchors one below the lowest usable watermark and at 0 for missing or mismatched rows (registry.spec.ts:582)" {
   let (_ctx, registry, _store) = mount()
   assert_true(registry.restore_floor(checkpoint([])) is None)
   install(registry, marks_unit())
@@ -762,7 +785,7 @@ test "restoreFloor anchors one below the lowest usable watermark and at 0 for mi
 }
 
 ///|
-test "restore folds the tail past each usable row and refolds from init on version mismatch (registry.spec.ts:590)" {
+test "restore folds the tail past each usable row and refolds from init on version mismatch (registry.spec.ts:606)" {
   let (_ctx, registry, _store) = mount()
   install(registry, marks_unit())
   install(registry, count_unit())
@@ -819,7 +842,7 @@ test "restore folds the tail past each usable row and refolds from init on versi
 }
 
 ///|
-test "restore over a suffix folds only past each row watermark and serves an exact empty-tail cut (registry.spec.ts:624)" {
+test "restore over a suffix folds only past each row watermark and serves an exact empty-tail cut (registry.spec.ts:640)" {
   let (_ctx, registry, _store) = mount()
   install(registry, marks_unit())
   install(registry, count_unit())
@@ -862,7 +885,7 @@ test "restore over a suffix folds only past each row watermark and serves an exa
 }
 
 ///|
-test "viewCheckpoint serves version-matching rows without any log and skips mismatched keys (registry.spec.ts:660)" {
+test "viewCheckpoint serves version-matching rows without any log and skips mismatched keys (registry.spec.ts:676)" {
   let (_ctx, registry, _store) = mount()
   install(registry, marks_unit())
   install(registry, count_unit())
@@ -882,7 +905,7 @@ test "viewCheckpoint serves version-matching rows without any log and skips mism
 }
 
 ///|
-test "viewCheckpoint and restore exclude host-only state while retaining its checkpoint (registry.spec.ts:673)" {
+test "viewCheckpoint and restore exclude host-only state while retaining its checkpoint (registry.spec.ts:689)" {
   let (_ctx, registry, _store) = mount()
   install(registry, marks_unit())
   install(registry, count_unit())
@@ -899,7 +922,7 @@ test "viewCheckpoint and restore exclude host-only state while retaining its che
 }
 
 ///|
-test "rejects version-matching rows whose state no longer matches the registered schema (registry.spec.ts:698)" {
+test "rejects version-matching rows whose state no longer matches the registered schema (registry.spec.ts:714)" {
   let (_ctx, registry, _store) = mount()
   install(registry, marks_unit())
   let drifted = checkpoint([
@@ -918,7 +941,7 @@ test "rejects version-matching rows whose state no longer matches the registered
 }
 
 ///|
-test "restore rejects a row claiming events past the supplied log end (shrunk log ⇒ re-read) (registry.spec.ts:715)" {
+test "restore rejects a row claiming events past the supplied log end (shrunk log ⇒ re-read) (registry.spec.ts:731)" {
   let (_ctx, registry, _store) = mount()
   install(registry, count_unit())
   let rows = checkpoint([("test/count", row(1, 9, jnum(10.0)))])
@@ -949,7 +972,7 @@ test "restore rejects a row claiming events past the supplied log end (shrunk lo
 }
 
 ///|
-test "fails loud when a unit view violates its own schema (registry.spec.ts:760)" {
+test "fails loud when a unit view violates its own schema (registry.spec.ts:776)" {
   let (_ctx, registry, store) = mount()
   let session = create_session(store)
   install(

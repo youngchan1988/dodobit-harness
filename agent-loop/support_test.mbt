@@ -41,7 +41,7 @@ fn plugin_message(plugin : String, text : String) -> @llm.Message {
   @llm.create_user_message(
     id=support_ids(),
     content=[@llm.Text({ text, })],
-    source=@llm.Plugin(plugin, @llm.Undeclared),
+    source=@llm.Named(plugin, @llm.Undeclared),
   )
 }
 
@@ -73,8 +73,10 @@ fn roles(messages : Array[@llm.Message]) -> Array[String] {
     names.push(
       match message.role {
         System => "system"
+        Developer => "developer"
         User => "user"
         Assistant => "assistant"
+        Tool => "tool"
       },
     )
   }

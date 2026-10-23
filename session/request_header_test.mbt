@@ -19,6 +19,7 @@ fn tool(name : String, description? : String = "d") -> @llm.ToolSchema {
     name,
     description,
     parameters: Json::object({ "type": Json::string("object") }),
+    defer_loading: false,
   }
 }
 

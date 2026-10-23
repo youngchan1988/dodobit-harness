@@ -45,6 +45,30 @@
 //   not the structural equality `derive` would emit. Both are written out by
 //   hand below. `SessionEventData` and `ToolResultData` carry a raw
 //   `@util.JsonValue` for the same reason, so their `Debug` is hand-written too.
+//
+// Deviations introduced by the 0.2.1-rc.2 sync, all deliberate:
+// - `EpochHeader.system` is retired upstream as `system?: never`
+//   (`types.ts:248`): a field whose only admitted value is ABSENT. A closed
+//   struct without the field admits exactly the same values, so the retirement
+//   is a compile-time fact here and the seed boundary's "must omit
+//   header.system" rejection (`canonical-envelopes.spec.ts:71`) has no typed
+//   counterpart — a raw JSON header carrying the key cannot be constructed.
+// - `PluginRecordMap` is upstream's merge-extensible payload interface: packages
+//   augment it with their `plugin:` record names and the writer types the
+//   payload as `PluginRecordMap[K]`. Module augmentation has no MoonBit
+//   counterpart, so the port declares no per-name payload types at all: every
+//   record payload is `Json`, and the owner validates what it reads back —
+//   which is upstream's own rule ("Stored records still require owner
+//   validation", `types.ts` `PluginRecord`). The type-test half of
+//   `plugin-records.type-test.ts` therefore has no runtime cases and is
+//   declared in the test-file header.
+// - `SessionEventData::DeveloperMessage` closes the new
+//   `'developer/message': { turn, step, message, headerSeq? }` map member. Its
+//   `header_seq` is a typed `SessionSeq?`; the TS "required exactly when
+//   additions are present" rule is value-level and lives in `surface.mbt`'s
+//   `validate_session_event_data`, next to the TS check.
+// - `SESSION_FORMAT_VERSION` is 4. The new bump rule (reader-compatibility
+//   review, `types.ts:75-88`) is summarized at the constant.
 
 ///|
 /// Identifies one session in the store (and its persistence artifacts).
@@ -160,14 +184,18 @@ pub type OptionalSessionSeq = SessionSeq?
 /// comment states is a property of the version constant, not of this stage, so
 /// the port keeps the value and the summary:
 ///
-/// The version is a single monotonic integer with no major/minor split. A bump
-/// is decided by what the WRITER emits, never by what a newer reader can accept:
-/// bump exactly when an older runtime could no longer handle a new log with full
-/// semantic correctness. Only structural changes reach that bar (the header
-/// shape, the event envelope, core event semantics, or the surface mechanism).
-/// Adding an ordinary event type does not bump — the per-event `ignorable` guard
-/// covers vocabulary growth instead. When in doubt, bump.
-pub const SESSION_FORMAT_VERSION : Int = 3
+/// The version is a single monotonic integer with no major/minor split. Retain
+/// it when older readers resume correctly, preserve safely ignorable records,
+/// or refuse required features before execution, mutation, or tail repair.
+/// New readers must preserve historical meanings, including logs mixing old
+/// and new record representations. Bump when an existing discriminator cannot
+/// prevent unsafe interpretation; a structural difference alone is
+/// insufficient. Unknown fields and values require evidence of the released
+/// reader's actual admission behavior. The per-event `ignorable` marker
+/// governs unknown event types, not arbitrary nested payload changes.
+/// Same-version readers retain earlier representations: the adjacent migration
+/// chain does not run when stored and current versions match.
+pub const SESSION_FORMAT_VERSION : Int = 4
 
 ///|
 /// Coarse product classification for a session created as a subagent child.
@@ -237,8 +265,8 @@ pub(all) struct CreateSessionOptions {
   /// Initial replay or fork history supplied at construction.
   seed : Array[SessionEvent]?
   /// Exact fork-inherited prefix length when `meta.isSeeded` is true. The
-  /// constructor seed is exactly this inherited prefix; the constructor appends
-  /// the child-owned tagged marker at the cut.
+  /// constructor appends the child-owned tagged marker at the cut unless the
+  /// seed already includes it followed by child-owned fork closers.
   inherited_event_count : SessionLogOffset?
   /// Storage metadata read once before publication. `isSeeded` marks fork
   /// lineage; supplying replay history alone does not make it inherited.
@@ -320,6 +348,11 @@ pub(all) enum TurnEndReason {
   /// A crash-orphaned turn was closed after the fact. The loop never emits this
   /// marker live, and the events recorded before the crash remain intact.
   Interrupted
+  /// Fork-seed construction closed a turn that was still open at the fork
+  /// boundary in the source session. Only fork seeds carry this marker — the
+  /// loop never emits it — and the source events before the boundary remain
+  /// intact in the child.
+  Forked
 } derive(Eq, Debug)
 
 ///|
@@ -327,6 +360,13 @@ pub(all) enum TurnEndReason {
 /// Source: `types.ts:232` `EpochHeader`. The system prompt is derived history —
 /// surface node 0, a `system/message` event. The latest full `request/header`
 /// snapshot reconstructs the header; canonical empty optional fields are absent.
+///
+/// Upstream retires the request-text field as `system?: never`
+/// (`types.ts:248`, `@persistenceReserved`): system prompts belong to
+/// `system/message` events. The retirement needs no field here — a closed
+/// struct without `system` admits exactly the values the `never`-typed field
+/// admits (absent only), so the seed boundary's "must omit header.system"
+/// rejection is a compile-time fact in this port (see the file header).
 pub(all) struct EpochHeader {
   /// The conversation's call configuration.
   config : @llm.LlmCallConfig
@@ -345,11 +385,17 @@ pub(all) struct EpochHeader {
 /// order. `@util.deep_equal_json` is the port of `isDeepStrictEqual`, which is
 /// deliberately a different relation.
 fn tool_schema_json(schema : @llm.ToolSchema) -> Json {
-  Json::object({
-    "name": Json::string(schema.name),
-    "description": Json::string(schema.description),
-    "parameters": schema.parameters,
-  })
+  let fields : Map[String, Json] = Map([])
+  fields["name"] = Json::string(schema.name)
+  fields["description"] = Json::string(schema.description)
+  fields["parameters"] = schema.parameters
+  // Upstream's `ToolSchema.deferLoading?: true` is absent (not `false`) when a
+  // tool does not defer, so `JSON.stringify` emits the key only for `true`.
+  // Appending it last also matches the key order `schemaOf` builds.
+  if schema.defer_loading {
+    fields["deferLoading"] = Json::boolean(true)
+  }
+  Json::object(fields)
 }
 
 ///|
@@ -459,8 +505,7 @@ pub(all) enum RequestHeaderReason {
   /// A loop instance's first request over a log that already has header events
   /// (process restart, fork seed).
   Resume
-  /// A later request used a different header, with `starts_series` preserving a
-  /// coincident series boundary.
+  /// A later request used a different header.
   Change
   /// An unchanged header began an explicitly distinct message series or followed
   /// a surface replacement.
@@ -499,11 +544,24 @@ pub(all) struct StepData {
 } derive(Eq, Debug)
 
 ///|
-/// Payload of `system/message`. Source: `types.ts:310`.
+/// Payload of `system/message`. Source: `types.ts:318`.
 pub(all) struct SystemMessageData {
   turn : Int
   step : Int
   message : @llm.Message
+} derive(Eq, Debug)
+
+///|
+/// Payload of `developer/message`: an incremental agent session change admitted
+/// at the named turn and step. Source: `types.ts:311`.
+pub(all) struct DeveloperMessageData {
+  turn : Int
+  step : Int
+  message : @llm.Message
+  /// Earlier `request/header` defining every tool addition; required exactly
+  /// when additions are present (`surface.mbt`'s `validate_session_event_data`
+  /// enforces the pairing, which is where the TS enforces it too).
+  header_seq : SessionSeq?
 } derive(Eq, Debug)
 
 ///|
@@ -553,7 +611,7 @@ pub(all) struct ToolResultData {
   turn : Int
   step : Int
   message : @llm.Message
-  /// Allowed only when the tool-result block has `is_error` set; see
+  /// Allowed only when the message has `is_error` set; see
   /// `validate_session_event_data`.
   error : ToolErrorInfo?
   /// Opaque to the core (the producing tool owns its shape and reads it back in
@@ -581,7 +639,8 @@ pub impl Debug for ToolResultData with fn to_repr(self) {
 pub(all) struct RequestHeaderData {
   header : EpochHeader
   reason : RequestHeaderReason
-  /// A changed header also begins a distinct model-message series.
+  /// This request begins a distinct model-message series, independently of the
+  /// header reason.
   starts_series : Bool
 } derive(Eq, Debug)
 
@@ -668,6 +727,8 @@ pub(all) enum SessionEventData {
   UserMessage(@llm.Message)
   /// The rendered system prompt on the model-visible surface.
   SystemMessage(SystemMessageData)
+  /// An incremental agent session change admitted at the named turn and step.
+  DeveloperMessage(DeveloperMessageData)
   /// Assembled assistant message for one step (derived history uses this).
   AssistantMessage(AssistantMessageData)
   /// One model attempt that committed no surface message.
@@ -708,6 +769,7 @@ pub impl Debug for SessionEventData with fn to_repr(self) {
     StepEnd(data) => variant("StepEnd", Repr(data))
     UserMessage(message) => variant("UserMessage", Repr(message))
     SystemMessage(data) => variant("SystemMessage", Repr(data))
+    DeveloperMessage(data) => variant("DeveloperMessage", Repr(data))
     AssistantMessage(data) => variant("AssistantMessage", Repr(data))
     AssistantAttempt(data) => variant("AssistantAttempt", Repr(data))
     ToolCall(data) => variant("ToolCall", Repr(data))
@@ -782,6 +844,7 @@ pub fn SessionEvent::event_type(self : SessionEvent) -> String {
     StepEnd(_) => "step/end"
     UserMessage(_) => "user/message"
     SystemMessage(_) => "system/message"
+    DeveloperMessage(_) => "developer/message"
     AssistantMessage(_) => "assistant/message"
     AssistantAttempt(_) => "assistant/attempt"
     ToolCall(_) => "tool/call"
@@ -800,8 +863,11 @@ pub fn SessionEvent::event_type(self : SessionEvent) -> String {
 /// Source: `types.ts:417` `SurfaceEventType`.
 pub fn is_surface_event_type(type_name : String) -> Bool {
   match type_name {
-    "system/message" | "user/message" | "assistant/message" | "tool/result" =>
-      true
+    "system/message"
+    | "developer/message"
+    | "user/message"
+    | "assistant/message"
+    | "tool/result" => true
     _ => false
   }
 }
@@ -817,8 +883,52 @@ pub fn SessionEvent::is_surface_event(self : SessionEvent) -> Bool {
 ///|
 /// Detail carried by the `session/not-found` remote error, produced by every
 /// layer that resolves a `SessionId`.
-/// Source: `types.ts:495` — a `declare module` augmentation of the typert
+/// Source: `types.ts:556` — a `declare module` augmentation of the typert
 /// protocol's remote-error map, which has no runtime form.
 pub(all) struct SessionNotFoundDetail {
   session_id : SessionId
+} derive(Eq, Debug)
+
+///|
+/// Event type of an experimental plugin record: `plugin:` followed by
+/// slash-separated segments of lowercase letters, digits, `.`, `_`, and `-`,
+/// each segment starting with a letter or digit. A record type is never a
+/// `SessionEventMap` member.
+/// Source: `types.ts:519` `PluginRecordType`.
+///
+/// TS spells this as a template-literal type; the port carries the validated
+/// name as a plain `String`, admitted by the `is_plugin_record_type` grammar
+/// check in `session.mbt` — the check is runtime there exactly as upstream's
+/// `PLUGIN_RECORD_TYPE` regex is, because a restored log can hold a record
+/// whose name no current build declares.
+pub type PluginRecordType = String
+
+///|
+/// Payloads written by experimental packages, keyed by their `plugin:` record
+/// names. Source: `types.ts:527` `PluginRecordMap`.
+///
+/// Upstream types this as a merge-extensible interface that packages augment
+/// with one field per record name, so `appendPluginRecord` can type each
+/// payload. Module augmentation has no MoonBit counterpart (see the file
+/// header), so the alias names the intent — every record payload is JSON, and
+/// the record's owner validates what it reads back, which is upstream's own
+/// rule for stored records.
+pub type PluginRecordMap = Json
+
+///|
+/// One committed experimental plugin record, read from the log by
+/// `Session::plugin_record_of`. The record's owner validates `data` before
+/// use, because a restored record carries whatever JSON an earlier build of
+/// its owner wrote, or a V3 event that a format migration renamed into the
+/// `plugin:` namespace held.
+/// Source: `types.ts:536` `PluginRecord`.
+pub(all) struct PluginRecord {
+  /// The record type, chosen by the owning plugin.
+  record_type : PluginRecordType
+  /// The record's position in the Session log.
+  seq : SessionSeq
+  /// Unix epoch milliseconds at append.
+  time : Int64
+  /// The JSON payload as committed.
+  data : Json
 } derive(Eq, Debug)

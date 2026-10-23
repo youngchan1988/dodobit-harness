@@ -1,7 +1,28 @@
 // Blackbox tests for the llm message vocabulary.
 // Behavior cases mirror the TS originals:
-// - `packages/llm/llm/tests/content.spec.ts`
+// - `packages/llm/llm/tests/content.spec.ts` (including the
+//   `projectToolUpdates` suite added by the 0.2.1-rc.2 sync)
 // - `packages/llm/llm/tests/message.spec.ts`
+//
+// Cases that cannot exist in MoonBit, declared here rather than silently
+// skipped:
+// - Every `Object.isFrozen` / deep-freeze assertion (`message.spec.ts`,
+//   `content.spec.ts`): MoonBit structs are immutably shaped and constructors
+//   copy the caller's content array, so freeze state is not observable. The
+//   port asserts the observable remainder: value equality and the copy
+//   (constructor-time mutation cases).
+// - Object-identity assertions (`toBe`, e.g. `projected[0]).toBe(messages[0]`)`,
+//   `projected.tools).toBe(tools)`): JS reference identity has no MoonBit
+//   counterpart; the port asserts value equality, which is the strongest
+//   remaining claim (`content.mbt` header).
+// - `tests/service.spec.ts` tool-update / tool-history dispatch cases and the
+//   `ConfigureCall` preparation cases: they drive `LlmRuntime`, which the
+//   port deliberately does not build (the agent loop talks to a host-supplied
+//   `LlmSeam`). The behavior those cases check is projection behavior, covered
+//   here by the `project_tool_updates` unit cases; the configuration-function
+//   composition contract is covered in `call_config_test.mbt`.
+// - `expectTypeOf` type-level assertions (`message.spec.ts`): TypeScript
+//   typing facts, not runtime behavior.
 
 ///|
 fn image_ref(bytes : Int) -> @llm.ImageAttachmentRef {
@@ -21,8 +42,9 @@ fn image_block(bytes : Int, offloaded? : Bool = false) -> @llm.ContentBlock {
 }
 
 ///|
+/// The stand-in for the specs' producer-declared `{ kind: 'test' }` source.
 fn plugin_source() -> @llm.MessageSource {
-  @llm.Plugin("test", @llm.Undeclared)
+  @llm.Named("test", @llm.Undeclared)
 }
 
 ///|
@@ -35,39 +57,63 @@ fn user_message(content : Array[@llm.ContentBlock]) -> @llm.Message {
 }
 
 ///|
+fn prompt_message() -> @llm.Message {
+  user_message([@llm.Text({ text: "hi", })])
+}
+
+///|
+fn developer_message(
+  id : String,
+  content : Array[@llm.ContentBlock],
+) -> @llm.Message {
+  @llm.create_developer_message(
+    id=@llm.message_id(id),
+    content~,
+    source=plugin_source(),
+  )
+}
+
+///|
+fn tool_message(content : Array[@llm.ContentBlock]) -> @llm.Message {
+  @llm.create_tool_result_message(id=@llm.message_id("t"), input={
+    call_id: @llm.tool_call_id("shot"),
+    content,
+    is_error: false,
+  })
+}
+
+///|
 fn file_ref() -> @llm.FileAttachmentRef {
   { attachment_id: "sha256:bbbbbbbbbbbb", name: "notes.txt", bytes: 3, }
 }
 
 ///|
-test "required_image_offload visits image occurrences at every tool-result depth in message order" {
+/// The durable message inside one request message, or a loud failure.
+fn durable_of(message : @llm.RequestMessage) -> @llm.Message {
+  match message {
+    @llm.Durable(durable) => durable
+    @llm.RequestOnlyUser(_) => abort("expected a durable request message")
+  }
+}
+
+///|
+fn file_block(name : String) -> @llm.ContentBlock {
+  @llm.File({
+    attachment: { attachment_id: "sha256:cccccccccccc", name, bytes: 3, },
+  })
+}
+
+///|
+test "required_image_offload visits image occurrences in user and tool messages in message order (content.spec.ts:41)" {
   let seen : Array[Int] = []
-  let content : Array[@llm.ContentBlock] = [
-    @llm.Text({ text: "before", }),
-    image_block(1),
-    @llm.ToolResult({
-      tool_call_id: @llm.tool_call_id("shot"),
-      content: [
-        @llm.Text({ text: "x", }),
-        image_block(2),
-        @llm.ToolResult({
-          tool_call_id: @llm.tool_call_id("nested"),
-          content: [
-            @llm.ToolResult({
-              tool_call_id: @llm.tool_call_id("deep"),
-              content: [image_block(4)],
-              is_error: false,
-            }),
-          ],
-          is_error: false,
-        }),
-      ],
-      is_error: false,
-    }),
-    image_block(3),
+  let messages : Array[@llm.RequestMessage] = [
+    @llm.Durable(user_message([@llm.Text({ text: "before", }), image_block(1)])),
+    @llm.Durable(tool_message([@llm.Text({ text: "x", }), image_block(2)])),
+    @llm.Durable(tool_message([image_block(4)])),
+    @llm.Durable(user_message([image_block(3)])),
   ]
   let count = @llm.required_image_offload(
-    [user_message(content)],
+    messages,
     {
       representation: @llm.Raw,
       max_bytes: None,
@@ -85,53 +131,70 @@ test "required_image_offload visits image occurrences at every tool-result depth
 }
 
 ///|
+test "project_offloaded_images keeps request-only inputs identity-free when replacing image content (content.spec.ts:66)" {
+  let input : @llm.RequestMessage = @llm.RequestOnlyUser([
+    image_block(3, offloaded=true),
+  ])
+  let placeholder = @llm.project_offloaded_images([input], _ => "[omitted]")
+  assert_eq(placeholder, [
+    @llm.RequestOnlyUser([@llm.Text({ text: "[omitted]", })]),
+  ])
+  let text_only = @llm.project_images_for_text_model([input])
+  assert_eq(text_only, [
+    @llm.RequestOnlyUser([
+      @llm.Text({
+        text: "[image omitted because this model accepts text only; attachment sha256:aaaaaaaa]",
+      }),
+    ]),
+  ])
+  // The caller's input value is untouched.
+  assert_eq(input, @llm.RequestOnlyUser([image_block(3, offloaded=true)]))
+}
+
+///|
 test "project_offloaded_images keeps messages without offloaded occurrences" {
-  let messages = [user_message([image_block(300)])]
+  let messages : Array[@llm.RequestMessage] = [
+    @llm.Durable(user_message([image_block(300)])),
+  ]
   let projected = @llm.project_offloaded_images(messages, _ => "[omitted]")
   assert_eq(projected, messages)
 }
 
 ///|
-test "project_offloaded_images replaces marked top-level and nested occurrences" {
-  let messages = [
-    user_message([
-      @llm.ToolResult({
-        tool_call_id: @llm.tool_call_id("shot"),
-        content: [image_block(3, offloaded=true)],
-        is_error: false,
-      }),
-    ]),
-    user_message([image_block(3, offloaded=true), image_block(3)]),
+test "project_offloaded_images replaces marked user and tool occurrences with route placeholders (content.spec.ts:89)" {
+  let messages : Array[@llm.RequestMessage] = [
+    @llm.Durable(tool_message([image_block(3, offloaded=true)])),
+    @llm.Durable(user_message([image_block(3, offloaded=true), image_block(3)])),
   ]
   let projected = @llm.project_offloaded_images(messages, attachment => {
     "[omitted]:\{attachment.bytes}"
   })
-  assert_eq(projected[0].content, [
-    @llm.ToolResult({
-      tool_call_id: @llm.tool_call_id("shot"),
-      content: [@llm.Text({ text: "[omitted]:3", })],
-      is_error: false,
-    }),
-  ])
-  assert_eq(projected[1].content, [
-    @llm.Text({ text: "[omitted]:3", }),
-    image_block(3),
-  ])
+  assert_eq(
+    projected[0],
+    @llm.Durable(tool_message([@llm.Text({ text: "[omitted]:3", })])),
+  )
+  assert_eq(
+    projected[1],
+    @llm.Durable(
+      user_message([@llm.Text({ text: "[omitted]:3", }), image_block(3)]),
+    ),
+  )
   // The durable input is not mutated.
-  assert_eq(messages[1].content[0], image_block(3, offloaded=true))
+  assert_eq(durable_of(projected[1]).content[1], image_block(3))
 }
 
 ///|
-test "project_offloaded_images keeps unchanged nested content while replacing a later occurrence" {
-  let nested = @llm.ToolResult({
-    tool_call_id: @llm.tool_call_id("text-only"),
-    content: [@llm.Text({ text: "kept", })],
-    is_error: false,
-  })
-  let messages = [user_message([nested, image_block(3, offloaded=true)])]
+test "project_offloaded_images keeps unchanged tool content while replacing a later image (content.spec.ts:104)" {
+  let unchanged = @llm.Durable(tool_message([@llm.Text({ text: "kept", })]))
+  let messages : Array[@llm.RequestMessage] = [
+    unchanged,
+    @llm.Durable(user_message([image_block(3, offloaded=true)])),
+  ]
+  let projected = @llm.project_offloaded_images(messages, _ => "[omitted]")
+  assert_eq(projected[0], unchanged)
   assert_eq(
-    @llm.project_offloaded_images(messages, _ => "[omitted]")[0].content,
-    [nested, @llm.Text({ text: "[omitted]", })],
+    projected[1],
+    @llm.Durable(user_message([@llm.Text({ text: "[omitted]", })])),
   )
 }
 
@@ -139,12 +202,12 @@ test "project_offloaded_images keeps unchanged nested content while replacing a 
 fn offload_request(
   lengths : Array[Int],
   offloaded : Array[Int],
-) -> Array[@llm.Message] {
+) -> Array[@llm.RequestMessage] {
   let content : Array[@llm.ContentBlock] = []
   for index, bytes in lengths {
     content.push(image_block(bytes, offloaded=offloaded.contains(index)))
   }
-  [user_message(content)]
+  [@llm.Durable(user_message(content))]
 }
 
 ///|
@@ -267,50 +330,74 @@ test "text_only_image_text is deterministic per attachment id" {
 }
 
 ///|
-test "project_images_for_text_model replaces direct and nested images and keeps the rest" {
-  let nested = @llm.ToolResult({
-    tool_call_id: @llm.tool_call_id("shot"),
-    content: [image_block(2)],
-    is_error: false,
-  })
-  let messages = [
-    user_message([@llm.Text({ text: "kept", }), image_block(1)]),
-    user_message([nested]),
+test "project_images_for_text_model returns image-free history unchanged (content.spec.ts:270)" {
+  let text_only : Array[@llm.RequestMessage] = [
+    @llm.Durable(user_message([@llm.Text({ text: "plain", })])),
   ]
-  let projected = @llm.project_images_for_text_model(messages)
-  let omitted = "[image omitted because this model accepts text only; attachment sha256:aaaaaaaa]"
-  assert_eq(projected[0].content, [
-    @llm.Text({ text: "kept", }),
-    @llm.Text({ text: omitted, }),
-  ])
-  assert_eq(projected[1].content, [
-    @llm.ToolResult({
-      tool_call_id: @llm.tool_call_id("shot"),
-      content: [@llm.Text({ text: omitted, })],
-      is_error: false,
-    }),
-  ])
-  // Image-free history is returned unchanged.
-  let image_free = [user_message([@llm.Text({ text: "only text", })])]
-  assert_eq(@llm.project_images_for_text_model(image_free), image_free)
+  assert_eq(@llm.project_images_for_text_model(text_only), text_only)
+  let results : Array[@llm.RequestMessage] = [
+    @llm.Durable(tool_message(durable_of(text_only[0]).content)),
+  ]
+  assert_eq(@llm.project_images_for_text_model(results), results)
 }
 
 ///|
-test "content_has_file detects file blocks at the top level and inside nested tool results" {
-  let top_level = [@llm.File({ attachment: file_ref(), })]
-  assert_true(@llm.content_has_file(top_level))
-  let nested = [
-    @llm.ToolResult({
-      tool_call_id: @llm.tool_call_id("t"),
-      content: [
-        @llm.Text({ text: "x", }),
-        @llm.File({ attachment: file_ref(), }),
-      ],
-      is_error: false,
-    }),
+test "project_images_for_text_model replaces direct images while retaining unaffected messages (content.spec.ts:281)" {
+  let omitted = "[image omitted because this model accepts text only; attachment sha256:aaaaaaaa]"
+  let plain = user_message([@llm.Text({ text: "plain", })])
+  let unchanged_tool = tool_message([@llm.Text({ text: "unchanged", })])
+  let visual = user_message([@llm.Text({ text: "lead", }), image_block(3)])
+  let visual_tool = tool_message([
+    @llm.Text({ text: "before", }),
+    image_block(3),
+    @llm.Text({ text: "after", }),
+  ])
+  let messages : Array[@llm.RequestMessage] = [
+    @llm.Durable(plain),
+    @llm.Durable(visual),
+    @llm.Durable(unchanged_tool),
+    @llm.Durable(visual_tool),
   ]
-  assert_true(@llm.content_has_file(nested))
-  assert_false(@llm.content_has_file([@llm.Text({ text: "plain", })]))
+  let projected = @llm.project_images_for_text_model(messages)
+  assert_eq(projected[0], @llm.Durable(plain))
+  assert_eq(
+    projected[1],
+    @llm.Durable(
+      user_message([@llm.Text({ text: "lead", }), @llm.Text({ text: omitted, })]),
+    ),
+  )
+  assert_eq(projected[2], @llm.Durable(unchanged_tool))
+  assert_eq(
+    projected[3],
+    @llm.Durable(
+      tool_message([
+        @llm.Text({ text: "before", }),
+        @llm.Text({ text: omitted, }),
+        @llm.Text({ text: "after", }),
+      ]),
+    ),
+  )
+}
+
+///|
+test "content_has_file detects file blocks anywhere in message content (content.spec.ts:329)" {
+  assert_false(@llm.content_has_file([@llm.Text({ text: "x", })]))
+  assert_true(@llm.content_has_file([file_block("a.txt")]))
+}
+
+///|
+test "content_has_file observes later mutations in file-free content (content.spec.ts:347)" {
+  // The JS case freezes its arrays before scanning; MoonBit has no runtime
+  // freeze, so only the observable scan behavior is ported: the walk reads
+  // current content on every call.
+  let content : Array[@llm.ContentBlock] = [@llm.Text({ text: "plain", })]
+  assert_false(@llm.content_has_file(content))
+  content.push(file_block("later.txt"))
+  assert_true(@llm.content_has_file(content))
+  let _ = content.pop()
+  assert_false(@llm.content_has_file(content))
+  content.push(file_block("frozen.txt"))
+  assert_true(@llm.content_has_file(content))
 }
 
 ///|
@@ -326,21 +413,54 @@ test "file_handle_text renders the handle with the read path or the explicit no-
 }
 
 ///|
-test "project_files_to_text replaces every file occurrence and keeps file-free history identical" {
-  let messages = [
-    user_message([@llm.File({ attachment: file_ref(), })]),
-    user_message([@llm.Text({ text: "no files", })]),
-  ]
-  let resolve : (@llm.FileAttachmentRef) -> String? = _ => {
-    Some("/store/notes.txt")
+test "project_files_to_text keeps request-only inputs identity-free when replacing file content (content.spec.ts:329)" {
+  let block = file_block("review.txt")
+  let input : @llm.RequestMessage = @llm.RequestOnlyUser([block])
+  let projected = @llm.project_files_to_text([input], _ => {
+    Some("/copies/review.txt")
+  })
+  assert_eq(projected, [
+    @llm.RequestOnlyUser([
+      @llm.Text({
+        text: "[File \"review.txt\" (3 bytes, sha256:cccccccc): verbatim read-only copy saved at \"/copies/review.txt\". Read that path with your file tools when its contents are needed; copy it to a writable location before modifying it. When delegating file work, include this saved path in the delegation prompt; only subagents sharing this execution environment can read it.]",
+      }),
+    ]),
+  ])
+  // The caller's input value is untouched.
+  assert_eq(input, @llm.RequestOnlyUser([block]))
+}
+
+///|
+test "project_files_to_text replaces every file occurrence and keeps file-free history identical (content.spec.ts:371)" {
+  let plain = user_message([@llm.Text({ text: "hi", })])
+  let resolve : (@llm.FileAttachmentRef) -> String? = attachment => {
+    Some("/copies/\{attachment.name}")
   }
+  assert_eq(@llm.project_files_to_text([@llm.Durable(plain)], resolve), [
+    @llm.Durable(plain),
+  ])
+  let messages : Array[@llm.RequestMessage] = [
+    @llm.Durable(plain),
+    @llm.Durable(
+      user_message([file_block("top.csv"), @llm.Text({ text: "keep", })]),
+    ),
+    @llm.Durable(tool_message([file_block("nested.csv")])),
+  ]
   let projected = @llm.project_files_to_text(messages, resolve)
-  assert_eq(projected[0].content, [
+  assert_eq(durable_of(projected[1]).content, [
     @llm.Text({
-      text: "[File \"notes.txt\" (3 bytes, sha256:bbbbbbbb): verbatim read-only copy saved at \"/store/notes.txt\". Read that path with your file tools when its contents are needed; copy it to a writable location before modifying it. When delegating file work, include this saved path in the delegation prompt; only subagents sharing this execution environment can read it.]",
+      text: "[File \"top.csv\" (3 bytes, sha256:cccccccc): verbatim read-only copy saved at \"/copies/top.csv\". Read that path with your file tools when its contents are needed; copy it to a writable location before modifying it. When delegating file work, include this saved path in the delegation prompt; only subagents sharing this execution environment can read it.]",
+    }),
+    @llm.Text({ text: "keep", }),
+  ])
+  assert_eq(durable_of(projected[2]).content, [
+    @llm.Text({
+      text: "[File \"nested.csv\" (3 bytes, sha256:cccccccc): verbatim read-only copy saved at \"/copies/nested.csv\". Read that path with your file tools when its contents are needed; copy it to a writable location before modifying it. When delegating file work, include this saved path in the delegation prompt; only subagents sharing this execution environment can read it.]",
     }),
   ])
-  assert_eq(projected[1].content, messages[1].content)
+  // The durable messages are untouched: projection returns copies.
+  assert_eq(durable_of(messages[1]).content[0] is @llm.File(_), true)
+  assert_eq(durable_of(messages[2]).content[0] is @llm.File(_), true)
 }
 
 ///|
@@ -380,57 +500,450 @@ test "offloaded_image_text names the identity with and without a local path" {
   )
 }
 
+// --- projectToolUpdates (content.spec.ts:389-501) ---
+
 ///|
-test "bound_context_summary keeps short accounts and ellipsizes long ones" {
-  assert_eq(@llm.bound_context_summary("short"), "short")
-  let buf = StringBuilder()
-  for _ in 0..<200 {
-    buf.write_char('a')
+fn search_tool(defer_loading? : Bool = false) -> @llm.ToolSchema {
+  {
+    defer_loading,
+    name: "search",
+    description: "Search",
+    parameters: Json::object({}),
   }
-  let bounded = @llm.bound_context_summary(buf.to_string())
-  assert_eq(bounded.length(), 120)
-  let last : UInt16 = bounded[119]
-  assert_eq(last, 0x2026)
 }
 
 ///|
-test "create_system_message records empty prompt as no content blocks" {
-  let empty = @llm.create_system_message(
-    id=@llm.message_id("s1"),
-    text="",
-    plugin="test",
-  )
-  assert_eq(empty.role, @llm.System)
-  assert_eq(empty.content, [])
-  let rendered = @llm.create_system_message(
-    id=@llm.message_id("s2"),
-    text="You are helpful.",
-    plugin="test",
-  )
-  assert_eq(rendered.content, [@llm.Text({ text: "You are helpful.", })])
-  assert_eq(rendered.source, @llm.Plugin("test", @llm.Undeclared))
+fn fetch_tool(defer_loading? : Bool = false) -> @llm.ToolSchema {
+  {
+    defer_loading,
+    name: "fetch",
+    description: "Fetch",
+    parameters: Json::object({}),
+  }
 }
 
 ///|
-test "create_tool_result_message carries call correlation in content and source" {
-  let message = @llm.create_tool_result_message(id=@llm.message_id("r1"), input={
-    call_id: @llm.tool_call_id("call-1"),
-    content: [@llm.Text({ text: "result", })],
-    is_error: true,
-  })
-  assert_eq(message.role, @llm.User)
-  assert_eq(message.source, @llm.Tool(@llm.tool_call_id("call-1")))
-  assert_eq(message.content, [
-    @llm.ToolResult({
-      tool_call_id: @llm.tool_call_id("call-1"),
-      content: [@llm.Text({ text: "result", })],
-      is_error: true,
-    }),
+fn developer_contents(
+  messages : Array[@llm.RequestMessage],
+) -> Array[Array[@llm.ContentBlock]] {
+  let out : Array[Array[@llm.ContentBlock]] = []
+  for message in messages {
+    match message {
+      @llm.Durable(durable) =>
+        if durable.role == @llm.Developer {
+          out.push(durable.content)
+        }
+      @llm.RequestOnlyUser(_) => ()
+    }
+  }
+  out
+}
+
+///|
+test "project_tool_updates returns the input history and tools when nothing is projected (content.spec.ts:398)" {
+  let messages : Array[@llm.RequestMessage] = [@llm.Durable(prompt_message())]
+  let tools = [search_tool()]
+  let projected = @llm.project_tool_updates(
+    messages,
+    tools,
+    Some(@llm.ToolUpdate::InHistory),
+    history=Some({ tools, updates: [], }),
+  )
+  assert_eq(projected.messages, messages)
+  assert_eq(projected.tools, tools)
+  let unsupported = @llm.project_tool_updates(messages, tools, None)
+  assert_eq(unsupported.messages, messages)
+}
+
+///|
+test "project_tool_updates strips deferred loading and developer updates when the route declares no mode (content.spec.ts:407)" {
+  let added = developer_message("d1", [@llm.ToolAddition("fetch")])
+  let history : @llm.ToolHistory = {
+    tools: [search_tool()],
+    updates: [{ message_id: added.id, additions: [fetch_tool()], }],
+  }
+  let deferred = [search_tool(), fetch_tool(defer_loading=true)]
+  let projected = @llm.project_tool_updates(
+    [
+      @llm.Durable(prompt_message()),
+      @llm.Durable(added),
+      @llm.Durable(prompt_message()),
+    ],
+    deferred,
+    None,
+    history=Some(history),
+  )
+  assert_eq(projected.tools, [search_tool(), fetch_tool()])
+  assert_eq(projected.messages, [
+    @llm.Durable(prompt_message()),
+    @llm.Durable(prompt_message()),
+  ])
+  // Plain tools pass through unchanged; absent tools stay absent.
+  let plain = [search_tool(), fetch_tool()]
+  assert_eq(
+    @llm.project_tool_updates(
+      [@llm.Durable(prompt_message())],
+      plain,
+      None,
+      history=Some(history),
+    ).tools,
+    plain,
+  )
+  assert_eq(
+    @llm.project_tool_updates(
+      [@llm.Durable(prompt_message())],
+      [],
+      None,
+      history=Some(history),
+    ).tools,
+    [],
+  )
+}
+
+///|
+test "project_tool_updates activates explicitly deferred baseline tools on in-history routes (content.spec.ts:425)" {
+  let deferred = search_tool(defer_loading=true)
+  let added = developer_message("d1", [@llm.ToolAddition("search")])
+  let duplicate = developer_message("d2", [@llm.ToolAddition("search")])
+  let removed = developer_message("d3", [@llm.ToolRemoval("search")])
+  let restored = developer_message("d4", [@llm.ToolAddition("search")])
+  let history : @llm.ToolHistory = {
+    tools: [deferred],
+    updates: [
+      { message_id: added.id, additions: [deferred], },
+      { message_id: duplicate.id, additions: [deferred], },
+      { message_id: removed.id, additions: [], },
+      { message_id: restored.id, additions: [deferred], },
+    ],
+  }
+  let projected = @llm.project_tool_updates(
+    [
+      @llm.Durable(prompt_message()),
+      @llm.Durable(added),
+      @llm.Durable(duplicate),
+      @llm.Durable(removed),
+      @llm.Durable(restored),
+    ],
+    [deferred],
+    Some(@llm.ToolUpdate::InHistory),
+    history=Some(history),
+  )
+  assert_eq(projected.tools, [deferred])
+  assert_eq(projected.messages, [
+    @llm.Durable(prompt_message()),
+    @llm.Durable(added),
+    @llm.Durable(removed),
+    @llm.Durable(restored),
   ])
 }
 
 ///|
-test "create_message copies the content array so caller mutation cannot leak in" {
+test "project_tool_updates activates explicitly deferred baseline tools on addition-only routes (content.spec.ts:425)" {
+  let deferred = search_tool(defer_loading=true)
+  let added = developer_message("d1", [@llm.ToolAddition("search")])
+  let duplicate = developer_message("d2", [@llm.ToolAddition("search")])
+  let removed = developer_message("d3", [@llm.ToolRemoval("search")])
+  let restored = developer_message("d4", [@llm.ToolAddition("search")])
+  let history : @llm.ToolHistory = {
+    tools: [deferred],
+    updates: [
+      { message_id: added.id, additions: [deferred], },
+      { message_id: duplicate.id, additions: [deferred], },
+      { message_id: removed.id, additions: [], },
+      { message_id: restored.id, additions: [deferred], },
+    ],
+  }
+  let projected = @llm.project_tool_updates(
+    [
+      @llm.Durable(prompt_message()),
+      @llm.Durable(added),
+      @llm.Durable(duplicate),
+      @llm.Durable(removed),
+      @llm.Durable(restored),
+    ],
+    [deferred],
+    Some(@llm.ToolUpdate::AdditionOnly),
+    history=Some(history),
+  )
+  assert_eq(projected.tools, [deferred])
+  assert_eq(projected.messages, [
+    @llm.Durable(prompt_message()),
+    @llm.Durable(added),
+  ])
+}
+
+///|
+test "project_tool_updates uses current declarations without updates when history is missing or the prefix omits an update (content.spec.ts:447)" {
+  let added = developer_message("d1", [@llm.ToolAddition("fetch")])
+  let history : @llm.ToolHistory = {
+    tools: [search_tool()],
+    updates: [{ message_id: added.id, additions: [fetch_tool()], }],
+  }
+  let tools = [search_tool(), fetch_tool()]
+  let missing = @llm.project_tool_updates(
+    [@llm.Durable(prompt_message()), @llm.Durable(added)],
+    tools,
+    Some(@llm.ToolUpdate::InHistory),
+  )
+  assert_eq(missing.tools, tools)
+  assert_eq(missing.messages, [@llm.Durable(prompt_message())])
+  let prefix = @llm.project_tool_updates(
+    [@llm.Durable(prompt_message())],
+    tools,
+    Some(@llm.ToolUpdate::InHistory),
+    history=Some(history),
+  )
+  assert_eq(prefix.tools, tools)
+  assert_eq(prefix.messages, [@llm.Durable(prompt_message())])
+}
+
+///|
+test "project_tool_updates omits updates from an earlier declaration series (content.spec.ts:459)" {
+  let earlier = developer_message("d1", [@llm.ToolAddition("search")])
+  let current = developer_message("d2", [@llm.ToolAddition("fetch")])
+  let history : @llm.ToolHistory = {
+    tools: [search_tool()],
+    updates: [{ message_id: current.id, additions: [fetch_tool()], }],
+  }
+  let projected = @llm.project_tool_updates(
+    [
+      @llm.Durable(prompt_message()),
+      @llm.Durable(earlier),
+      @llm.Durable(current),
+    ],
+    [search_tool(), fetch_tool()],
+    Some(@llm.ToolUpdate::InHistory),
+    history=Some(history),
+  )
+  assert_eq(projected.messages, [
+    @llm.Durable(prompt_message()),
+    @llm.Durable(current),
+  ])
+  assert_eq(projected.tools, [search_tool(), fetch_tool(defer_loading=true)])
+}
+
+///|
+test "project_tool_updates defers historical additions and retains removed definitions for in-history routes (content.spec.ts:471)" {
+  let added = developer_message("d1", [
+    @llm.ToolAddition("fetch"),
+    @llm.Text({ text: "fetch is available", }),
+  ])
+  let removed = developer_message("d2", [@llm.ToolRemoval("search")])
+  let history : @llm.ToolHistory = {
+    tools: [search_tool()],
+    updates: [
+      { message_id: added.id, additions: [fetch_tool()], },
+      { message_id: removed.id, additions: [], },
+    ],
+  }
+  let projected = @llm.project_tool_updates(
+    [
+      @llm.Durable(prompt_message()),
+      @llm.Durable(added),
+      @llm.Durable(prompt_message()),
+      @llm.Durable(removed),
+      @llm.Durable(prompt_message()),
+    ],
+    [fetch_tool()],
+    Some(@llm.ToolUpdate::InHistory),
+    history=Some(history),
+  )
+  assert_eq(projected.tools, [search_tool(), fetch_tool(defer_loading=true)])
+  assert_eq(projected.messages[1], @llm.Durable(added))
+  assert_eq(developer_contents(projected.messages), [
+    [@llm.ToolAddition("fetch"), @llm.Text({ text: "fetch is available", })],
+    [@llm.ToolRemoval("search")],
+  ])
+}
+
+///|
+test "project_tool_updates omits removed definitions and removal blocks for addition-only routes (content.spec.ts:487)" {
+  let swapped = developer_message("d1", [
+    @llm.ToolAddition("fetch"),
+    @llm.ToolRemoval("search"),
+  ])
+  let removed = developer_message("d2", [@llm.ToolRemoval("fetch")])
+  let history : @llm.ToolHistory = {
+    tools: [search_tool()],
+    updates: [
+      { message_id: swapped.id, additions: [fetch_tool()], },
+      { message_id: removed.id, additions: [], },
+    ],
+  }
+  let projected = @llm.project_tool_updates(
+    [
+      @llm.Durable(prompt_message()),
+      @llm.Durable(swapped),
+      @llm.Durable(prompt_message()),
+      @llm.Durable(removed),
+      @llm.Durable(prompt_message()),
+    ],
+    [],
+    Some(@llm.ToolUpdate::AdditionOnly),
+    history=Some(history),
+  )
+  assert_eq(projected.tools, [])
+  assert_eq(projected.messages, [
+    @llm.Durable(prompt_message()),
+    @llm.Durable(prompt_message()),
+    @llm.Durable(prompt_message()),
+  ])
+  // A still-active fetched tool survives: only the removal block is dropped.
+  let partial = @llm.project_tool_updates(
+    [
+      @llm.Durable(prompt_message()),
+      @llm.Durable(swapped),
+      @llm.Durable(prompt_message()),
+    ],
+    [fetch_tool()],
+    Some(@llm.ToolUpdate::AdditionOnly),
+    history=Some({ tools: [search_tool()], updates: [history.updates[0]], }),
+  )
+  assert_eq(partial.tools, [fetch_tool(defer_loading=true)])
+  assert_eq(durable_of(partial.messages[1]).content, [
+    @llm.ToolAddition("fetch"),
+  ])
+  assert_eq(developer_contents(partial.messages), [[@llm.ToolAddition("fetch")]])
+}
+
+///|
+test "project_tool_updates re-offers an unchanged restored tool through its recorded blocks (content.spec.ts:514)" {
+  let removed = developer_message("d1", [@llm.ToolRemoval("search")])
+  let restored = developer_message("d2", [@llm.ToolAddition("search")])
+  let history : @llm.ToolHistory = {
+    tools: [search_tool(), fetch_tool()],
+    updates: [
+      { message_id: removed.id, additions: [], },
+      { message_id: restored.id, additions: [search_tool()], },
+    ],
+  }
+  let messages : Array[@llm.RequestMessage] = [
+    @llm.Durable(prompt_message()),
+    @llm.Durable(removed),
+    @llm.Durable(prompt_message()),
+    @llm.Durable(restored),
+    @llm.Durable(prompt_message()),
+  ]
+  let in_history = @llm.project_tool_updates(
+    messages,
+    [search_tool(), fetch_tool()],
+    Some(@llm.ToolUpdate::InHistory),
+    history=Some(history),
+  )
+  assert_eq(in_history.tools, [search_tool(), fetch_tool()])
+  assert_eq(developer_contents(in_history.messages), [
+    [@llm.ToolRemoval("search")],
+    [@llm.ToolAddition("search")],
+  ])
+  let addition_only = @llm.project_tool_updates(
+    messages,
+    [search_tool(), fetch_tool()],
+    Some(@llm.ToolUpdate::AdditionOnly),
+    history=Some(history),
+  )
+  assert_eq(addition_only.tools, [search_tool(), fetch_tool()])
+  assert_eq(developer_contents(addition_only.messages), [])
+}
+
+///|
+test "project_tool_updates declares a deferred tool once across removal and re-addition (content.spec.ts:534)" {
+  let added = developer_message("d1", [@llm.ToolAddition("fetch")])
+  let removed = developer_message("d2", [@llm.ToolRemoval("fetch")])
+  let restored = developer_message("d3", [@llm.ToolAddition("fetch")])
+  let history : @llm.ToolHistory = {
+    tools: [search_tool()],
+    updates: [
+      { message_id: added.id, additions: [fetch_tool()], },
+      { message_id: removed.id, additions: [], },
+      { message_id: restored.id, additions: [fetch_tool()], },
+    ],
+  }
+  let messages : Array[@llm.RequestMessage] = [
+    @llm.Durable(prompt_message()),
+    @llm.Durable(added),
+    @llm.Durable(prompt_message()),
+    @llm.Durable(removed),
+    @llm.Durable(prompt_message()),
+    @llm.Durable(restored),
+    @llm.Durable(prompt_message()),
+  ]
+  let in_history = @llm.project_tool_updates(
+    messages,
+    [search_tool(), fetch_tool()],
+    Some(@llm.ToolUpdate::InHistory),
+    history=Some(history),
+  )
+  assert_eq(in_history.tools, [search_tool(), fetch_tool(defer_loading=true)])
+  assert_eq(developer_contents(in_history.messages).length(), 3)
+  let addition_only = @llm.project_tool_updates(
+    messages,
+    [search_tool(), fetch_tool()],
+    Some(@llm.ToolUpdate::AdditionOnly),
+    history=Some(history),
+  )
+  assert_eq(developer_contents(addition_only.messages), [
+    [@llm.ToolAddition("fetch")],
+  ])
+}
+
+// --- message.spec.ts ---
+
+///|
+test "create_developer_message detaches tool names without copying their definitions (message.spec.ts:16)" {
+  let content : Array[@llm.ContentBlock] = [@llm.ToolAddition("search")]
+  let message = @llm.create_developer_message(
+    id=@llm.message_id("d1"),
+    content~,
+    source=plugin_source(),
+  )
+  content[0] = @llm.ToolAddition("changed")
+  assert_eq(message.role, @llm.Developer)
+  assert_eq(message.content, [@llm.ToolAddition("search")])
+  // freezeMessage preserves the identity.
+  assert_eq(@llm.freeze_message(message).id, message.id)
+}
+
+///|
+test "bound_context_summary preserves summaries at the exact limit (message.spec.ts:25)" {
+  let exact = "x".repeat(@llm.CONTEXT_SUMMARY_MAX_CHARS)
+  assert_eq(@llm.bound_context_summary(exact), exact)
+  assert_eq(
+    @llm.bound_context_summary(exact + "x"),
+    "x".repeat(@llm.CONTEXT_SUMMARY_MAX_CHARS - 1) + "…",
+  )
+}
+
+///|
+test "create_system_message preserves system-prompt attribution (message.spec.ts:33)" {
+  let message = @llm.create_system_message(
+    id=@llm.message_id("s1"),
+    text="rule",
+  )
+  assert_eq(message.role, @llm.System)
+  assert_eq(message.content, [@llm.Text({ text: "rule", })])
+  assert_eq(message.source, @llm.SystemPrompt)
+  let empty = @llm.create_system_message(id=@llm.message_id("s2"), text="")
+  assert_eq(empty.content, [])
+  assert_eq(empty.source, @llm.SystemPrompt)
+}
+
+///|
+test "create_tool_result_message answers the call as a tool-role message (message.spec.ts:111)" {
+  let call_id = @llm.tool_call_id("call-1")
+  let message = @llm.create_tool_result_message(id=@llm.message_id("r1"), input={
+    call_id,
+    content: [@llm.Text({ text: "result", })],
+    is_error: false,
+  })
+  assert_eq(message.role, @llm.Tool)
+  assert_eq(message.tool_call_id, Some(call_id))
+  assert_eq(message.is_error, Some(false))
+  assert_eq(message.source, @llm.Tool(call_id))
+  assert_eq(message.content, [@llm.Text({ text: "result", })])
+}
+
+///|
+test "create_message copies the content array so caller mutation cannot leak in (message.spec.ts:53)" {
   let content : Array[@llm.ContentBlock] = [@llm.Text({ text: "before", })]
   let message = @llm.create_message(
     id=@llm.message_id("m1"),
@@ -440,6 +953,16 @@ test "create_message copies the content array so caller mutation cannot leak in"
   )
   content[0] = @llm.Text({ text: "after", })
   assert_eq(message.content, [@llm.Text({ text: "before", })])
+  assert_eq(message.tool_call_id, None)
+  assert_eq(message.is_error, None)
+}
+
+///|
+test "freeze_message deep-copies content and preserves identity (message.ts freezeMessage)" {
+  let message = user_message([@llm.Text({ text: "keep", })])
+  let frozen = @llm.freeze_message(message)
+  assert_eq(frozen.id, message.id)
+  assert_eq(frozen, message)
 }
 
 ///|

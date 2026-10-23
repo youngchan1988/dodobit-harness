@@ -2,19 +2,24 @@
 package "username/dodobit-harness/session"
 
 import {
+  "moonbitlang/core/builtin",
   "moonbitlang/core/debug",
   "username/dodobit-harness/llm",
   "username/dodobit-harness/util",
 }
 
 // Values
-pub const SESSION_FORMAT_VERSION : Int = 3
+pub const SESSION_FORMAT_VERSION : Int = 4
 
 pub const TOOL_NOT_STARTED : String = "TOOL_NOT_STARTED"
 
 pub const TOOL_OUTCOME_UNKNOWN : String = "TOOL_OUTCOME_UNKNOWN"
 
 pub fn adopt_session_event(SessionEvent) -> SessionEvent raise SessionError
+
+pub fn append_plugin_record(Session, String, Json) -> @util.BrandedNumber[SessionSeqTag] raise SessionError
+
+pub fn build_fork_seed(Array[SessionEvent], @util.BrandedNumber[SessionSeqTag]) -> Array[SessionEvent]
 
 pub fn canonical_header(EpochHeader) -> EpochHeader
 
@@ -49,6 +54,10 @@ pub fn is_surface_event_type(String) -> Bool
 pub fn known_session_event_types() -> Array[String]
 
 pub fn message_projection_event_types() -> Array[String]
+
+pub fn open_turn_closers(Array[SessionEvent], OpenTurnCloseCause) -> Array[SessionEvent]
+
+pub fn plugin_record_of(SessionEvent) -> PluginRecord?
 
 pub fn requires_message_projection(String) -> Bool
 
@@ -110,6 +119,13 @@ pub(all) struct CreateSessionOptions {
   meta : SessionMetaOptions?
 } derive(Eq, @debug.Debug)
 
+pub(all) struct DeveloperMessageData {
+  turn : Int
+  step : Int
+  message : @llm.Message
+  header_seq : @util.BrandedNumber[SessionSeqTag]?
+} derive(Eq, @debug.Debug)
+
 pub(all) enum EncodedSeq {
   Single(Int)
   Range(Int, Int)
@@ -136,6 +152,19 @@ pub(all) enum InboxTarget {
   NextStep
 } derive(Eq, Hash, @debug.Debug)
 pub fn InboxTarget::label(Self) -> String
+
+pub(all) enum OpenTurnCloseCause {
+  Interrupted
+  Forked
+} derive(Eq, @debug.Debug)
+pub fn OpenTurnCloseCause::kind(Self) -> String
+
+pub(all) struct PluginRecord {
+  record_type : String
+  seq : @util.BrandedNumber[SessionSeqTag]
+  time : Int64
+  data : Json
+} derive(Eq, @debug.Debug)
 
 pub(all) enum PrepareSessionOptions {
   Created(CreateSessionOptions)
@@ -173,6 +202,7 @@ pub(all) struct Session {
   header : SessionHeader
   inherited_event_count : @util.BrandedNumber[SessionLogOffsetTag]
   first_live_seq : @util.BrandedNumber[SessionLogOffsetTag]
+  first_lifecycle_seq : @util.BrandedNumber[SessionLogOffsetTag]
   // private fields
 }
 pub fn Session::append(Self, SessionEventData, surface_op? : SurfaceOp, source_event_seqs? : Array[@util.BrandedNumber[SessionSeqTag]]) -> SessionEvent raise SessionError
@@ -189,6 +219,7 @@ pub fn Session::request_header(Self) -> EpochHeader?
 pub fn Session::seq(Self) -> @util.BrandedNumber[SessionLogOffsetTag]
 pub fn Session::snapshot_events(Self, from? : @util.BrandedNumber[SessionLogOffsetTag], to? : @util.BrandedNumber[SessionLogOffsetTag]) -> Array[SessionEvent]
 pub fn Session::surface(Self) -> SurfaceManager
+pub fn Session::tool_history(Self) -> @llm.ToolHistory raise SessionError
 
 pub(all) struct SessionEndSeedData {
   inherited : Bool
@@ -212,6 +243,7 @@ pub(all) enum SessionEventData {
   StepEnd(StepData)
   UserMessage(@llm.Message)
   SystemMessage(SystemMessageData)
+  DeveloperMessage(DeveloperMessageData)
   AssistantMessage(AssistantMessageData)
   AssistantAttempt(AssistantAttemptData)
   ToolCall(ToolCallData)
@@ -229,7 +261,6 @@ pub(all) enum SessionForkErrorCode {
   SessionNotLive
   SessionAlreadyExists
   InvalidBoundary
-  OpenTurn
 } derive(Eq, @debug.Debug)
 pub fn SessionForkErrorCode::code(Self) -> String
 
@@ -376,11 +407,27 @@ pub(all) struct ToolCallData {
   arguments : String
 } derive(Eq, @debug.Debug)
 
+pub(all) struct ToolCallRecovery {
+  cause : OpenTurnCloseCause
+  // private fields
+}
+pub fn ToolCallRecovery::for_cause(OpenTurnCloseCause) -> Self
+pub fn ToolCallRecovery::new() -> Self
+pub fn ToolCallRecovery::observe(Self, SessionEvent) -> Unit
+pub fn ToolCallRecovery::results(Self) -> Array[SessionEvent]
+
 pub(all) struct ToolErrorInfo {
   name : String
   code : String
   reason : String?
 } derive(Eq, @debug.Debug)
+
+pub(all) struct ToolHistoryProjection {
+  // private fields
+}
+pub fn ToolHistoryProjection::apply(Self, SessionEvent) -> Unit raise SessionError
+pub fn ToolHistoryProjection::new() -> Self
+pub fn ToolHistoryProjection::snapshot(Self) -> @llm.ToolHistory
 
 pub(all) struct ToolResultData {
   turn : Int
@@ -408,6 +455,7 @@ pub(all) enum TurnEndReason {
   Error(@llm.LlmFailure)
   MaxTokens
   Interrupted
+  Forked
 } derive(Eq, @debug.Debug)
 
 pub(all) struct TurnStartData {
@@ -416,6 +464,10 @@ pub(all) struct TurnStartData {
 
 // Type aliases
 pub type OptionalSessionSeq = @util.BrandedNumber[SessionSeqTag]?
+
+pub using @builtin {type Json as PluginRecordMap}
+
+pub type PluginRecordType = String
 
 pub type SessionClock = () -> Int64
 

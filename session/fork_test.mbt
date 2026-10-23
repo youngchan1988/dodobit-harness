@@ -195,7 +195,7 @@ test "marks a bracket the child inherited from a still-running parent (fork.spec
   let boundary = child_events[child_events.length() - 1]
   assert_eq(boundary.data, @session.SessionEndSeed({ inherited: true, }))
   assert_true(boundary.seq.value > open.seq.value)
-  assert_eq(child.first_live_seq.value, open.seq.value + 1)
+  assert_eq(child.first_live_seq.value, open.seq.value + 2)
   assert_eq(inherited(child)[inherited(child).length() - 1].data, open.data)
 }
 
@@ -271,105 +271,299 @@ test "rejects a stale Session object whose id is live on a different instance (f
 }
 
 ///|
-test "rejects selected slices whose boundary is inside an open turn (fork.spec.ts:234)" {
-  let store = test_store()
-  // Each builder leaves the log at an open-turn position; the boundary is that
-  // position.
-  let builders : Array[
-    (String, (@session.Session) -> Unit raise @session.SessionError),
-  ] = [
-    (
-      "turn/start",
-      session => {
-        let _ = appended(session, @session.TurnStart({ turn: 1, }))
-      },
-    ),
-    (
-      "step/start",
-      session => {
-        let _ = appended(session, @session.TurnStart({ turn: 1, }))
-        let _ = appended(session, @session.StepStart({ turn: 1, step: 1, }))
-      },
-    ),
-    (
-      "user/message",
-      session => {
-        let _ = appended(session, @session.TurnStart({ turn: 1, }))
-        let _ = appended(
-          session,
-          @session.UserMessage(user_message("m", "open")),
-          surface_op=@session.Append,
-        )
-      },
-    ),
-    (
-      "assistant/message",
-      session => {
-        let _ = appended(session, @session.TurnStart({ turn: 1, }))
-        let _ = appended(session, @session.StepStart({ turn: 1, step: 1, }))
-        let _ = appended(
-          session,
-          @session.AssistantMessage({
-            turn: 1,
-            step: 1,
-            message: assistant_message("m", "partial"),
-            stream: [],
-            usage: None,
-            interrupted: false,
-          }),
-          surface_op=@session.Append,
-        )
-      },
-    ),
-    (
-      "tool/call",
-      session => {
-        let _ = appended(session, @session.TurnStart({ turn: 1, }))
-        let _ = appended(session, @session.StepStart({ turn: 1, step: 1, }))
-        let _ = appended(
-          session,
-          @session.AssistantMessage({
-            turn: 1,
-            step: 1,
-            message: @llm.create_assistant_message(
-              id=@llm.message_id("m"),
-              content=[
-                @llm.ToolCall({
-                  id: @llm.tool_call_id("call-open"),
-                  name: "bash",
-                  arguments: "{}",
-                }),
-              ],
-              provider="mock",
-              model="mock",
-            ),
-            stream: [],
-            usage: None,
-            interrupted: false,
-          }),
-          surface_op=@session.Append,
-        )
-        let _ = appended(session, tool_call_at(4, 1, 1, "call-open", 0L).data)
-      },
-    ),
-  ]
+/// Open turn 2 after a closed turn 1. Source: `fork.spec.ts:262`
+/// `openTurnSource`.
+fn open_turn_source(
+  store : @session.SessionStore,
+  id : String,
+) -> @session.Session raise @session.SessionError {
+  let source = create_session(store, id)
+  append_closed_turn(source, 1, "first")
+  let _ = appended(source, @session.TurnStart({ turn: 2, }))
+  source
+}
 
-  for entry in builders {
-    let last_type = entry.0
-    let build = entry.1
-    let source = create_session(store, "open-\{last_type}")
-    build(source)
-    let boundary = last_seq(source)
-    assert_eq(
-      fork_rejection(() => {
-        let _ = store.fork(@session.Live(source), boundary~)
-      }),
-      (
-        "fork boundary \{boundary.value} in session \"open-\{last_type}\" ends inside open turn 1",
-        "OPEN_TURN",
+///|
+/// Append the open step plus an assistant tool request in turn 2.
+/// Source: `fork.spec.ts:270` `appendToolRequest`.
+fn append_tool_request(
+  session : @session.Session,
+  call_id : String,
+) -> Unit raise @session.SessionError {
+  let _ = appended(session, @session.StepStart({ turn: 2, step: 1, }))
+  let _ = appended(
+    session,
+    @session.AssistantMessage({
+      turn: 2,
+      step: 1,
+      message: @llm.create_assistant_message(
+        id=@llm.message_id("a-\{call_id}"),
+        content=[
+          @llm.ToolCall({
+            id: @llm.tool_call_id(call_id),
+            name: "bash",
+            arguments: "{}",
+          }),
+        ],
+        provider="mock",
+        model="mock",
       ),
-    )
+      stream: [],
+      usage: None,
+      interrupted: false,
+    }),
+    surface_op=@session.Append,
+  )
+}
+
+///|
+/// The child's work after the inherited cut: the end-seed marker is skipped,
+/// so these are exactly the closers fork construction synthesized.
+/// Source: `fork.spec.ts:289` `child.snapshotEvents().slice(source.snapshotEvents().length + 1)`.
+fn fork_closers(
+  source : @session.Session,
+  child : @session.Session,
+) -> Array[@session.SessionEvent] {
+  let events = child.snapshot_events()
+  let start = source.snapshot_events().length() + 1
+  let closers : Array[@session.SessionEvent] = []
+  for index in start..<events.length() {
+    closers.push(events[index])
   }
+  closers
+}
+
+///|
+test "closes an empty open turn with a synthetic turn/end {forked} outside the inherited prefix (fork.spec.ts:286)" {
+  let store = test_store()
+  let source = open_turn_source(store, "open-empty")
+  let child = store.fork(
+    @session.Live(source),
+    child_session_id=@session.session_id("open-empty-child"),
+  )
+
+  let seed = child.snapshot_events()
+  let source_events = source.snapshot_events()
+  assert_eq(
+    seed |> fn(events) { take(events, source_events.length()) },
+    source_events,
+  )
+  match seed[seed.length() - 1].data {
+    @session.TurnEnd(data) => {
+      assert_eq(data.turn, 2)
+      assert_eq(data.reason, @session.Forked)
+    }
+    _ => fail("expected a synthetic turn/end")
+  }
+  // The closer is child work: the inherited count names only copied events.
+  assert_eq(child.inherited_event_count.value, source_events.length())
+}
+
+///|
+test "closes only the turn when the cut lands on a closed step boundary (fork.spec.ts:302)" {
+  let store = test_store()
+  let source = open_turn_source(store, "open-step-closed")
+  let _ = appended(source, @session.StepStart({ turn: 2, step: 1, }))
+  let _ = appended(
+    source,
+    @session.AssistantMessage({
+      turn: 2,
+      step: 1,
+      message: assistant_message("m", "step done"),
+      stream: [],
+      usage: None,
+      interrupted: false,
+    }),
+    surface_op=@session.Append,
+  )
+  let _ = appended(source, @session.StepEnd({ turn: 2, step: 1, }))
+
+  let child = store.fork(
+    @session.Live(source),
+    child_session_id=@session.session_id("open-step-closed-child"),
+  )
+  assert_eq(fork_closers(source, child).map(fn(event) { event.event_type() }), [
+    "turn/end",
+  ])
+}
+
+///|
+test "answers an assistant call cut before its tool/call with a forked not-started error result (fork.spec.ts:320)" {
+  let store = test_store()
+  let source = open_turn_source(store, "open-not-started")
+  append_tool_request(source, "call-ns")
+
+  let child = store.fork(
+    @session.Live(source),
+    child_session_id=@session.session_id("open-not-started-child"),
+  )
+  let closers = fork_closers(source, child)
+  assert_eq(closers.map(fn(event) { event.event_type() }), [
+    "tool/result", "step/end", "turn/end",
+  ])
+  match closers[0].data {
+    @session.ToolResult(data) => {
+      assert_true(
+        data.message.id.value.has_prefix("forked-tool-result-call-ns-"),
+      )
+      assert_eq(data.message.source, @llm.Tool(@llm.tool_call_id("call-ns")))
+      assert_eq(
+        data.error,
+        Some({
+          name: "ToolNotStartedError",
+          code: @session.TOOL_NOT_STARTED,
+          reason: None,
+        }),
+      )
+    }
+    _ => fail("expected a forked tool result")
+  }
+  // The synthetic result is part of the child's model-visible history.
+  let derived = child.derive_messages()
+  let last = derived[derived.length() - 1]
+  assert_eq(last.role, @llm.Tool)
+  assert_eq(last.source, @llm.Tool(@llm.tool_call_id("call-ns")))
+  assert_eq(last.tool_call_id, Some(@llm.tool_call_id("call-ns")))
+  assert_eq(last.is_error, Some(true))
+  assert_true(last.content[0] is @llm.Text(_))
+}
+
+///|
+test "answers a dispatched call cut before its result with an unknown-outcome error citing the tool/call (fork.spec.ts:350)" {
+  let store = test_store()
+  let source = open_turn_source(store, "open-unknown")
+  append_tool_request(source, "call-uo")
+  let call = appended(
+    source,
+    @session.ToolCall({
+      turn: 2,
+      step: 1,
+      call_id: @llm.tool_call_id("call-uo"),
+      name: "bash",
+      arguments: "{}",
+    }),
+  )
+
+  let child = store.fork(
+    @session.Live(source),
+    child_session_id=@session.session_id("open-unknown-child"),
+  )
+  let closers = fork_closers(source, child)
+  assert_eq(closers.map(fn(event) { event.event_type() }), [
+    "tool/result", "step/end", "turn/end",
+  ])
+  match closers[0].data {
+    @session.ToolResult(data) =>
+      assert_eq(
+        data.error,
+        Some({
+          name: "ToolOutcomeUnknownError",
+          code: @session.TOOL_OUTCOME_UNKNOWN,
+          reason: None,
+        }),
+      )
+    _ => fail("expected a forked tool result")
+  }
+  assert_eq(closers[0].source_event_seqs, Some([call.seq]))
+}
+
+///|
+test "omits a failed assistant attempt from derived history (fork.spec.ts:367)" {
+  let store = test_store()
+  let source = open_turn_source(store, "open-mid-stream")
+  let _ = appended(source, @session.StepStart({ turn: 2, step: 1, }))
+  let _ = appended(
+    source,
+    @session.AssistantAttempt({ turn: 2, step: 1, stream: [], }),
+  )
+
+  let child = store.fork(
+    @session.Live(source),
+    child_session_id=@session.session_id("open-mid-stream-child"),
+  )
+  assert_eq(fork_closers(source, child).map(fn(event) { event.event_type() }), [
+    "step/end", "turn/end",
+  ])
+  assert_false(
+    child.derive_messages().any(fn(message) { message.role == @llm.Assistant }),
+  )
+}
+
+///|
+test "preserves a closed step with an unanswered call (fork.spec.ts:378)" {
+  for turn_ended in [false, true] {
+    let store = test_store()
+    let source = open_turn_source(store, "dangling-closed-step-\{turn_ended}")
+    append_tool_request(source, "call-dangling")
+    let _ = appended(
+      source,
+      @session.ToolCall({
+        turn: 2,
+        step: 1,
+        call_id: @llm.tool_call_id("call-dangling"),
+        name: "bash",
+        arguments: "{}",
+      }),
+    )
+    let _ = appended(source, @session.StepEnd({ turn: 2, step: 1, }))
+    if turn_ended {
+      let _ = appended(
+        source,
+        @session.TurnEnd({
+          turn: 2,
+          reason: @session.Error({
+            message: "scheduler failed",
+            code: "UNKNOWN",
+            status: None,
+            provider_retry_after_ms: None,
+            request_id: None,
+            offload_images: None,
+          }),
+        }),
+      )
+    }
+    let copied = source.snapshot_events()
+    let child = store.fork(
+      @session.Live(source),
+      child_session_id=@session.session_id("dangling-child-\{turn_ended}"),
+    )
+    assert_eq(
+      inherited(child) |> fn(events) { take(events, copied.length()) },
+      copied,
+    )
+    let closers = fork_closers(source, child)
+    if turn_ended {
+      assert_eq(closers, [])
+    } else {
+      assert_eq(closers.length(), 1)
+      match closers[0].data {
+        @session.TurnEnd(data) => assert_eq(data.reason, @session.Forked)
+        _ => fail("expected a forked turn/end")
+      }
+    }
+    assert_eq(child.inherited_event_count.value, copied.length())
+    assert_eq(child.derive_messages(), source.derive_messages())
+  }
+}
+
+///|
+test "leaves a plugin bracket left open at the cut untouched (fork.spec.ts:405)" {
+  let store = test_store()
+  let source = open_turn_source(store, "open-bracket")
+  let _ = appended(source, bracket_open_event(0, "op-live").data)
+
+  let child = store.fork(
+    @session.Live(source),
+    child_session_id=@session.session_id("open-bracket-child"),
+  )
+  assert_eq(fork_closers(source, child).map(fn(event) { event.event_type() }), [
+    "turn/end",
+  ])
+  let events = child.snapshot_events()
+  assert_eq(
+    events[child.inherited_event_count.value].data,
+    @session.SessionEndSeed({ inherited: true, }),
+  )
 }
 
 ///|

@@ -20,6 +20,10 @@ pub fn is_json_value(Json) -> Bool
 pub fn snapshot_json_value(Json) -> Json?
 
 // Errors
+pub suberror AppendToSealedView {
+  AppendToSealedView
+}
+pub fn AppendToSealedView::message(Self) -> String
 
 // Types and methods
 pub(all) struct Branded[B] {
@@ -45,6 +49,34 @@ pub fn[K, V] KeyedValues::length(Self[K, V]) -> Int
 pub fn[K : Hash + Eq, V] KeyedValues::new() -> Self[K, V]
 pub fn[K : Hash + Eq, V] KeyedValues::set(Self[K, V], K, V) -> Unit
 pub fn[K, V] KeyedValues::values(Self[K, V]) -> Array[V]
+
+pub(all) struct LengthReadOptions {
+  step : Int?
+  offset : Int?
+}
+
+pub struct PartialArguments {
+  // private fields
+}
+pub fn PartialArguments::append(Self, String) -> Unit raise AppendToSealedView
+pub fn PartialArguments::closed(Self) -> Bool
+pub fn PartialArguments::complete(Self, String) -> Bool
+pub fn PartialArguments::empty() -> Self
+pub fn PartialArguments::from_object(Json) -> Self
+pub fn PartialArguments::from_text(String) -> Self
+pub fn PartialArguments::has(Self, String) -> Bool
+pub fn PartialArguments::invalid(Self) -> Bool
+pub fn PartialArguments::is_sealed(Self) -> Bool
+pub fn PartialArguments::keys(Self) -> Array[String]
+pub fn PartialArguments::new() -> Self
+pub fn PartialArguments::refresh(Self) -> Bool
+pub fn PartialArguments::settle(Self, String) -> Self
+pub fn PartialArguments::string_exceeds(Self, String, Int) -> Bool
+pub fn PartialArguments::string_length(Self, String, options? : LengthReadOptions) -> Int?
+pub fn PartialArguments::text(Self, String) -> String?
+pub fn PartialArguments::text_prefix(Self, String, Int) -> String?
+pub fn PartialArguments::value(Self, String) -> Json?
+pub impl Eq for PartialArguments
 
 // Type aliases
 pub using @builtin {type Json as JsonValue}

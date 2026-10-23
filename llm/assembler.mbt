@@ -7,6 +7,11 @@
 // assembler throws for unhandled types escaping the closed union at runtime.
 // MoonBit `BlockType` is a closed enum, so those runtime-escape throws are
 // unreachable here; the remaining invariant violations abort via `panic`.
+//
+// 0.2.1-rc.2 sync: `message()` takes provider/model attribution and no longer
+// defaults the source to a `plugin` kind (upstream removed the shared
+// `plugin` source kind); the port requires the attribution, as it requires
+// the message identity.
 
 ///|
 /// Mutable per-index assembly state for one streamed block.
@@ -116,7 +121,8 @@ fn block_type_of(block : ContentBlock) -> BlockType {
     Image(_) => ImageT
     File(_) => FileT
     ToolCall(_) => ToolCallT
-    ToolResult(_) => ToolResultT
+    ToolAddition(_) => ToolAdditionT
+    ToolRemoval(_) => ToolRemovalT
   }
 }
 
@@ -323,19 +329,21 @@ pub fn BlockAssembler::replay_state(self : BlockAssembler) -> ReplayEnvelope? {
 }
 
 ///|
-/// The assembled assistant message. Source: `assembler.ts` `message`.
+/// The assembled assistant message. The source is provider/model attribution
+/// (upstream takes `Omit<ModelMessageSource, 'kind'>`; there is no `plugin`
+/// default source anymore). Source: `assembler.ts` `message`.
 pub fn BlockAssembler::message(
   self : BlockAssembler,
   id~ : MessageId,
-  source? : MessageSource,
+  provider~ : String,
+  model~ : String,
+  replay_state? : String? = None,
 ) -> Message {
-  create_message(
+  create_assistant_message(
     id~,
-    role=Assistant,
     content=self.blocks(),
-    source=match source {
-      Some(source) => source
-      None => Plugin("dsh-llm/assembler", Undeclared)
-    },
+    provider~,
+    model~,
+    replay_state~,
   )
 }

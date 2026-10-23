@@ -30,14 +30,15 @@
 // the vocabulary its signatures are written in. The earlier stages declared
 // only the carriers the DSL reads and forwards; the execution stage completed
 // them, so `ToolRunContext` now carries the eight execution fields plus
-// `deferContext`/`concludeTurn`, and `ToolDefinition` carries `finalizeContent`.
-// `ToolExecution`'s own token/parent/agent live in `registry.mbt`, and the
-// `ToolExecutionResult` envelope lives in `execution.mbt`. The two presenters
-// are declared here — stage 8 landed `presentation.mbt`, so `presentCall` /
-// `presentResult` have the view vocabulary they return, and they join
-// `ToolDefinition` as optional closures beside every other tool callback. See
-// `schema.mbt` for how `defineTool` wraps the presenters and forwards the
-// finalizer.
+// `deferContext`/`concludeTurn`, and `ToolDefinition` carries
+// `finalizeContent`, `projectContent` and `deferLoading`. `ToolExecution`'s
+// own token/parent/agent live in `registry.mbt`, and the `ToolExecutionResult`
+// envelope lives in `execution.mbt`. The two presenters are declared here —
+// stage 8 landed `presentation.mbt`, so `presentCall` / `presentResult` have
+// the view vocabulary they return, and they join `ToolDefinition` as optional
+// closures beside every other tool callback. See `schema.mbt` for how
+// `defineTool` wraps the presenters and forwards the finalizer, the
+// projector and `deferLoading`.
 
 ///|
 /// Payload recorded when one nested PTC mode Tool dispatch starts.
@@ -73,6 +74,10 @@ pub(all) struct PtcDispatchEventData {
   arguments : Json
   is_error : Bool
   content : Array[@llm.ContentBlock]
+  /// Replayable tool-owned presentation metadata, separate from model
+  /// content. Added upstream at `types.ts:24` (`meta?: JsonValue`); absent
+  /// when the tool declared no projector.
+  meta : Json?
   /// Optional failure identity and raw user-facing detail, outside
   /// model-facing content.
   failure : PtcDispatchFailureIdentity?
@@ -109,8 +114,9 @@ pub(all) struct ToolOutputDefinition {
   /// Pure projection from validated arguments and value to Native/model
   /// content.
   render : (Json, Json) -> Array[@llm.ContentBlock]
-  /// Pure replayable presentation projection, computed only for top-level
-  /// calls. Absent when the tool declared none.
+  /// Pure replayable presentation projection for native and nested calls.
+  /// Absent when the tool declared none. (Upstream 0.2.1 removed the
+  /// top-level-only gate at `index.ts:1850`; see `create_success_result`.)
   presentation_meta : ((Json, Json) -> Json)?
 }
 
@@ -173,6 +179,12 @@ pub(all) struct ToolDefinition {
   description : String
   /// JSON Schema object for the arguments.
   parameters : Json
+  /// Whether the model may defer loading this tool's definition until a
+  /// developer message names it. The TS option is `deferLoading?: true`, so
+  /// `false` is its absence; `schema_of` preserves the flag through every
+  /// schema projection, as `index.ts:1297` does.
+  /// Source: `schema.ts:500` `DefineToolOptions.deferLoading`.
+  defer_loading : Bool
   /// Mandatory canonical output declaration.
   output : ToolOutputDefinition
   /// Run one accepted call and return only its canonical lossless-JSON value.
@@ -201,6 +213,14 @@ pub(all) struct ToolDefinition {
   /// preserves the content. Absent when the tool declared none.
   /// Source: `index.ts:241` `finalizeContent`.
   finalize_content : ContentFinalizer?
+  /// Execution-prepared content installed before `tools/post-execute` policies.
+  /// The registry snapshots this callback when the call starts and runs it once
+  /// for a normalized outcome entering post-execute; policy replacements remain
+  /// authoritative, and a raise is contained as the call's final error, exactly
+  /// as a throwing projector is at `index.ts:1648-1660`. Returning `None`
+  /// preserves the renderer output. Absent when the tool declared none.
+  /// Source: `index.ts:238` `projectContent` (added upstream in 0.2.1).
+  project_content : ContentProjector?
 }
 
 ///|
@@ -213,5 +233,22 @@ pub(all) struct ToolDefinition {
 /// containment has a subject, which is what
 /// `tools.spec.ts:203` exercises.
 pub type ContentFinalizer = (ToolExecution, ToolExecutionResult) -> Array[
+  @llm.ContentBlock,
+]? raise Error
+
+///|
+/// A tool-owned content projection installed on the normalized outcome before
+/// `tools/post-execute` policies run.
+///
+/// Source: `index.ts:238` `projectContent`. TS types the callback
+/// `(exec, result) => ContentBlock[] | undefined` and the registry still
+/// contains a raise as one safe final error (the `:1648-1660` try/catch), so
+/// the port declares `raise Error` for the same reason `ContentFinalizer`
+/// does. The snapshot semantics differ from the finalizer in one deliberate
+/// way upstream pins at `tools.spec.ts`: the callback is captured when the
+/// call starts, so a definition mutated mid-call cannot change which
+/// projection runs, while post-execute replacements remain authoritative over
+/// what it produced.
+pub type ContentProjector = (ToolExecution, ToolExecutionResult) -> Array[
   @llm.ContentBlock,
 ]? raise Error

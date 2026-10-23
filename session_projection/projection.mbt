@@ -491,6 +491,15 @@ pub fn[V] SessionProjectionRegistry::from_context(
 /// disposer) removes the key — and the unit's cached cells — from subsequent
 /// drives and snapshots.
 ///
+/// 0.2.1-rc.2 returns the Cordis effect's own disposer from `register`
+/// (`index.ts:292-293`, `return dispose`, replacing the `() => void dispose()`
+/// wrapper) so a caller yielding it into a composite effect keeps one live
+/// disposer the effect can adopt. The port already returns the exact
+/// `Context::effect` disposer — it never wrapped it — so the change converges
+/// the port and upstream; the case that guards the lifetime is
+/// `projection_test.mbt` "keeps a yielded registration live until the composite
+/// finishes using it".
+///
 /// The two rejections run before the effect is installed; see the file header.
 pub fn[V] SessionProjectionRegistry::register(
   self : SessionProjectionRegistry[V],

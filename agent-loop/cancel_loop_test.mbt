@@ -194,8 +194,10 @@ fn message_texts(messages : Array[@llm.Message]) -> Array[String] {
     }
     match message.role {
       System => "system:" + text
+      Developer => "developer:" + text
       User => "user:" + text
       Assistant => "assistant:" + text
+      Tool => "tool:" + text
     }
   })
 }

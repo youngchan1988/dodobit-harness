@@ -17,7 +17,7 @@ pub const RUN_CODE_DESCRIPTION_PARAM_DESCRIPTION : String = "Clear, concise desc
 
 pub const RUN_CODE_NAME : String = "run_code"
 
-pub fn approval_request(agent~ : @scope.ScopeKey, tool_name~ : String, call_id~ : @util.Branded[@llm.ToolCallIdTag], reason? : String) -> ApprovalRequest
+pub fn approval_request(agent~ : @scope.ScopeKey, tool_name~ : String, call_id~ : @util.Branded[@llm.ToolCallIdTag], reason? : String, display_reason? : LocalizedText) -> ApprovalRequest
 
 pub fn approval_service((ApprovalRequest) -> ApprovalOutcome raise) -> ApprovalService
 
@@ -61,6 +61,8 @@ pub fn json_schema_error(Array[String]) -> JsonSchemaError
 
 pub fn json_schema_type_name(JsonSchemaType) -> String
 
+pub fn localized_text(String, locales? : Map[String, String]) -> LocalizedText
+
 pub fn parameter_schema_spec_to_json_schema(Json) -> Json raise JsonSchemaError
 
 pub fn post_decision_accept() -> PostToolDecision
@@ -75,7 +77,7 @@ pub let post_execute_event : String
 
 pub fn pre_decision_allow() -> PreToolDecision
 
-pub fn pre_decision_ask(reason? : String) -> PreToolDecision
+pub fn pre_decision_ask(reason? : String, display_reason? : LocalizedText) -> PreToolDecision
 
 pub fn pre_decision_deny(String, info? : ToolErrorInfo) -> PreToolDecision
 
@@ -89,7 +91,7 @@ pub let ptc_only_instruction : String
 
 pub let ptc_only_section_name : String
 
-pub fn ptc_runtime_seam(language~ : String, execution_instructions? : String, timeout? : PtcTimeoutBudget, sandbox_mode? : String) -> PtcRuntimeSeam
+pub fn ptc_runtime_seam(language~ : String, program_format? : PtcProgramFormat, execution_instructions? : String, timeout? : PtcTimeoutBudget, sandbox_mode? : String) -> PtcRuntimeSeam
 
 pub fn python_flavor() -> RunCodeFlavor
 
@@ -97,7 +99,7 @@ pub fn read_file_line(Int, String) -> ReadFileLine
 
 pub fn read_result_view(title? : String, path~ : String, offset~ : Int, lines~ : Array[ReadFileLine], total_lines~ : Int, lang? : String, content? : Array[@llm.ContentBlock]) -> ReadResultView
 
-pub fn register_sdk_renderer(String, (Array[ToolSdkSchema]) -> String) -> Unit
+pub fn register_sdk_renderer(String, (Array[ToolSdkSchema], PtcProgramFormat) -> String) -> Unit
 
 pub fn render_value(Json) -> String
 
@@ -111,6 +113,8 @@ pub fn run_code_controls() -> Map[String, Json]
 
 pub fn run_code_description(() -> PtcRuntimeSeam?) -> String raise
 
+pub fn run_code_flavor(String, program_description? : String, output_instruction? : String, code_description? : String) -> RunCodeFlavor
+
 pub fn run_code_flavors() -> Map[String, RunCodeFlavor]
 
 pub fn run_code_output(() -> PtcRuntimeSeam?) -> ToolOutputDefinition raise
@@ -119,7 +123,7 @@ pub fn run_code_output_schema() -> Json raise
 
 pub fn run_code_parameters(() -> PtcRuntimeSeam?) -> Json raise
 
-pub fn sdk_renderer(String) -> ((Array[ToolSdkSchema]) -> String)?
+pub fn sdk_renderer(String) -> ((Array[ToolSdkSchema], PtcProgramFormat) -> String)?
 
 pub fn sdk_renderer_languages() -> Array[String]
 
@@ -162,6 +166,8 @@ pub let tool_runtime_scheduler : String
 pub let tools_service : String
 
 pub fn typescript_flavor() -> RunCodeFlavor
+
+pub fn typescript_function_body_flavor() -> RunCodeFlavor
 
 pub fn validate_args(Json, Json) -> Array[String] raise JsonSchemaError
 
@@ -229,6 +235,7 @@ pub(all) struct ApprovalRequest {
   tool_name : String
   call_id : @util.Branded[@llm.ToolCallIdTag]
   reason : String?
+  display_reason : LocalizedText?
 }
 
 pub(all) struct ApprovalService {
@@ -256,7 +263,9 @@ pub(all) struct DefineToolOptions {
   is_concurrency_safe : ((Json) -> Bool)?
   present_call : ((Json) -> ToolCallView?)?
   present_result : ((Json, ToolResult) -> ToolResultView?)?
+  defer_loading : Bool
   finalize_content : ((ToolExecution, ToolExecutionResult) -> Array[@llm.ContentBlock]? raise)?
+  project_content : ((ToolExecution, ToolExecutionResult) -> Array[@llm.ContentBlock]? raise)?
   execute : (Json, ToolRunContext) -> Json raise
 }
 
@@ -310,6 +319,11 @@ pub(all) enum JsonSchemaType {
   NullT
 } derive(Eq, @debug.Debug)
 
+pub(all) struct LocalizedText {
+  en : String
+  locales : Map[String, String]
+} derive(Eq, @debug.Debug)
+
 pub(all) enum PostToolDecision {
   Accept(Array[@llm.ContentBlock]?, Json?, Array[@llm.Message]?)
   Block(Array[@llm.ContentBlock], Array[@llm.Message]?)
@@ -318,8 +332,26 @@ pub(all) enum PostToolDecision {
 pub(all) enum PreToolDecision {
   Allow
   Deny(String, ToolErrorInfo?)
-  Ask(String?)
+  Ask(String?, LocalizedText?)
 } derive(Eq, @debug.Debug)
+
+pub(all) struct PtcCall {
+  mode : String
+  mut aborted : Bool
+  mut abort_reason : String?
+} derive(@debug.Debug)
+pub fn PtcCall::abort_reason(Self) -> String?
+pub fn PtcCall::is_aborted(Self) -> Bool
+
+pub struct PtcCalls {
+  calls : Map[String, Array[PtcCall]]
+  mut disposed : Bool
+}
+pub fn PtcCalls::dispose(Self) -> Unit
+pub fn PtcCalls::is_disposed(Self) -> Bool
+pub fn PtcCalls::new() -> Self
+pub fn[T] PtcCalls::run(Self, String, () -> String, (PtcCall) -> T raise) -> T raise
+pub fn PtcCalls::sandbox_mode_changed(Self, String, String) -> Unit
 
 pub(all) struct PtcDispatchEventData {
   root_call_id : @util.Branded[@llm.ToolCallIdTag]
@@ -329,6 +361,7 @@ pub(all) struct PtcDispatchEventData {
   arguments : Json
   is_error : Bool
   content : Array[@llm.ContentBlock]
+  meta : Json?
   failure : PtcDispatchFailureIdentity?
 } derive(Eq, @debug.Debug)
 pub fn PtcDispatchEventData::to_dispatch_start(Self) -> PtcDispatchStartEventData
@@ -351,8 +384,15 @@ pub(all) struct PtcDispatchStartEventData {
   arguments : Json
 } derive(Eq, @debug.Debug)
 
+pub(all) enum PtcProgramFormat {
+  FunctionBody
+  Repl
+} derive(Eq, @debug.Debug)
+pub fn PtcProgramFormat::name(Self) -> String
+
 pub(all) struct PtcRuntimeSeam {
   language : String
+  program_format : PtcProgramFormat
   execution_instructions : String?
   timeout : PtcTimeoutBudget?
   sandbox_mode : String?
@@ -476,6 +516,7 @@ pub(all) struct ToolDefinition {
   name : String
   description : String
   parameters : Json
+  defer_loading : Bool
   output : ToolOutputDefinition
   execute : (Json, ToolRunContext) -> Json raise
   timeout_ms : Int?
@@ -483,6 +524,7 @@ pub(all) struct ToolDefinition {
   present_call : ((Json) -> ToolCallView?)?
   present_result : ((Json, ToolResult) -> ToolResultView?)?
   finalize_content : ((ToolExecution, ToolExecutionResult) -> Array[@llm.ContentBlock]? raise)?
+  project_content : ((ToolExecution, ToolExecutionResult) -> Array[@llm.ContentBlock]? raise)?
 }
 
 pub(all) struct ToolErrorInfo {
@@ -575,7 +617,6 @@ pub(all) struct ToolOutputDefinition {
 pub(all) enum ToolPresentationMode {
   Native
   Ptc
-  Both
 } derive(Eq, @debug.Debug)
 pub fn ToolPresentationMode::name(Self) -> String
 
@@ -693,13 +734,15 @@ pub(all) struct WebSource {
 // Type aliases
 pub type ContentFinalizer = (ToolExecution, ToolExecutionResult) -> Array[@llm.ContentBlock]? raise
 
+pub type ContentProjector = (ToolExecution, ToolExecutionResult) -> Array[@llm.ContentBlock]? raise
+
 pub type ExecuteWaterfall[V] = ToolWaterfall[V, ToolRunContext, ToolExecutionResult]
 
 pub type PostExecuteWaterfall[V] = ToolWaterfall[V, (ToolExecution, ToolExecutionResult), PostToolDecision]
 
 pub type PreExecuteWaterfall[V] = ToolWaterfall[V, ToolExecution, PreToolDecision]
 
-pub type SdkRenderer = (Array[ToolSdkSchema]) -> String
+pub type SdkRenderer = (Array[ToolSdkSchema], PtcProgramFormat) -> String
 
 pub type ToolExecutionToken = @util.Branded[ToolExecutionTokenTag]
 

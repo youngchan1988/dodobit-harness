@@ -42,6 +42,7 @@ test "the settle payload is its start payload plus the durable outcome (types.ts
     arguments: start.arguments,
     is_error: true,
     content: [@llm.Text({ text: "boom", })],
+    meta: None,
     failure: Some({ name: "HarnessError", code: "ENOSPC", reason: None, }),
   }
   // The pairing half round-trips, which is how a UI matches the two events.
@@ -64,6 +65,7 @@ test "a sub-call that settles cleanly carries no failure identity (types.ts:24)"
     arguments: jobj({}),
     is_error: false,
     content: [],
+    meta: None,
     failure: None,
   }
   assert_eq(settle.failure, None)

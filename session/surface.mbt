@@ -1,7 +1,7 @@
 // Surface layer on top of the session event log: an ordered view of events that
 // produce LLM messages. The append-only log remains the source of truth.
 //
-// Ported from deepseek-harness `packages/core/session/src/surface.ts` (662
+// Ported from deepseek-harness `packages/core/session/src/surface.ts` (712
 // lines).
 //
 // Error model. The plan's `throw new Error(...)` -> `Err(...)` mapping puts
@@ -24,8 +24,23 @@
 //   ported counterpart.
 // - `validateSessionEventData`'s "data must be an object", "header must be an
 //   object" and "must omit header.system" rejections are likewise unreachable:
-//   `SessionEventData` is a typed enum and `EpochHeader` has no `system` field.
-//   The two "must omit empty" checks and the tool-failure check are ported.
+//   `SessionEventData` is a typed enum and `EpochHeader` has no `system` field
+//   (retired upstream as `system?: never`; see `types.mbt`). The two "must omit
+//   empty" checks and the tool-failure check are ported. The developer-role
+//   checks ARE ported: a mismatched role is representable because the port's
+//   `Message` is one struct for every role, so `user/message` can carry a
+//   developer-role message and vice versa.
+// - The developer-header binding rules (`assertDeveloperHeader`) lose two
+//   shape checks to the type system: a `headerSeq` is a `SessionSeq` (never a
+//   negative zero or a fraction) and the port's `ToolAddition` block has no
+//   inline `tool` field to reject (`tool-addition must omit inline tool
+//   definitions` is unrepresentable, mirroring upstream's `tool?: never`
+//   reservation). The `deferLoading !== true` rule has no counterpart either:
+//   the port's `ToolSchema.defer_loading` is a `Bool` where upstream types
+//   `deferLoading?: true`, and `false` encodes the absent field (see
+//   `llm/types.mbt`), so "present and false" cannot be spelled. The remaining
+//   rules — exactly-one definition, complete definition (description string,
+//   object parameters), earlier-header reference — are ported.
 // - `isDeepEqualJson` (a hand-rolled deep comparison written to keep the module
 //   free of `node:` imports) is the core `Eq for Json`, which is the same
 //   structural relation. `assert_tool_result_rewrite` compares `ToolResultData`
@@ -154,9 +169,13 @@ pub fn is_replacement_surface_event(event : SessionEvent) -> Bool {
 ///|
 /// Project a single event into the LLM message it derives to, or `None` when it
 /// produces none — a non-surface event (attempt, boundary, log-only record) or
-/// an empty-content assistant/system message (which exists only to host usage or
-/// to record "no system prompt").
-/// Source: `surface.ts:119` `deriveEventMessage`.
+/// an empty-content system, developer, or assistant message. An empty
+/// assistant event exists only to host a max-tokens step's usage; an empty
+/// system or developer node keeps its surface position without adding a wire
+/// message. A caller reconstructing model input supplies the same prefix's
+/// `projected_messages` from `fold_surface`; without that map this function
+/// reads original event content. Session instance methods apply the live
+/// projection. Source: `surface.ts:119` `deriveEventMessage`.
 pub fn derive_event_message(
   event : SessionEvent,
   projected_messages? : Map[SessionSeq, @llm.Message],
@@ -170,12 +189,20 @@ pub fn derive_event_message(
     None => ()
   }
   match event.data {
+    // Ordinary prompts and injected context retain producer-owned framing.
+    // See Derived history in packages/core/session/README.md.
     UserMessage(message) => Some(message)
-    // An empty-content message projects to no wire message. For system/message
-    // the node records "no system prompt" while keeping its surface position;
-    // for assistant/message the event exists only to host a max-tokens step's
-    // usage.
+    // Empty system and developer nodes retain their surface positions without
+    // adding wire messages. An empty assistant event hosts a max-tokens step's
+    // usage and must not inject a content-less turn into the provider
+    // transcript.
     SystemMessage(data) =>
+      if data.message.content.length() == 0 {
+        None
+      } else {
+        Some(data.message)
+      }
+    DeveloperMessage(data) =>
       if data.message.content.length() == 0 {
         None
       } else {
@@ -208,11 +235,11 @@ fn join_seqs(values : Array[SessionSeq]) -> String {
 }
 
 ///|
-/// Reject noncanonical request-header fields and contradictory tool failure
-/// metadata. This does not validate complete event payloads or embedded provider
-/// streams.
+/// Reject noncanonical request-header fields, developer roles/content, and
+/// contradictory tool failure metadata. This does not validate complete event
+/// payloads or embedded provider streams.
 ///
-/// Source: `surface.ts:172` `validateSessionEventData`. The `subject` is the
+/// Source: `surface.ts:163` `validateSessionEventData`. The `subject` is the
 /// caller's description of the event's location and is what makes the rejection
 /// locatable.
 pub fn validate_session_event_data(
@@ -230,6 +257,73 @@ fn validate_session_event_data_raise(
   event : SessionEvent,
   subject : String,
 ) -> Unit raise SessionSurfaceError {
+  // Developer-role and tool-change content checks, over the five
+  // message-producing types. The port's `Message` is one struct for every
+  // role, so the TS "must occur together" pairing is representable here.
+  let developer_pairing = match event.data {
+    UserMessage(message) => Some((message, false))
+    SystemMessage(data) => Some((data.message, false))
+    DeveloperMessage(data) => Some((data.message, true))
+    AssistantMessage(data) => Some((data.message, false))
+    ToolResult(data) => Some((data.message, false))
+    _ => None
+  }
+  match developer_pairing {
+    Some((message, is_developer_event)) => {
+      if is_developer_event != (message.role is @llm.Developer) {
+        raise Rejected(
+          "\{subject} developer/message and developer role must occur together",
+        )
+      }
+      if message.role != @llm.Developer {
+        let mut has_tool_change = false
+        for block in message.content {
+          match block {
+            @llm.ToolAddition(_) | @llm.ToolRemoval(_) => has_tool_change = true
+            _ => ()
+          }
+        }
+        if has_tool_change {
+          raise Rejected("\{subject} tool-change blocks require developer role")
+        }
+      }
+      if is_developer_event {
+        let mut has_additions = false
+        for block in message.content {
+          let (kind, tool_name) = match block {
+            @llm.ToolAddition(name) => ("tool-addition", name)
+            @llm.ToolRemoval(name) => ("tool-removal", name)
+            _ => continue
+          }
+          if tool_name.length() == 0 {
+            raise Rejected("\{subject} \{kind} requires a nonempty toolName")
+          }
+          if kind == "tool-addition" {
+            has_additions = true
+          }
+        }
+        // `headerSeq` is required exactly when tool additions are present.
+        // The inline-definition rejection (`tool-addition must omit inline
+        // tool definitions`) is unrepresentable: the port's `ToolAddition`
+        // block has no inline `tool` field (see the file header).
+        let header_seq = match event.data {
+          DeveloperMessage(data) => data.header_seq
+          _ => None
+        }
+        if has_additions && header_seq is None {
+          raise Rejected(
+            "\{subject} requires headerSeq exactly when tool additions are present",
+          )
+        }
+        if !has_additions && header_seq is Some(_) {
+          raise Rejected(
+            "\{subject} requires headerSeq exactly when tool additions are present",
+          )
+        }
+      }
+    }
+    None => ()
+  }
   match event.data {
     RequestHeader(data) => {
       match data.header.tools {
@@ -250,23 +344,12 @@ fn validate_session_event_data_raise(
     ToolResult(data) =>
       match data.error {
         None => ()
-        Some(_) => {
-          // The failure identity is allowed only when the tool-result block
-          // itself says the call failed.
-          let block_is_error = if data.message.content.length() > 0 {
-            match data.message.content[0] {
-              @llm.ToolResult(block) => block.is_error
-              _ => false
-            }
-          } else {
-            false
+        Some(_) =>
+          // The failure identity is allowed only when the tool-result
+          // message itself says the call failed.
+          if !(data.message.is_error is Some(true)) {
+            raise Rejected("\{subject} error requires message.isError === true")
           }
-          if !block_is_error {
-            raise Rejected(
-              "\{subject} error requires message content[0].isError === true",
-            )
-          }
-        }
       }
     _ => ()
   }
@@ -435,6 +518,96 @@ fn assert_source_event_references(
 }
 
 ///|
+/// Resolve tool additions against their immutable historical request header.
+/// Source: `surface.ts:367` `assertDeveloperHeader`.
+///
+/// Runs the event-local developer checks again (the TS calls
+/// `validateSessionEventData` first, which is idempotent here), then binds
+/// every `tool-addition` block to exactly one complete definition in the
+/// referenced earlier `request/header`. The `deferLoading !== true`
+/// rejection has no counterpart — the port's `Bool` encodes the absent field
+/// as `false` (see the file header).
+fn assert_developer_header(
+  event : SessionEvent,
+  events : Array[SessionEvent],
+  base_seq : SessionLogOffset,
+) -> Unit raise SessionSurfaceError {
+  let data = match event.data {
+    DeveloperMessage(data) => data
+    _ => return
+  }
+  validate_session_event_data_raise(
+    event,
+    "developer/message at seq \{event.seq.value}",
+  )
+  let header_seq = match data.header_seq {
+    None => return
+    Some(header_seq) => header_seq
+  }
+  let header_index = header_seq.value - base_seq.value
+  let header_event = if header_index >= 0 && header_index < events.length() {
+    Some(events[header_index])
+  } else {
+    None
+  }
+  let tools = match header_event {
+    Some({ data: RequestHeader(header), .. }) =>
+      if header_seq.value < event.seq.value {
+        header.header.tools
+      } else {
+        raise Rejected(
+          "developer/message headerSeq must reference an earlier request/header",
+        )
+      }
+    _ =>
+      raise Rejected(
+        "developer/message headerSeq must reference an earlier request/header",
+      )
+  }
+  match tools {
+    Some(tools) =>
+      for block in data.message.content {
+        let tool_name = match block {
+          @llm.ToolAddition(name) => name
+          _ => continue
+        }
+        let definitions = tools.filter(fn(tool) { tool.name == tool_name })
+        if definitions.length() != 1 {
+          raise Rejected(
+            "developer/message tool-addition \"\{tool_name}\" must name exactly one tool in headerSeq \{header_seq.value}",
+          )
+        }
+        let definition = definitions[0]
+        if definition.description.length() == 0 ||
+          !is_json_object(definition.parameters) {
+          raise Rejected(
+            "developer/message tool-addition \"\{tool_name}\" requires a complete tool definition in headerSeq \{header_seq.value}",
+          )
+        }
+      }
+    None =>
+      // An addition against a tool-less header names zero tools, the same
+      // "exactly one" violation an ambiguous name produces.
+      for block in data.message.content {
+        match block {
+          @llm.ToolAddition(tool_name) =>
+            raise Rejected(
+              "developer/message tool-addition \"\{tool_name}\" must name exactly one tool in headerSeq \{header_seq.value}",
+            )
+          _ => ()
+        }
+      }
+  }
+}
+
+///|
+/// Whether one JSON value is an object, the shape a tool's `parameters` must
+/// hold. Source: `surface.ts:387` `isRecord(definition.parameters)`.
+fn is_json_object(value : Json) -> Bool {
+  value is Json::Object(_)
+}
+
+///|
 /// Validate one event's surface metadata without checking membership in a log
 /// or surface. Unknown ignorable records retain opaque metadata and never change
 /// the surface.
@@ -511,48 +684,31 @@ fn replacement_range(
 }
 
 ///|
-/// One message with its first content block's model-facing content blanked.
+/// One message with its model-facing content blanked.
 ///
-/// Source: `surface.ts:424` builds `{ ...message, content: [{ ...firstBlock,
-/// content: null }] }` for both sides of the comparison, so the first block's
-/// nested content is excluded while everything else about the block — and every
-/// later block — is compared.
-fn blank_first_block_content(message : @llm.Message) -> @llm.Message {
-  let blocks : Array[@llm.ContentBlock] = []
-  for index, block in message.content {
-    if index == 0 {
-      blocks.push(
-        match block {
-          // The one block kind whose model-facing payload nests.
-          @llm.ToolResult(result) =>
-            @llm.ToolResult({
-              tool_call_id: result.tool_call_id,
-              content: [],
-              is_error: result.is_error,
-            })
-          other => other
-        },
-      )
-    } else {
-      blocks.push(block)
-    }
-  }
+/// Source: `surface.ts:470` builds `{ ...message, content: null }` for both
+/// sides of the comparison: the WHOLE content array is excluded, so a
+/// tool/result surface replacement may change only the message content — never
+/// the identity, role, source, call correlation, or any settled metadata.
+fn blank_message_content(message : @llm.Message) -> @llm.Message {
   {
     id: message.id,
     role: message.role,
-    content: blocks,
+    content: [],
     source: message.source,
+    tool_call_id: message.tool_call_id,
+    is_error: message.is_error,
   }
 }
 
 ///|
-/// The comparable shape of one tool result: everything except the result
-/// block's model-facing content.
+/// The comparable shape of one tool result: everything except the message's
+/// model-facing content.
 fn tool_result_shape(data : ToolResultData) -> ToolResultData {
   {
     turn: data.turn,
     step: data.step,
-    message: blank_first_block_content(data.message),
+    message: blank_message_content(data.message),
     error: data.error,
     meta: data.meta,
   }
@@ -680,6 +836,7 @@ fn plan_surface_event(
     )
   }
   let surface_op = validate_surface_metadata_raise(event)
+  assert_developer_header(event, events, base_seq)
   match find_projection(projections, event.event_type()) {
     Some(projection) => {
       let messages = match

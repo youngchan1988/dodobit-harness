@@ -5,6 +5,12 @@
 // `deepseek-harness/packages/core/scope/src/index.ts` and mirrors the matching
 // case of `.../tests/scope.spec.ts`, which is the behavior list this file ports.
 // The spec is authoritative for the behavior; the TS source for the mechanics.
+//
+// Upstream 0.2.1-rc.2 touched only `scope.spec.ts:207` in this spec, dropping
+// one `as unknown as` cast step in a test-local emit shim (a stricter
+// `Context` typing made the intermediate assertion unnecessary). No behavior
+// changed and the port, which builds its dispatch receiver explicitly, is
+// unaffected.
 
 ///|
 /// The host's service value type for these tests. The port's contexts are typed

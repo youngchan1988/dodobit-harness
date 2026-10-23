@@ -109,6 +109,7 @@ fn scope_key(scope : @scope.Scope[TestService]) -> @scope.ScopeKey {
 fn tool(name : String, description? : String = "") -> @llm.ToolSchema {
   let description = if description == "" { name } else { description }
   {
+    defer_loading: false,
     name,
     description,
     parameters: Json::object({
@@ -262,7 +263,7 @@ fn assembled_context(
   name : String,
   text : String,
 ) -> @system_prompt.AssembledContext {
-  { name, text, }
+  { name, text, interpolate: None, }
 }
 
 ///|

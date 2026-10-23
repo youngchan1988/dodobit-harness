@@ -88,12 +88,14 @@ test "emits a Python-flavored run_code schema under a python runtime (ptc.spec.t
   }
   let description = @tools.run_code_description(peek)
   assert_true(description.contains("Execute a Python program"))
-  assert_true(description.contains("`return <value>`"))
+  // 0.2.1 replaced the hand-written Python flavor with the shared factory, so
+  // the output instruction is the generic curated-output sentence.
+  assert_true(description.contains("Curate the program output."))
   assert_true(description.contains("`description`"))
   assert_false(description.contains("TypeScript"))
   assert_eq(
     parameter_description(@tools.run_code_parameters(peek), "code"),
-    "The program: the body of an async Python function.",
+    "The Python program to execute, following this tool's execution instructions.",
   )
 }
 
@@ -126,7 +128,7 @@ test "degrades the run_code flavor to TypeScript when no runtime is mounted (ptc
   )
   assert_eq(
     parameter_description(@tools.run_code_parameters(peek), "code"),
-    "The program: the body of an async TypeScript function.",
+    "The TypeScript program to execute, following this tool's execution instructions.",
   )
 }
 
@@ -150,7 +152,7 @@ test "advertises configured timeout values and one-execution scope only when sup
   assert_true(description.contains("Programs start with an empty environment."))
   assert_true(
     description.contains(
-      "The working directory is the Session's current directory.",
+      "Each program starts in the Session's current directory. Running programs keep their initial directory.",
     ),
   )
 
@@ -168,7 +170,7 @@ test "advertises configured timeout values and one-execution scope only when sup
   )
   assert_true(
     plain_description.contains(
-      "The working directory is the Session's current directory.",
+      "Each program starts in the Session's current directory. Running programs keep their initial directory.",
     ),
   )
 }

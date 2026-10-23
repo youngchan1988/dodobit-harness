@@ -37,8 +37,14 @@
 // **The typert registration is not ported.** TS's constructor registers an
 // `agent` lookup and a scoped host context with the typert registry
 // (`index.ts:257-270`); the typert registry is not a delivered package, and
-// nothing in this stage resolves through it. `agent.spec.ts:42-66` is that
-// registration's only test and is not ported here.
+// nothing in this stage resolves through it. 0.2.1-rc.2 tags both registrations
+// with `resource: 'session'` (the Workspace registry's evidence that the lookup
+// resolves against Session ids); that field travels with the same unported
+// registration. The constructor's matching new call,
+// `installTurnArchiveAdmission(ctx, sessionId => this.get(sessionId))`
+// (`index.ts:282`), is not ported either — see `types.mbt` for the reason.
+// `agent.spec.ts:42-66` is that registration's only test and is not ported
+// here.
 //
 // **`getTraceable` re-tracing is not ported.** TS resolves the factory through
 // the caller's context so a `Service`-backed factory's effects bind to the

@@ -1,12 +1,20 @@
-// Blackbox tests for the scoped-dispatch invariants.
+// Blackbox tests for the scoped-dispatch check.
 //
-// Each case names its source in
-// `deepseek-harness/packages/core/scope/src/invariant.ts` (the check) or
-// `.../src/scoped-events.generated.ts` (the table it checks against), and mirrors
-// the matching case of `.../tests/invariant.spec.ts`, which is the behavior list
-// this file ports. The spec dispatches through a real Cordis context; here the
-// receiver and the payload's subject reach the check directly, because a MoonBit
-// payload carries no field for a table to read.
+// Upstream deleted `packages/core/scope/tests/invariant.spec.ts` in 0.2.0-rc.2
+// together with the runtime-invariant plugin it tested ("remove runtime
+// invariants"). The port kept the check as the precondition its dispatch sites
+// run (`agent/events.mbt`, `system-prompt/waterfall.mbt`, `tools/execution.mbt`),
+// so the spec's dispatch-check cases survive here, with the invariant-plugin
+// framing dropped: the spec dispatched through a real Cordis context with the
+// plugin installed, while this file reaches the check directly, because a
+// MoonBit payload carries no field for a table to read. Each case names its
+// source in the deleted `.../src/invariant.ts` (the check) or
+// `.../src/scoped-events.generated.ts` (the table it checks against).
+//
+// Deviations from the TS source: the spec dispatched through a real Cordis
+// context with the invariant plugin installed; this file calls
+// `check_scoped_dispatch` directly, because the MoonBit port keeps only the
+// check its dispatch sites run, not the plugin that installed it.
 
 ///|
 /// Every declared event whose payload names the routing subject.

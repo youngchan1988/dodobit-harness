@@ -98,7 +98,7 @@ test "compares against the current derivation, not the boundary snapshot (invari
       @llm.create_user_message(
         id=@llm.message_id("step-context"),
         content=[@llm.Text({ text: "[step context]", })],
-        source=@llm.Plugin("x", @llm.Undeclared),
+        source=@llm.Named("x", @llm.Undeclared),
       ),
     ),
     surface_op=@session.Append,
@@ -200,6 +200,7 @@ test "compares the tools the request carries against the folded header (invarian
     ..invariant_request(boundary, "m"),
     tools: Some([
       @llm.ToolSchema::{
+        defer_loading: false,
         name: "echo",
         description: "echo",
         parameters: Json::object({}),

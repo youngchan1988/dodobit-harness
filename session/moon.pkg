@@ -4,3 +4,7 @@ import {
   "username/dodobit-harness/llm",
   "username/dodobit-harness/util",
 }
+
+import {
+  "moonbitlang/core/double",
+} for "test"

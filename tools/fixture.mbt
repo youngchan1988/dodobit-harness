@@ -191,18 +191,16 @@ fn content_block_to_json(block : @llm.ContentBlock) -> Json {
         "name": Json::string(call.name),
         "arguments": Json::string(call.arguments),
       })
-    ToolResult(result) => {
-      let fields : Map[String, Json] = Map([])
-      fields["type"] = Json::string("tool-result")
-      fields["toolCallId"] = Json::string(result.tool_call_id.value)
-      fields["content"] = Json::array(
-        content_blocks_to_json_list(result.content),
-      )
-      if result.is_error {
-        fields["isError"] = Json::boolean(true)
-      }
-      Json::object(fields)
-    }
+    ToolAddition(name) =>
+      Json::object({
+        "type": Json::string("tool-addition"),
+        "tool": Json::string(name),
+      })
+    ToolRemoval(name) =>
+      Json::object({
+        "type": Json::string("tool-removal"),
+        "tool": Json::string(name),
+      })
   }
 }
 
@@ -271,27 +269,16 @@ fn content_block_from_json(value : Json) -> @llm.ContentBlock? {
             _ => None
           }
         }
-        Some("tool-result") => {
-          let id = fields.get("toolCallId").bind(as_string)
-          let content = match fields.get("content").bind(as_array) {
-            Some(items) => content_blocks_from_json_list(items)
+        Some("tool-addition") =>
+          match fields.get("tool").bind(as_string) {
+            Some(name) => Some(@llm.ToolAddition(name))
             None => None
           }
-          match (id, content) {
-            (Some(id), Some(content)) =>
-              Some(
-                @llm.ToolResult({
-                  tool_call_id: @llm.tool_call_id(id),
-                  content,
-                  is_error: match fields.get("isError") {
-                    Some(True) => true
-                    _ => false
-                  },
-                }),
-              )
-            _ => None
+        Some("tool-removal") =>
+          match fields.get("tool").bind(as_string) {
+            Some(name) => Some(@llm.ToolRemoval(name))
+            None => None
           }
-        }
         _ => None
       }
   }
@@ -364,12 +351,14 @@ pub fn define_content_tool_fixture(
     name: options.name,
     description: options.description,
     parameters: options.parameters,
+    defer_loading: false,
     output: { schema: content_value_schema, render, presentation_meta: None, },
     timeout_ms: options.timeout_ms,
     is_concurrency_safe: options.is_concurrency_safe,
     present_call: options.present_call,
     present_result: options.present_result,
     finalize_content: options.finalize_content,
+    project_content: None,
     execute,
   })
 }
