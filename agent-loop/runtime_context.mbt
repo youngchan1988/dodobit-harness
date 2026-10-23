@@ -45,9 +45,16 @@
 // `content` for exactly `[Text(..)]`, which is the same predicate.
 
 ///|
-/// The plugin name both projections attribute their messages to.
-/// Source: `:14` `SOURCE`.
-pub let system_prompt_source : String = "@deepseek-ai/dsh-system-prompt"
+/// The producer kind the runtime-context snapshot is attributed to.
+/// Source: `:14` `SOURCE = 'runtime-context'`.
+///
+/// An earlier revision spelled this with the system-prompt plugin's module
+/// name, which made every durable snapshot claim a `kind` upstream never
+/// produces. The value is the source `kind` itself: `MessageSource::Named`
+/// encodes it as the message's producer tag (`agent-loop/message_json.mbt`), and
+/// the loop's admission pass matches on it to recognise a snapshot the
+/// projection already owns.
+pub let system_prompt_source : String = "runtime-context"
 
 ///|
 /// The snapshot a cleared runtime context is recorded as.
@@ -86,6 +93,18 @@ fn is_owned(message : @llm.Message) -> Bool {
     Named(name, _) => name == system_prompt_source
     _ => false
   }
+}
+
+///|
+/// Whether a message is one of this plugin's runtime-context snapshots.
+///
+/// The loop's admission pass needs the same test the projection uses to
+/// recognise its own retained snapshots: `agent.ts:413` compares
+/// `message.source.kind === 'runtime-context'`, and the pre-step decision may
+/// hand back an older snapshot that the freshly projected one has to replace
+/// at its accepted position.
+pub fn is_runtime_context_message(message : @llm.Message) -> Bool {
+  is_owned(message)
 }
 
 ///|

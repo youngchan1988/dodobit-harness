@@ -59,6 +59,8 @@ pub let inbox_projection_key : String
 
 pub let inbox_state_version : Int
 
+pub fn is_runtime_context_message(@llm.Message) -> Bool
+
 pub fn message_from_json(Json) -> @llm.Message?
 
 pub fn message_id_source(prefix? : String) -> () -> @util.Branded[@llm.MessageIdTag]
@@ -222,6 +224,7 @@ pub(all) struct LoopDeps[V] {
   store : @session.SessionStore
   tools : @tools.ToolRuntime[V]
   max_parallel_tool_calls : Int
+  warning_sink : (String) -> Unit
 }
 
 pub(all) struct LoopRequest {
@@ -232,6 +235,7 @@ pub(all) struct LoopRequest {
   max_tokens : Int?
   stop : Array[String]?
   messages : Array[@llm.Message]
+  tool_history : @llm.ToolHistory
   tools : Array[@llm.ToolSchema]?
 }
 
@@ -248,6 +252,7 @@ pub(all) struct PreparedLoopCall {
   adapter_defaults : @llm.LlmCallConfigAdapterDefaults
   system_prompt_update : @llm.SystemPromptUpdate?
   context_window : Int?
+  tool_update : @llm.ToolUpdate?
   stream : (LoopRequest) -> Array[@llm.StreamChunk] raise
 }
 

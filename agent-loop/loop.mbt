@@ -739,6 +739,15 @@ pub fn FactoryOwnership::track(
 ///
 /// The TS join on `startupTasks` is dropped with the tracking set (file
 /// header); the live-agent joins it performs are the ones this reproduces.
+///
+/// **Every teardown runs, and the failures are reported together.** TS's
+/// `Promise.allSettled` + `throwCollectedFailures` (`:145-155`) collects each
+/// rejection and rethrows one or an `AggregateError`; the port's teardown type
+/// is `() -> Unit` with no failure channel, so each agent's own `dispose`
+/// collects its unwind failures and reports them in ONE warning
+/// (`loop.mbt:AgentLoop::create`'s `dispose_failures`). The factory therefore
+/// still runs every teardown — one failing agent never skips another's — and
+/// the collected failure text reaches the host exactly once per agent.
 pub fn FactoryOwnership::dispose(self : FactoryOwnership) -> Unit {
   self.accepting.val = false
   self.teardown_reason.val = Some("agent loop is not active")
@@ -865,19 +874,19 @@ pub fn[V] AgentLoop::new(
     scope.push(fn() { service.ownership.dispose() })
   })
   let _ = service.deps.agents.set_factory(service.factory())
-  // The three prompt variables the loop owns (`:422-424`). TS reads
+  // The two prompt variables the loop owns (`:389-390`). TS reads
   // `context.agent`; the port's `AssembleContext` carries the agent's identity
   // (`agent/dispatch.mbt:196-197`), so the same fact is resolved through the
   // registry. The registration is scoped to the loop's own context, so it
-  // unwinds with the service.
+  // unwinds with the service. `cwd` is deliberately NOT registered: upstream
+  // dropped it when working directories became session-level facts, so the
+  // Session directory never reaches a prompt variable
+  // (`loop.spec.ts:548`).
   let _ = service.deps.system_prompt.variable("provider", fn(context) {
     service.prompt_field(context, fn(agent) { agent.options().provider })
   })
   let _ = service.deps.system_prompt.variable("model", fn(context) {
     service.prompt_field(context, fn(agent) { agent.options().model })
-  })
-  let _ = service.deps.system_prompt.variable("cwd", fn(context) {
-    service.prompt_field(context, fn(agent) { agent.session().header.cwd })
   })
   service.start_configured_agents()
   service
@@ -1831,6 +1840,9 @@ fn[V] AgentLoop::prepare(
     store: self.deps.store,
     tools: self.deps.tools,
     max_parallel_tool_calls: self.max_parallel.val,
+    // The driver reports a failed recovery backfill here; the loop's own sink
+    // is the host-facing one the service already owns.
+    warning_sink: fn(message) { (self.warning_sink.val)(message) },
   }
   let machine = ReactLoopAgent::new(agent, deps)
 

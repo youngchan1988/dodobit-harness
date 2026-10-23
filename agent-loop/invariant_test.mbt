@@ -22,6 +22,7 @@ fn invariant_request(
     max_tokens: None,
     stop: None,
     messages,
+    tool_history: { tools: [], updates: [], },
     tools: None,
   }
 }

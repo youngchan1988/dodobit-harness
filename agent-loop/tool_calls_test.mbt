@@ -690,3 +690,301 @@ test "denies a model-direct native-tool call under PTC mode (tool-calls.spec.ts:
     None => abort("the collapsed call must carry its error identity")
   }
 }
+// --- Step-failure recovery (tool-calls.spec.ts:725-790) ---
+//
+// Upstream injects a scheduler failure through `TOOL_RUNTIME_SCHEDULER`; the
+// port's `ToolRuntime::execute` contains body failures as results, so the one
+// failure it cannot contain is the initiating-agent lookup. Calling the driver
+// outside `with_initiator` reaches exactly that boundary: the assistant message
+// with its tool call is already committed, and the scheduler then fails before
+// any `tool/call`.
+
+///|
+/// The committed events of the named types, in log order.
+fn events_of(
+  session : @session.Session,
+  names : Array[String],
+) -> Array[@session.SessionEvent] {
+  let events : Array[@session.SessionEvent] = []
+  for event in session.snapshot_events() {
+    if names.contains(event.event_type()) {
+      events.push(event)
+    }
+  }
+  events
+}
+
+///|
+/// The `agent/error` notifications the loop emitted.
+fn error_notes(notes : Array[@agent.AgentNotification]) -> Array[String] {
+  let messages : Array[String] = []
+  for note in notes {
+    match note {
+      @agent.Error(_turn, _step, message) => messages.push(message)
+      _ => ()
+    }
+  }
+  messages
+}
+
+///|
+/// Source: `tool-calls.spec.ts:725` — a step that fails after its assistant
+/// message committed leaves the model's tool request unanswered. The loop
+/// repairs it before closing the step: the conservative result is the LAST
+/// event between the assistant message and `step/end`, and the original
+/// scheduling failure is still what ends the turn.
+test "keeps the scheduling failure and repairs pending tool results before step/end (tool-calls.spec.ts:725)" {
+  let harness = loop_harness()
+  loop_register_tool(harness, "probe")
+  harness.llm.push(tool_response("c1", "probe", "{}"))
+  let agent = loop_create(harness, "recovery-result", options=mock_options())
+  // No initiator boundary: the scheduler cannot resolve the agent.
+  (agent.driver().followup)(user_message("go"))
+  let session = agent.session()
+
+  let order = events_of(session, [
+    "assistant/message", "tool/call", "tool/result", "step/end", "turn/end",
+  ]).map(fn(event) { event.event_type() })
+  // The scheduler failed before starting the call, so there is no tool/call.
+  assert_eq(order, ["assistant/message", "tool/result", "step/end", "turn/end"])
+
+  let results = events_of(session, ["tool/result"])
+  assert_eq(results.length(), 1)
+  match results[0].data {
+    @session.ToolResult(data) => {
+      assert_eq(data.message.role, @llm.Tool)
+      assert_eq(data.message.is_error, Some(true))
+      match data.error {
+        Some(error) => {
+          assert_eq(error.name, "ToolNotStartedError")
+          assert_eq(error.code, @session.TOOL_NOT_STARTED)
+        }
+        None => abort("the repaired result must carry its error identity")
+      }
+      assert_true(data.message.id.value.contains("interrupted-tool-result-c1"))
+    }
+    _ => abort("expected a tool/result event")
+  }
+  // A never-started call cites no call event.
+  assert_eq(results[0].source_event_seqs, None)
+  // The scheduler's own failure is what the turn records.
+  match turn_end_reason(session) {
+    Some(@session.Error(failure)) => {
+      assert_eq(failure.code, "UNKNOWN")
+      assert_true(failure.message.contains("no initiating agent"))
+    }
+    _ => abort("expected an error turn ending")
+  }
+  assert_eq(error_notes(harness.notes).length(), 1)
+  assert_eq(harness.warnings.length(), 0)
+}
+
+///|
+/// Rejects a never-started recovery result, so the backfill write itself fails.
+/// Upstream forces the same collision (`tool-calls.spec.ts:733`'s
+/// `internal/dispatch` hook throws on `tool/result`); the port's append pipeline
+/// offers plugin projections as the one data-level veto, and this definition is
+/// it.
+struct RepairRejectingProjection {}
+
+///|
+impl @session.SessionMessageProjection for RepairRejectingProjection with fn event_type(
+  _self,
+) {
+  "tool/result"
+}
+
+///|
+impl @session.SessionMessageProjection for RepairRejectingProjection with fn project(
+  _self,
+  event,
+  _context,
+) {
+  match event.data {
+    @session.ToolResult(data) =>
+      match data.error {
+        Some(error) =>
+          if error.code == @session.TOOL_NOT_STARTED {
+            Err("recovery result rejected")
+          } else {
+            Ok(Map([(event.seq, data.message)]))
+          }
+        None => Ok(Map([(event.seq, data.message)]))
+      }
+    _ => Ok(Map([]))
+  }
+}
+
+///|
+/// Source: `tool-calls.spec.ts:733` — "preserves the scheduler error when
+/// recording recovery results also fails". The port keeps the original error as
+/// the raised one (`LoopLlmError::Multiple` is not introduced) and reports the
+/// failed repair on the warning sink.
+test "preserves the scheduler error when recording recovery results also fails (tool-calls.spec.ts:733)" {
+  let harness = loop_harness()
+  let _ = harness.sessions.register_message_projection(RepairRejectingProjection::{
+  })
+  loop_register_tool(harness, "probe")
+  harness.llm.push(tool_response("c1", "probe", "{}"))
+  let agent = loop_create(
+    harness,
+    "recovery-write-failure",
+    options=mock_options(),
+  )
+  (agent.driver().followup)(user_message("go"))
+  let session = agent.session()
+
+  // The repair was rejected, so no tool result reached the log...
+  assert_eq(events_of(session, ["tool/result"]).length(), 0)
+  // ...but the step still closed, in order.
+  let order = events_of(session, ["assistant/message", "step/end", "turn/end"]).map(fn(
+      event,
+    ) {
+      event.event_type()
+    },
+  )
+  assert_eq(order, ["assistant/message", "step/end", "turn/end"])
+  // The original failure keeps its type and facts.
+  match turn_end_reason(session) {
+    Some(@session.Error(failure)) => {
+      assert_eq(failure.code, "UNKNOWN")
+      assert_true(failure.message.contains("no initiating agent"))
+    }
+    _ => abort("expected an error turn ending")
+  }
+  let notes = error_notes(harness.notes)
+  assert_eq(notes.length(), 1)
+  assert_true(notes[0].contains("no initiating agent"))
+  // One warning names the failed repair.
+  assert_eq(harness.warnings.length(), 1)
+  assert_true(
+    harness.warnings[0].contains("pending tool results could not be recorded"),
+  )
+}
+
+///|
+/// Source: `tool-calls.spec.ts:749` — "isolates pending requests from child
+/// agents and other sessions in the same scope". A recovery tracks only its own
+/// session's events: a sibling session's turn boundary must not clear this
+/// step's pending request.
+test "isolates pending requests from other sessions in the same scope (tool-calls.spec.ts:749)" {
+  let harness = loop_harness()
+  loop_register_tool(harness, "probe")
+  harness.llm.push(tool_response("c1", "probe", "{}"))
+  let agent = loop_create(harness, "recovery-isolated", options=mock_options())
+  let side = harness.sessions.create(id=@session.session_id("side-session"))
+  // A session in the same store closes a turn as soon as this step's assistant
+  // message lands. If the recovery observed it, its `turn/end` would discard
+  // the pending call and the repair would be missing.
+  let _ = harness.sessions.on_event(fn(
+    subject,
+    event,
+  ) raise @session.SessionError {
+    if subject.id() == side.id() {
+      return
+    }
+    match event.data {
+      @session.AssistantMessage(_) => {
+        let _ = side.append(@session.TurnStart({ turn: 1, }))
+        let _ = side.append(
+          @session.TurnEnd({ turn: 1, reason: @session.Completed, }),
+        )
+      }
+      _ => ()
+    }
+  })
+  (agent.driver().followup)(user_message("go"))
+  let session = agent.session()
+  let results = events_of(session, ["tool/result"])
+  assert_eq(results.length(), 1)
+  match results[0].data {
+    @session.ToolResult(data) =>
+      match data.error {
+        Some(error) => assert_eq(error.code, @session.TOOL_NOT_STARTED)
+        None => abort("the repaired result must carry its error identity")
+      }
+    _ => abort("expected a tool/result event")
+  }
+  // The side session's own log is untouched by the recovery.
+  assert_eq(events_of(side, ["tool/result"]).length(), 0)
+}
+
+///|
+/// Accepts a repair result and rejects the model-visible one, so a *started*
+/// call is left pending: its `tool/call` is committed, its result write fails,
+/// and the recovery must close it as an unknown outcome.
+struct StartedCallRejectingProjection {}
+
+///|
+impl @session.SessionMessageProjection for StartedCallRejectingProjection with fn event_type(
+  _self,
+) {
+  "tool/result"
+}
+
+///|
+impl @session.SessionMessageProjection for StartedCallRejectingProjection with fn project(
+  _self,
+  event,
+  _context,
+) {
+  match event.data {
+    @session.ToolResult(data) =>
+      match data.error {
+        // An error result is the recovery's own repair; a success result is
+        // the one this projection refuses to record.
+        Some(_) => Ok(Map([(event.seq, data.message)]))
+        None => Err("tool result rejected")
+      }
+    _ => Ok(Map([]))
+  }
+}
+
+///|
+/// Source: `tool-calls.spec.ts:749`'s companion ordering case: a step that
+/// fails after a call STARTED closes it as an unknown outcome, citing the call
+/// event, before `step/end`. This is the full acceptance order
+/// `assistant → tool/call → tool/result → step/end → turn/end`.
+test "repairs a started call with its call seq before step/end (agent.ts:303)" {
+  let harness = loop_harness()
+  let _ = harness.sessions.register_message_projection(StartedCallRejectingProjection::{
+  })
+  loop_register_tool(harness, "probe")
+  harness.llm.push(tool_response("c1", "probe", "{}"))
+  let agent = loop_create(harness, "started-repair", options=mock_options())
+  loop_followup(harness, agent, "go")
+  let session = agent.session()
+
+  let order = events_of(session, [
+    "assistant/message", "tool/call", "tool/result", "step/end", "turn/end",
+  ]).map(fn(event) { event.event_type() })
+  assert_eq(order, [
+    "assistant/message", "tool/call", "tool/result", "step/end", "turn/end",
+  ])
+  let results = events_of(session, ["tool/result"])
+  assert_eq(results.length(), 1)
+  match results[0].data {
+    @session.ToolResult(data) => {
+      assert_eq(data.message.is_error, Some(true))
+      match data.error {
+        Some(error) => {
+          assert_eq(error.name, "ToolOutcomeUnknownError")
+          assert_eq(error.code, @session.TOOL_OUTCOME_UNKNOWN)
+        }
+        None => abort("a started repair must carry its error identity")
+      }
+      assert_true(data.message.id.value.contains("interrupted-tool-result-c1"))
+    }
+    _ => abort("expected a tool/result event")
+  }
+  // The repair cites the call event it closes.
+  let calls = events_of(session, ["tool/call"])
+  assert_eq(calls.length(), 1)
+  assert_eq(results[0].source_event_seqs, Some([calls[0].seq]))
+  // The repair was recorded, so nothing was reported to the warning sink.
+  assert_eq(harness.warnings.length(), 0)
+  match turn_end_reason(session) {
+    Some(@session.Error(failure)) => assert_eq(failure.code, "UNKNOWN")
+    _ => abort("expected an error turn ending")
+  }
+}

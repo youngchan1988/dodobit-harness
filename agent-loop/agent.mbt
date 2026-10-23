@@ -133,6 +133,11 @@ pub(all) struct LoopRequest {
   stop : Array[String]?
   /// Ordered conversation messages, exactly as the provider sees them.
   messages : Array[@llm.Message]
+  /// Logged tool declarations plus the developer updates that changed them
+  /// since the last declaration reset. The provider route projects this
+  /// against its own `tool_update` mode before the adapter sees the request.
+  /// Source: `agent.ts:665` `toolHistory: session.toolHistory()`.
+  tool_history : @llm.ToolHistory
   /// Tool schemas, when the step advertises any.
   tools : Array[@llm.ToolSchema]?
 }
@@ -153,6 +158,11 @@ pub(all) struct PreparedLoopCall {
   system_prompt_update : @llm.SystemPromptUpdate?
   /// Adapter-declared context window, when it names one.
   context_window : Int?
+  /// Exact model tool-update mode captured with the adapter dispatch
+  /// generation. `None` means the route declares the complete tool list on
+  /// every request and can carry no in-history tool-update blocks.
+  /// Source: `index.ts:181` `toolUpdate`.
+  tool_update : @llm.ToolUpdate?
   /// Dispatch this call once through the registration captured during
   /// preparation.
   stream : (LoopRequest) -> Array[@llm.StreamChunk] raise
@@ -207,6 +217,14 @@ pub(all) struct LlmSeam {
   ]
   /// Dispatch one request, returning its whole chunk sequence.
   /// Source: `:391` `this.loopCtx.llm.stream(request)`.
+  ///
+  /// **Host contract for tool updates.** The loop hands over the log-derived
+  /// request verbatim: `tools` is the live declaration list and `tool_history`
+  /// carries the recorded developer updates. The runtime — not the loop — owns
+  /// `project_tool_updates` (`llm/index.ts:1107`), which re-expands an
+  /// in-history route's declarations from the history and strips developer
+  /// messages a route cannot carry. A host that skips that projection would
+  /// send the model tool-change blocks it never declared support for.
   stream : (LoopRequest) -> Array[@llm.StreamChunk] raise
 }
 
@@ -230,6 +248,12 @@ pub(all) struct LoopDeps[V] {
   /// The cycle's parallel-call cap, resolved by the host. Carried but never
   /// read; see the file header.
   max_parallel_tool_calls : Int
+  /// Where failures that must not displace an already-raised error are
+  /// reported. The recovery backfill uses it: a failed pending-result write
+  /// keeps the original scheduler error and names the write failure here.
+  /// Source: the `AggregateError` cause chain at `agent.ts:303-307`, which the
+  /// port reports instead of widening the raised error type.
+  warning_sink : (String) -> Unit
 }
 
 ///|
@@ -955,7 +979,57 @@ fn[V] ReactLoopAgent::drive_turn(
           signal_check(signal)
           let _ = self.session().append(StepStart({ turn, step, }))
           self.phase.val.step = step
-          let stepped = Ok(self.step(entered)) catch { error => Err(error) }
+          // `:300-302` — each step owns a recovery observer over the session's
+          // committed events, so a failure can close every tool request the
+          // step left unanswered before its `step/end`.
+          //
+          // TS's `stopRecovery()` unsubscribes in the `finally`; the store's
+          // `on_event` has no disposer in the port, so the retired observer is
+          // silenced by `observing` instead. It stays registered but reads
+          // nothing after its step, which is observationally the unsubscribed
+          // state.
+          let recovery = @session.ToolCallRecovery::new()
+          let observing : Ref[Bool] = { val: true, }
+          let session_id = self.session().id()
+          self.deps.store.on_event(fn(subject, event) {
+            // Only this session's events answer this step's requests: a child
+            // agent or a sibling session sharing the scope must not.
+            if observing.val && subject.id() == session_id {
+              recovery.observe(event)
+            }
+          })
+          let stepped = Ok(self.step(entered)) catch {
+            error => {
+              // `:303-307` — the backfill keeps the scheduler's failure as the
+              // raised error. TS aggregates the write failure into it; the port
+              // reports that second failure to the warning sink instead, so the
+              // turn ending keeps the original error's type and facts.
+              let write_failure = try {
+                for pending in recovery.results() {
+                  let _ = self
+                    .session()
+                    .append(
+                      pending.data,
+                      surface_op=Append,
+                      source_event_seqs?=pending.source_event_seqs,
+                    )
+                }
+                None
+              } catch {
+                write_error => Some(write_error)
+              }
+              match write_failure {
+                Some(write_error) =>
+                  (self.deps.warning_sink)(
+                    "step failed and its pending tool results could not be recorded: " +
+                    write_error.to_string(),
+                  )
+                None => ()
+              }
+              Err(error)
+            }
+          }
+          observing.val = false
           let _ = self.session().append(StepEnd({ turn, step, }))
           let step_end = match stepped {
             Ok(end) => end
@@ -1016,12 +1090,35 @@ fn[V] ReactLoopAgent::step(
   let mut ending : StepEnd? = None
   while ending is None {
     let prepared = self.prepare_request(turn, step, signal)
+    // `:396-399` — re-read the accepted runtime facts before admitting this
+    // attempt. Contexts the assembly waterfall contributed keep their accepted
+    // values; current suppression removes optional ones and a required
+    // registration a compaction had shadowed is restored, so a retry admits
+    // the context again instead of trusting the first attempt's claim.
+    let refreshed = self.deps.system_prompt.refresh_context(
+      entered.assembly,
+      context=@agent.assemble_context_for(self.handle, signal~),
+    )
+    let sections = match @system_prompt.render_context_sections(refreshed) {
+      Ok(sections) => sections
+      Err(message) => raise @llm.harness_error(message, "ASSEMBLY_FAILED")
+    }
+    let context = self.runtime_context.project(
+      @system_prompt.join_context_sections(sections),
+      sections,
+    )
+    signal_check(signal)
     let starts_request_series = first_attempt && entered.starts_request_series
     let commits = self.system_prompt.project(rendered_prompt, {
       in_history: prepared.system_prompt_update is Some(InHistory),
       starts_series: starts_request_series ||
       self.request_surface_generation != surface_generation(self.session()) ||
-      self.tools_changed(entered.assembly.tools),
+      // `:406-407` — a route that carries tool updates records their changes
+      // in-history, so an assembled-tool change is not a new series for it.
+      (
+        tool_update_of(prepared) is None &&
+        self.tools_changed(entered.assembly.tools)
+      ),
     })
     for commit in commits {
       let _ = self
@@ -1032,16 +1129,46 @@ fn[V] ReactLoopAgent::step(
           source_event_seqs?=commit.intent.source_event_seqs,
         )
     }
+    // `:409-423` — the runtime-context snapshot the pre-step decision carried
+    // is replaced by this attempt's freshly projected one AT ITS ACCEPTED
+    // POSITION: a stale copy is dropped rather than appended twice, and the
+    // snapshot is admitted exactly once. A retry re-admits neither the user
+    // batch nor an already-committed snapshot.
+    let mut context_admitted = false
     if first_attempt {
       for message in entered.messages {
-        let _ = self.session().append(UserMessage(message), surface_op=Append)
+        if is_runtime_context_message(message) {
+          match context {
+            Some(snapshot) =>
+              if !context_admitted {
+                let _ = self
+                  .session()
+                  .append(UserMessage(snapshot), surface_op=Append)
+                context_admitted = true
+              }
+            None => ()
+          }
+        } else {
+          let _ = self.session().append(UserMessage(message), surface_op=Append)
+        }
       }
+    }
+    match context {
+      Some(snapshot) =>
+        if !context_admitted {
+          let _ = self
+            .session()
+            .append(UserMessage(snapshot), surface_op=Append)
+        }
+      None => ()
     }
     first_attempt = false
     let request = self.build_request(
       prepared.config,
       prepared.prepared,
       entered.assembly.tools,
+      turn,
+      step,
       starts_request_series,
       signal,
     )
@@ -1294,6 +1421,17 @@ fn[V] ReactLoopAgent::settle_message(
 }
 
 ///|
+/// The exact model tool-update mode a prepared attempt captured, or `None`
+/// when the route has no bound adapter (which declares no update support).
+/// Source: `agent.ts:406` `preparedCall?.toolUpdate`.
+fn tool_update_of(prepared : PreparedRequest) -> @llm.ToolUpdate? {
+  match prepared.prepared {
+    Some(call) => call.tool_update
+    None => None
+  }
+}
+
+///|
 /// Read the optional replay state out of a live envelope.
 fn replay_state_value(envelope : @llm.ReplayEnvelope?) -> String? {
   match envelope {
@@ -1400,6 +1538,8 @@ fn[V] ReactLoopAgent::build_request(
   config : @llm.LlmCallConfig,
   prepared : PreparedLoopCall?,
   tools : Array[@llm.ToolSchema],
+  turn : Int,
+  step : Int,
   starts_request_series : Bool,
   signal : @agent.CancelSignal,
 ) -> LoopRequest raise {
@@ -1420,18 +1560,22 @@ fn[V] ReactLoopAgent::build_request(
   let baseline = session.request_header()
   let starts_series = starts_request_series ||
     self.request_surface_generation != generation
+  // The seq of the header this attempt logged, when it logged one: the
+  // developer message below binds every tool addition to it.
+  // Source: `:566-583` `headerSeq`.
+  let mut header_seq : @session.SessionSeq? = None
   if !self.request_header_logged {
-    let _ = session.append(
-      RequestHeader({
-        header,
-        reason: if baseline is None {
-          @session.Initial
-        } else {
-          @session.Resume
-        },
-        starts_series: false,
-      }),
+    // The first header carries `starts_series` too: a compaction during the
+    // first resumed pre-step must still mark a new series.
+    let reason = if baseline is None {
+      @session.Initial
+    } else {
+      @session.Resume
+    }
+    let logged = session.append(
+      RequestHeader({ header, reason, starts_series, }),
     )
+    header_seq = Some(logged.seq)
     self.request_header_logged = true
   } else {
     let unchanged = match baseline {
@@ -1439,9 +1583,10 @@ fn[V] ReactLoopAgent::build_request(
       None => false
     }
     if !unchanged {
-      let _ = session.append(
+      let logged = session.append(
         RequestHeader({ header, reason: @session.Change, starts_series, }),
       )
+      header_seq = Some(logged.seq)
     } else if starts_series {
       // `:580-582` writes no `startsSeries` on this arm. The flag is "absent
       // means false" (`session/types.mbt:37`), so the port writes the `false`
@@ -1451,6 +1596,63 @@ fn[V] ReactLoopAgent::build_request(
         RequestHeader({ header, reason: @session.Series, starts_series: false, }),
       )
     }
+  }
+  // `:586-598` — after the first header, a changed tool set is logged as an
+  // incremental developer message. Additions bind to the header that declares
+  // them; removals name only session-local tools and cite no header.
+  match baseline {
+    Some(previous) =>
+      match header_seq {
+        Some(seq) => {
+          let previous_names : Map[String, Unit] = Map([])
+          for tool in previous.tools.unwrap_or([]) {
+            previous_names[tool.name] = ()
+          }
+          let current_names : Map[String, Unit] = Map([])
+          for tool in tools {
+            current_names[tool.name] = ()
+          }
+          let additions : Array[@llm.ContentBlock] = []
+          for tool in tools {
+            if !previous_names.contains(tool.name) {
+              additions.push(@llm.ToolAddition(tool.name))
+            }
+          }
+          let removals : Array[@llm.ContentBlock] = []
+          for tool in previous.tools.unwrap_or([]) {
+            if !current_names.contains(tool.name) {
+              removals.push(@llm.ToolRemoval(tool.name))
+            }
+          }
+          if additions.length() > 0 || removals.length() > 0 {
+            let content = additions.copy()
+            for block in removals {
+              content.push(block)
+            }
+            let _ = session.append(
+              DeveloperMessage({
+                turn,
+                step,
+                message: @llm.create_developer_message(
+                  id=(self.ids)(),
+                  content~,
+                  source=@llm.Named("tool-registry", @llm.Undeclared),
+                ),
+                // Required exactly when additions are present; an
+                // additions-free message must not carry one.
+                header_seq: if additions.length() > 0 {
+                  Some(seq)
+                } else {
+                  None
+                },
+              }),
+              surface_op=Append,
+            )
+          }
+        }
+        None => ()
+      }
+    None => ()
   }
   self.request_surface_generation = generation
   let context_window = match prepared {
@@ -1487,6 +1689,9 @@ fn[V] ReactLoopAgent::build_request(
     max_tokens: config.max_tokens,
     stop: config.stop,
     messages: session.derive_messages(),
+    // `:665` — read after the developer message above, so this attempt's
+    // update is already part of the history the route projects.
+    tool_history: session.tool_history(),
     tools: match header.tools {
       Some(schemas) => Some(schemas.copy())
       None => None

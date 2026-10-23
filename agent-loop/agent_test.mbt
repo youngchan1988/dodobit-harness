@@ -68,6 +68,15 @@ struct DriverRequest {
   /// that a tool the model asked for reaches the *next* request — the half of
   /// `loop.spec.ts:497-504` that `message_count` alone cannot see.
   tool_result_texts : Array[String]
+  /// The tool history the request carried: the active declarations plus one
+  /// update per recorded developer message. `tool-updates.spec.ts:79` asserts
+  /// the same fact through `toolHistory.updates.length`.
+  tool_history_tools : Array[String]
+  tool_history_updates : Int
+  /// The block content of every developer-role message in the request.
+  developer_blocks : Array[Array[@llm.ContentBlock]]
+  /// How many runtime-context snapshots the request carried.
+  runtime_context_messages : Int
 }
 
 ///|
@@ -99,7 +108,15 @@ fn ScriptedLlm::seam(self : ScriptedLlm) -> @agent_loop.LlmSeam {
     stream: fn(request) {
       let assistant_texts : Array[String] = []
       let tool_result_texts : Array[String] = []
+      let developer_blocks : Array[Array[@llm.ContentBlock]] = []
+      let mut runtime_context_messages = 0
       for message in request.messages {
+        if @agent_loop.is_runtime_context_message(message) {
+          runtime_context_messages = runtime_context_messages + 1
+        }
+        if message.role is Developer {
+          developer_blocks.push(message.content.copy())
+        }
         for block in message.content {
           match block {
             @llm.Text(text) =>
@@ -122,6 +139,12 @@ fn ScriptedLlm::seam(self : ScriptedLlm) -> @agent_loop.LlmSeam {
         },
         assistant_texts,
         tool_result_texts,
+        tool_history_tools: request.tool_history.tools.map(fn(tool) {
+          tool.name
+        }),
+        tool_history_updates: request.tool_history.updates.length(),
+        developer_blocks,
+        runtime_context_messages,
       })
       let index = self.cursor.val
       self.cursor.val = index + 1
@@ -287,6 +310,7 @@ fn driver_harness(
     store,
     tools,
     max_parallel_tool_calls: @agent_loop.default_max_parallel_tool_calls,
+    warning_sink: fn(_message) { () },
   }
   let driver = @agent_loop.ReactLoopAgent::new(agent, deps)
   { llm, projections, session, agent, driver, agents, tools, notes, }

@@ -348,15 +348,16 @@ test "round-trips tool calls: model requests tool → executes → result in nex
 }
 
 ///|
-/// Source: `index.ts:422-424` and `loop.spec.ts:512` — the three prompt
-/// variables the loop owns resolve against the agent being assembled for.
-test "resolves the provider, model, and cwd prompt variables (index.ts:422)" {
+/// Source: `index.ts:389-390` and `loop.spec.ts:548` — the loop publishes the
+/// two route variables and nothing else. The Session directory is a
+/// session-level fact, so it must not reach a prompt variable at all.
+test "keeps the Session directory out of system-prompt variables (loop.spec.ts:548)" {
   let harness = loop_harness(prompt_config={
     ..@system_prompt.PromptConfig::new(),
-    persona_prefix: "route={{provider}}/{{model}} cwd={{cwd}}",
+    persona_prefix: "route={{provider}}/{{model}}",
   })
   let agent = loop_create(harness, "variables", options=mock_options(), meta={
-    cwd: Some("/work"),
+    cwd: Some("/work/space"),
     parent_session: None,
     created_at: None,
     is_seeded: None,
@@ -378,9 +379,23 @@ test "resolves the provider, model, and cwd prompt variables (index.ts:422)" {
       }
     }
   }
-  assert_true(
-    system_texts.any(fn(text) { text.contains("route=mock/mock cwd=/work") }),
+  assert_true(system_texts.any(fn(text) { text.contains("route=mock/mock") }))
+  assert_false(system_texts.any(fn(text) { text.contains("/work/space") }))
+  let prompt = match host_prompt_of(harness.ctx) {
+    Some(prompt) => prompt
+    None => abort("the harness context does not resolve a prompt service")
+  }
+  let assembly = loop_ok(
+    prompt.assemble(
+      context=@agent.assemble_context_for(
+        agent,
+        signal=@agent.CancelSignal::new(),
+      ),
+    ),
   )
+  assert_false(assembly.variables.contains("cwd"))
+  assert_eq(assembly.variables.get("provider"), Some(Some("mock")))
+  assert_eq(assembly.variables.get("model"), Some(Some("mock")))
 }
 
 ///|
@@ -900,6 +915,27 @@ test "inject preserves an explicitly empty plugin source (agent.spec.ts:44)" {
 }
 
 ///|
+/// Source: `agent.spec.ts:53` — "inject() preserves an unknown producer
+/// source". A producer the LLM source vocabulary does not name keeps its own
+/// kind: the durable splice and the inbox both report it unchanged.
+test "inject preserves an unknown producer source (agent.spec.ts:53)" {
+  let harness = loop_harness()
+  let agent = loop_create(harness, "unknown-source", options=mock_options())
+  let message = plugin_message("unknown-producer", "context")
+  (agent.driver().inject)(message)
+  let events = agent.session().snapshot_events()
+  let inserted = match events[events.length() - 1].data {
+    @session.AgentInboxSpliced(data) => data.inserted
+    _ => abort("expected an agent/inbox/spliced event")
+  }
+  assert_eq(inserted.length(), 1)
+  assert_eq(inserted[0].source, @llm.Named("unknown-producer", @llm.Undeclared))
+  let pending = agent.inbox().next_step()
+  assert_eq(pending.length(), 1)
+  assert_eq(pending[0].source, @llm.Named("unknown-producer", @llm.Undeclared))
+}
+
+///|
 /// Source: `agent.spec.ts:55` — "emits exact inserted, claimed, and discarded
 /// inbox messages". The notification bus reports the message itself at each
 /// inbox boundary.
@@ -1065,4 +1101,297 @@ test "a step that does not conclude clears a recorded conclusion (agent.ts:311)"
   assert_eq(harness.llm.seen().length(), 3)
   assert_eq(turn_end_reason(agent.session()), Some(@session.Completed))
   assert_eq(agent.status(), @agent.Idle)
+}
+
+// --- Runtime-context admission (loop.spec.ts:810-910) ---
+
+///|
+/// The prompt handle a loop harness owns.
+fn loop_prompt(
+  harness : LoopHarness,
+) -> @system_prompt.SystemPrompt[AgentLoopHost] {
+  match host_prompt_of(harness.ctx) {
+    Some(prompt) => prompt
+    None => abort("the loop harness has no prompt service")
+  }
+}
+
+///|
+/// Every committed user message, in log order.
+fn user_messages(session : @session.Session) -> Array[@llm.Message] {
+  let messages : Array[@llm.Message] = []
+  for event in session.snapshot_events() {
+    match event.data {
+      @session.UserMessage(message) => messages.push(message)
+      _ => ()
+    }
+  }
+  messages
+}
+
+///|
+/// The text of one message, joined over its text blocks.
+fn message_text(message : @llm.Message) -> String {
+  let builder = StringBuilder()
+  for block in message.content {
+    match block {
+      @llm.Text(text) => builder.write_string(text.text)
+      _ => ()
+    }
+  }
+  builder.to_string()
+}
+
+///|
+/// Source: `loop.spec.ts:810` — "replaces a stale owned snapshot at its
+/// accepted position and admits it once". A pre-step listener that moves the
+/// snapshot to the front and appends a second copy tests both halves of
+/// admission: the stale snapshot is replaced where the decision put it, and the
+/// duplicate is dropped.
+test "replaces a stale owned snapshot at its accepted position and admits it once (loop.spec.ts:810)" {
+  let harness = loop_harness()
+  let agent = loop_create(harness, "context-position", options=mock_options())
+  let current : Ref[String] = { val: "before", }
+  let _ = loop_ok(
+    loop_prompt(harness).context(
+      @system_prompt.PromptContext::new(
+        "fact",
+        0.0,
+        @system_prompt.PromptText::Dynamic(fn(_context) { current.val }),
+      ),
+    ),
+  )
+  let _ = harness.agents.on_pre_step(
+    fn(_agent, _payload, next) {
+      let decision = next()
+      match decision {
+        @agent.Reject => decision
+        @agent.Enter(enter) => {
+          current.val = "after"
+          let mut snapshot : @llm.Message? = None
+          let others : Array[@llm.Message] = []
+          for message in enter.messages {
+            if @agent_loop.is_runtime_context_message(message) {
+              match snapshot {
+                None => snapshot = Some(message)
+                Some(_) => ()
+              }
+            } else {
+              others.push(message)
+            }
+          }
+          match snapshot {
+            None => decision
+            Some(stale) => {
+              let messages : Array[@llm.Message] = [stale]
+              for message in others {
+                messages.push(message)
+              }
+              messages.push(stale)
+              @agent.Enter({ ..enter, messages, })
+            }
+          }
+        }
+      }
+    },
+    harness.ctx,
+  )
+  harness.llm.push(text_response("done"))
+  loop_followup(harness, agent, "accepted user")
+  let session = agent.session()
+
+  let users = user_messages(session)
+  // Two committed user messages: the one fresh snapshot, and the batch.
+  assert_eq(users.length(), 2)
+  assert_true(message_text(users[0]).contains("after"))
+  assert_false(message_text(users[0]).contains("before"))
+  assert_eq(message_text(users[1]), "accepted user")
+  // The accepted position is the first node: the snapshot is projected there.
+  let seen = harness.llm.seen()
+  assert_eq(seen.length(), 1)
+  assert_eq(seen[0].runtime_context_messages, 1)
+}
+
+///|
+/// Source: `loop.spec.ts:836` — "drops an uncommitted optional snapshot
+/// suppressed after the pre-step fallback". The pre-step decision still carries
+/// the optional snapshot; suppression at admission means it is never committed.
+test "drops an uncommitted optional snapshot suppressed after the pre-step fallback (loop.spec.ts:836)" {
+  let harness = loop_harness()
+  let agent = loop_create(harness, "context-suppressed", options=mock_options())
+  let _ = loop_ok(
+    loop_prompt(harness).context(
+      @system_prompt.PromptContext::new(
+        "fact",
+        0.0,
+        @system_prompt.PromptText::Static("optional"),
+      ),
+    ),
+  )
+  let _ = harness.agents.on_pre_step(
+    fn(_agent, _payload, next) {
+      let decision = next()
+      let _ = loop_prompt(harness).suppress_runtime_context()
+      decision
+    },
+    harness.ctx,
+  )
+  harness.llm.push(text_response("done"))
+  loop_followup(harness, agent, "accepted user")
+  let session = agent.session()
+  let users = user_messages(session)
+  assert_eq(users.length(), 1)
+  assert_eq(message_text(users[0]), "accepted user")
+  let seen = harness.llm.seen()
+  assert_eq(seen.length(), 1)
+  assert_eq(seen[0].runtime_context_messages, 0)
+}
+
+///|
+/// Source: `loop.spec.ts:856` — "commits no pending user or prompt when a
+/// context provider cancels admission". The second evaluation is the admission
+/// refresh; cancelling there must leave the surface untouched.
+test "commits no pending user or prompt when a context provider cancels admission (loop.spec.ts:856)" {
+  let harness = loop_harness()
+  let agent = loop_create(harness, "context-canceled", options=mock_options())
+  let evaluations : Ref[Int] = { val: 0, }
+  let _ = loop_ok(
+    loop_prompt(harness).context(
+      @system_prompt.PromptContext::new(
+        "cancel",
+        0.0,
+        @system_prompt.PromptText::Dynamic(fn(_context) {
+          evaluations.val = evaluations.val + 1
+          if evaluations.val == 2 {
+            (agent.driver().cancel)(@session.User, { keep_inbox: false, }) catch {
+              _ => ()
+            }
+          }
+          "pending"
+        }),
+      ),
+    ),
+  )
+  loop_followup(harness, agent, "do not commit")
+  let session = agent.session()
+  // Assembly evaluated it once, admission refresh once — and the refresh is
+  // where the cancellation lands.
+  assert_eq(evaluations.val, 2)
+  assert_eq(harness.llm.seen().length(), 0)
+  assert_eq(user_messages(session).length(), 0)
+  let mut systems = 0
+  for event in session.snapshot_events() {
+    match event.data {
+      @session.SystemMessage(_) => systems = systems + 1
+      _ => ()
+    }
+  }
+  assert_eq(systems, 0)
+  assert_eq(
+    turn_end_reason(session),
+    Some(@session.Aborted(@session.Cause(@session.User))),
+  )
+}
+
+///|
+/// Source: `loop.spec.ts:877` — "restores runtime context during a retry
+/// without admitting the user batch twice". A required context shadowed by a
+/// compaction is restored on the retry attempt, and the batch stays admitted
+/// exactly once.
+test "restores runtime context during a retry without admitting the user batch twice (loop.spec.ts:877)" {
+  let harness = loop_harness()
+  let agent = loop_create(
+    harness,
+    "runtime-context-retry",
+    options=mock_options(),
+  )
+  let _ = loop_ok(
+    loop_prompt(harness).context(
+      @system_prompt.PromptContext::new(
+        "directory",
+        0.0,
+        @system_prompt.PromptText::Static(
+          "Current working directory: /workspace.",
+        ),
+        required=true,
+      ),
+    ),
+  )
+  // A route-level failure on the second request, retried once.
+  harness.llm.push(text_response("one"))
+  harness.llm.push([
+    @llm.Finish(
+      @llm.Error({
+        message: "overflow",
+        code: "CONTEXT_LENGTH",
+        status: None,
+        provider_retry_after_ms: None,
+        request_id: None,
+        offload_images: None,
+      }),
+      None,
+    ),
+  ])
+  harness.llm.push(text_response("two"))
+  let replaced : Ref[Bool] = { val: false, }
+  let _ = harness.agents.on_request_error(
+    fn(_agent, _payload, _next) {
+      // Compact the retained snapshot away, then ask for a retry: the next
+      // attempt must restore the required context.
+      let retained : Array[@session.SessionEvent] = []
+      for event in agent.session().snapshot_events() {
+        match event.data {
+          @session.UserMessage(message) =>
+            if @agent_loop.is_runtime_context_message(message) {
+              retained.push(event)
+            }
+          _ => ()
+        }
+      }
+      match retained.length() {
+        0 => ()
+        _ => {
+          let event = retained[retained.length() - 1]
+          let compacted = plugin_message(
+            "test-compaction", "compacted checkpoint",
+          )
+          try {
+            let _ = agent
+              .session()
+              .append(
+                @session.UserMessage(compacted),
+                surface_op=@session.Replace(event.seq, event.seq),
+                source_event_seqs=[event.seq],
+              )
+          } catch {
+            _ => ()
+          }
+          replaced.val = true
+        }
+      }
+      Some(@agent.Retry)
+    },
+    harness.ctx,
+  )
+  loop_followup(harness, agent, "first")
+  loop_followup(harness, agent, "second")
+  let session = agent.session()
+  assert_true(replaced.val)
+  let seen = harness.llm.seen()
+  assert_eq(seen.length(), 3)
+  // The retry attempt carries the restored context...
+  assert_eq(seen[2].runtime_context_messages, 1)
+  // ...and the user batch was admitted exactly twice overall, once per turn.
+  let mut contexts = 0
+  let mut user_batch = 0
+  for message in user_messages(session) {
+    if @agent_loop.is_runtime_context_message(message) {
+      contexts = contexts + 1
+    } else if message.source is @llm.User {
+      // The compaction's replacement is a plugin message, not admitted input.
+      user_batch = user_batch + 1
+    }
+  }
+  assert_eq(contexts, 2)
+  assert_eq(user_batch, 2)
 }
