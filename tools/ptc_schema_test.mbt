@@ -4,6 +4,13 @@
 // `ptc.spec.ts:<line>` for a native case, `ptc.ts:<line>` for the one literal
 // no native case pins (the output schema, which the suite reaches only through
 // the dispatch bridge this stage excludes).
+//
+// `ts-types.spec.ts`'s two SDK-text cases ("keeps REPL output syntax distinct
+// from function bodies", "uses a returned result in function-body mode") are
+// not ported: the renderers they exercise are not ported either (see
+// `registry.mbt`'s header). The program-format fact they pin survives in two
+// places: the instruction snapshots below, and `registry_test.mbt`'s
+// "threads the runtime's program format into the SDK renderer".
 
 ///|
 /// One JSON object over already-built fields, in the order given.
@@ -78,6 +85,82 @@ test "emits a TypeScript-flavored run_code schema under a typescript runtime (pt
   assert_eq(
     parameter_description(@tools.run_code_parameters(peek), "code"),
     "The program: the body of an async TypeScript function.",
+  )
+}
+
+///|
+/// The `required` names of one compiled parameter schema, in declaration order.
+fn required_names(parameters : Json) -> Array[String] {
+  let items = match require_field(parameters, "required") {
+    Json::Array(items) => items
+    _ => abort("required is not an array")
+  }
+  let names : Array[String] = []
+  for item in items {
+    match item {
+      Json::String(name) => names.push(name)
+      _ => abort("a required entry is not a string")
+    }
+  }
+  names
+}
+
+///|
+test "keeps REPL instructions while ordering code before description (ptc.spec.ts:505)" {
+  // A REPL runtime evaluates statements, so its schema must not describe the
+  // program as a function body and must not ask for a `return`.
+  let peek : () -> @tools.PtcRuntimeSeam? = fn() {
+    Some(
+      @tools.ptc_runtime_seam(
+        language="typescript",
+        program_format=@tools.PtcProgramFormat::Repl,
+      ),
+    )
+  }
+  let description = @tools.run_code_description(peek)
+  assert_false(description.contains("BODY of an async function"))
+  assert_true(description.contains("`code`, the program to execute"))
+  assert_eq(required_names(@tools.run_code_parameters(peek)), [
+    "code", "description",
+  ])
+}
+
+///|
+test "keeps the function-body and REPL instruction text distinct (ptc.spec.ts:490)" {
+  // The instruction prose is verbatim model-facing text: a snapshot each way is
+  // what keeps a future edit from silently switching one format's syntax into
+  // the other's. The two runtimes differ only in `program_format`.
+  let body : () -> @tools.PtcRuntimeSeam? = fn() {
+    Some(
+      @tools.ptc_runtime_seam(
+        language="typescript",
+        program_format=@tools.PtcProgramFormat::FunctionBody,
+      ),
+    )
+  }
+  let repl : () -> @tools.PtcRuntimeSeam? = fn() {
+    Some(
+      @tools.ptc_runtime_seam(
+        language="typescript",
+        program_format=@tools.PtcProgramFormat::Repl,
+      ),
+    )
+  }
+  assert_eq(
+    @tools.run_code_description(body),
+    "Execute a TypeScript program against the available tools. Takes two required arguments: `code`, the BODY of an async function (erasable syntax only; top-level `await` and `return` work), and `description`, a short summary of what the program does. Call tools as `await tools.name(args)` per the declarations in the system prompt. Only what you print or return is program output — curate it. Image-bearing subtool results are attached after the run. Each program starts in the Session's current directory. Running programs keep their initial directory.",
+  )
+  assert_eq(
+    @tools.run_code_description(repl),
+    "Execute a TypeScript program against the available tools. Takes two required arguments: `code`, the program to execute, and `description`, a short summary of what the program does. Call tools as `await tools.name(args)` per the declarations in the system prompt. Curate the program output. Image-bearing subtool results are attached after the run. Each program starts in the Session's current directory. Running programs keep their initial directory.",
+  )
+  assert_eq(
+    parameter_description(@tools.run_code_parameters(body), "code"),
+    "The program: the body of an async TypeScript function.",
+  )
+  assert_eq(
+    parameter_description(@tools.run_code_parameters(repl), "code"),
+    "The TypeScript program to execute, following this tool's execution instructions.",
   )
 }
 

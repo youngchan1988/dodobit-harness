@@ -450,6 +450,24 @@ test "isConcurrencySafe never reaches the model-facing schemas() projection (exe
 }
 
 ///|
+test "preserves deferred loading through registry and prompt schema projection (tools.spec.ts:55)" {
+  let (ctx, runtime) = mount()
+  let _ = expect_ok(
+    runtime.register(plain_tool("deferred", defer_loading=true)),
+  )
+  let _ = expect_ok(runtime.register(plain_tool("eager")))
+  // The wire projection keeps the flag: a schema the model is told to search
+  // for is exactly what `deferLoading` tells the provider.
+  assert_eq(runtime.schemas()[0].defer_loading, true)
+  assert_eq(runtime.schemas()[1].defer_loading, false)
+  let assembly = expect_ok(prompt_of(ctx).assemble())
+  assert_eq(assembly.tools.length(), 2)
+  assert_eq(assembly.tools[0].name, "deferred")
+  assert_eq(assembly.tools[0].defer_loading, true)
+  assert_eq(assembly.tools[1].defer_loading, false)
+}
+
+///|
 test "schemas() excludes the timeout budget — it must never reach the model (tools.spec.ts:79)" {
   let (_ctx, runtime) = mount()
   let _ = expect_ok(
@@ -577,6 +595,28 @@ test "get() returns the registered definition, and none for an unknown name (too
     None => abort("the registered tool must resolve")
   }
   assert_true(runtime.get("nope") is None)
+}
+
+///|
+test "rejects an unsupported presentation mode in configuration (ptc.spec.ts:176)" {
+  // TS accepts a string here and rejects `{ mode: 'both' }` at config
+  // construction. MoonBit types the field as the enum, so the removed `both`
+  // member has no spelling to reject at runtime: the rejection happens in the
+  // compiler, and a value carrying it cannot be built. What remains testable is
+  // that the config surface is closed over exactly the two shipped modes and
+  // that neither echoes the removed one.
+  assert_eq(@tools.ToolPresentationMode::Native.name(), "native")
+  assert_eq(@tools.ToolPresentationMode::Ptc.name(), "ptc")
+  assert_eq(@tools.ToolConfig::new().mode, @tools.ToolPresentationMode::Native)
+  let (ctx, runtime) = mount()
+  assert_eq(runtime.mode_for(), @tools.ToolPresentationMode::Native)
+  // A native deployment contributes every registered schema and no `run_code`,
+  // which is the difference the removed `both` used to blur: `both` offered the
+  // transport AND every native schema at once.
+  let _ = expect_ok(runtime.register(plain_tool("echo")))
+  assert_eq(sorted_schema_names(runtime), ["echo"])
+  let assembly = expect_ok(prompt_of(ctx).assemble())
+  assert_eq(tool_names(assembly), ["echo"])
 }
 
 ///|
@@ -837,6 +877,44 @@ test "the SDK section is registered with interpolation off (ptc.spec.ts:130)" {
     ),
   )
   assert_false(prompt.contains("actual-model"))
+}
+
+///|
+test "threads the runtime's program format into the SDK renderer (ptc.spec.ts:505)" {
+  // `ts-types.ts` / `py-types.ts` are not ported (see the registry file
+  // header), so a `function-body` SDK and a REPL SDK have no text here to
+  // compare. What the port does own is the SEAM: the runtime's `programFormat`
+  // must reach the renderer, so the module that does render one can switch its
+  // output instructions. A renderer that recorded `function-body` for every
+  // runtime would silently give REPL models `return`-based instructions.
+  install_stub_renderers()
+  let seen : Array[@tools.PtcProgramFormat] = []
+  @tools.register_sdk_renderer("typescript", fn(schemas, format) {
+    seen.push(format)
+    stub_sdk_renderer(schemas, format)
+  })
+  let (ctx, runtime) = mount(config={
+    ..@tools.ToolConfig::new(),
+    mode: @tools.ToolPresentationMode::Ptc,
+  })
+  runtime.mount_ptc_runtime(
+    Some(
+      @tools.ptc_runtime_seam(
+        language="typescript",
+        program_format=@tools.PtcProgramFormat::Repl,
+      ),
+    ),
+  )
+  let _ = expect_ok(runtime.register(plain_tool("echo")))
+  let sdk = section_text(
+    expect_ok(prompt_of(ctx).assemble()),
+    @tools.sdk_section_name,
+  )
+  // Restore the plain stub before asserting, so a failed expectation cannot
+  // leave a recording renderer behind for the cases that follow.
+  install_stub_renderers()
+  assert_true(sdk.contains("echo: unknown;"))
+  assert_eq(seen, [@tools.PtcProgramFormat::Repl])
 }
 
 ///|
