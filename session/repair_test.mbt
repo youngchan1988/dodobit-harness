@@ -583,6 +583,26 @@ test "ToolCallRecovery acknowledges a call only for an append result in its own 
       "other step",
       recovery_result(22, 3, 1, "started", 120L, op=@session.Append),
     ),
+    // A result whose message is not tool-sourced names no call to answer.
+    (
+      "foreign source",
+      event(
+        22,
+        @session.ToolResult({
+          turn: 3,
+          step: 2,
+          message: user_message("m22", "not a tool result"),
+          error: None,
+          meta: None,
+        }),
+        op=@session.Append,
+      ),
+    ),
+    // A result for a call this recovery never registered leaves it alone.
+    (
+      "unknown call",
+      recovery_result(22, 3, 2, "ghost", 120L, op=@session.Append),
+    ),
   ]
   for entry in cases {
     let (label, result) = entry
