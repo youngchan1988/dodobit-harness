@@ -252,7 +252,7 @@ test "a cancelled turn reports no agent/error (agent.ts:324)" {
 /// satisfied by a port that never emits one at all.
 test "a failed turn reports one agent/error (agent.ts:327)" {
   let raising : @agent_loop.LlmSeam = {
-    prepare_call: fn(_config, _signal) { Ok(None) },
+    prepare_call: fn(_config, _signal, _configure) { Ok(None) },
     stream: fn(_request) raise {
       raise @llm.harness_error("the model seam failed", "UNKNOWN")
     },
