@@ -134,6 +134,7 @@ fn configuring_seam(seen : Array[@llm.LlmCallConfig]) -> @agent_loop.LlmSeam {
           adapter_defaults: { reasoning_effort: false, max_tokens: false, },
           system_prompt_update: None,
           context_window: None,
+          tool_update: model.tool_update,
           stream: fn(_request) { [] },
         }),
       )
