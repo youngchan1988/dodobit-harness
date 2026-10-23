@@ -33,6 +33,7 @@ fn image_ref(bytes : Int) -> @llm.ImageAttachmentRef {
     width: 1,
     height: 1,
     name: None,
+    original_dimensions: None,
   }
 }
 

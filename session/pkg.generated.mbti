@@ -31,6 +31,10 @@ pub fn derive_event_message(SessionEvent, projected_messages? : Map[@util.Brande
 
 pub fn encode_seq_ranges(Array[Int]) -> Array[EncodedSeq]
 
+pub fn event_from_json(Json) -> Result[SessionEvent, String]
+
+pub fn event_to_json(SessionEvent) -> Json
+
 pub fn fold_request_header(Array[SessionEvent], from? : EpochHeader) -> EpochHeader?
 
 pub fn fold_surface(Array[SessionEvent], projections? : Array[&SessionMessageProjection]) -> Result[SurfaceFoldResult, SessionSurfaceError]

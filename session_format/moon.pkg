@@ -2,3 +2,7 @@ import {
   "username/dodobit-harness/session",
   "username/dodobit-harness/util",
 }
+
+import {
+  "username/dodobit-harness/llm",
+} for "test"

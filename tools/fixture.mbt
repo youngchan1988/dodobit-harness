@@ -106,6 +106,7 @@ fn image_attachment_from_json(value : Json) -> @llm.ImageAttachmentRef? {
             width,
             height,
             name: fields.get("name").bind(as_string),
+            original_dimensions: None,
           })
         _ => None
       }

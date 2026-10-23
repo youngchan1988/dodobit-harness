@@ -70,6 +70,10 @@ pub(all) enum SessionFormatRecovery {
 /// Source: `types.ts:126` `SessionFormatArtifactDecoder`.
 pub struct SessionFormatDecoder {
   header : SessionFormatHeader
+  /// The admission generation this decoder applies: 3 for the released v3
+  /// payload grammar, 4 for native v4 rows (whose payload grammar is
+  /// `v4_admission.mbt`'s). The physical framing is shared.
+  generation : Int
   recovery : SessionFormatRecovery
   known_event_types : Array[String]?
   mut row_index : Int
@@ -181,6 +185,7 @@ fn create_decoder_raise(
 ) -> SessionFormatDecoder raise SessionFormatError {
   {
     header: decode_header_raise(header_value),
+    generation: 3,
     recovery,
     known_event_types,
     row_index: 0,
@@ -212,9 +217,13 @@ fn SessionFormatDecoder::decode_row_raise(
   self : SessionFormatDecoder,
   row : Json,
 ) -> SessionFormatEvent? raise SessionFormatError {
-  // Hard admission: a structural v3 violation is not a recoverable tail, and
-  // an obsolete required PTC tag is an unsupported log, not corruption.
-  assert_v3_row_admission_raise(row)
+  // Hard admission: a structural violation is not a recoverable tail, and an
+  // obsolete required PTC tag is an unsupported log, not corruption.
+  if self.generation == 3 {
+    assert_v3_row_admission_raise(row)
+  } else {
+    assert_v4_row_admission_raise(row, self.known_event_types)
+  }
   let current_row = self.row_index
   self.row_index = self.row_index + 1
   let event = match decode_event_row_result(row, current_row) {
@@ -261,9 +270,16 @@ fn SessionFormatDecoder::decode_row_raise(
     }
   }
   self.event_count = self.event_count + 1
-  assert_v3_event_admission_raise(event)
+  if self.generation == 3 {
+    assert_v3_event_admission_raise(event)
+  }
   if self.issue is None {
-    match check_v3_event(event, self.known_event_types) {
+    let admission = if self.generation == 3 {
+      check_v3_event(event, self.known_event_types)
+    } else {
+      check_v4_event(event)
+    }
+    match admission {
       Ok(_) => ()
       Err(error) =>
         match self.recovery {
@@ -301,6 +317,17 @@ fn decode_event_row_result(
   row_index : Int,
 ) -> Result[SessionFormatEvent, SessionFormatError] {
   Ok(decode_event_row(row, row_index)) catch {
+    error => Err(error)
+  }
+}
+
+///|
+/// One v4 envelope check reduced to `Result`. The v4 payload grammar runs as
+/// hard row admission before the physical row is decoded.
+fn check_v4_event(
+  event : SessionFormatEvent,
+) -> Result[Unit, SessionFormatError] {
+  Ok(assert_event_envelope_raise(event, "format v4")) catch {
     error => Err(error)
   }
 }

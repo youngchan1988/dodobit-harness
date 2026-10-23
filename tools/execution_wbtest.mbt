@@ -501,6 +501,7 @@ test "the remaining error-message arms and non-text feedback kinds render as dec
           width: 1,
           height: 1,
           name: None,
+          original_dimensions: None,
         },
         offloaded: false,
       }),

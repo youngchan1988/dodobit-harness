@@ -54,6 +54,7 @@ fn image_attachment(
     width: 640,
     height: 480,
     name,
+    original_dimensions: None,
   }
 }
 

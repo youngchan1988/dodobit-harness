@@ -44,6 +44,15 @@ impl Show for ImageMediaType with fn output(self, logger) {
 }
 
 ///|
+/// Input dimensions after EXIF orientation and before normalization scaling.
+/// Source: `packages/attachment/attachment/src/types.ts:25`
+/// `originalDimensions`.
+pub(all) struct AttachmentDimensions {
+  width : Int
+  height : Int
+} derive(Eq, Debug)
+
+///|
 /// Durable, serializable reference to one immutable normalized image.
 /// `attachment_id` is an opaque storage identifier: never a filesystem path
 /// or bearer URL. Source: `packages/attachment` `ImageAttachmentRef`.
@@ -58,6 +67,8 @@ pub(all) struct ImageAttachmentRef {
   height : Int
   /// Optional display name stripped of local path information.
   name : String?
+  /// Present only when normalization reduced the image.
+  original_dimensions : AttachmentDimensions?
 } derive(Eq, Debug)
 
 ///|

@@ -35,10 +35,8 @@
 //   surface coverage) is not part of the 491-line source and is not ported
 //   here. The function name is kept so its callers do not change when that
 //   pass lands.
-// - `node:path`'s `isAbsolute` is replaced by the POSIX/Windows/UNC rule the
-//   plan fixes for this port. The helper is private here and becomes
-//   `paths.mbt`'s public `is_absolute_path` in the stage that also validates
-//   child-session paths.
+// - `node:path`'s `isAbsolute` is `paths.mbt`'s public `is_absolute_path`,
+//   shared with the v4 header rules.
 
 ///|
 /// Audited surface event names; all other admitted events are log-only.
@@ -174,31 +172,6 @@ fn assert_released_v3_header_raise(
   }
 }
 
-///|
-/// Whether a path is absolute.
-///
-/// Source: Node's `path.isAbsolute`. The port takes the same platform-neutral
-/// subset as `session/session.mbt` (a leading `/` or `\`, or a drive-letter
-/// prefix), so a durable `cwd` accepted by one package is accepted by the
-/// other. The fuller UNC spelling is `paths.mbt`'s job in the stage that also
-/// resolves child-session paths.
-fn is_absolute_path(path : String) -> Bool {
-  if path.has_prefix("/") || path.has_prefix("\\") {
-    return true
-  }
-  match (path.get_char(0), path.get_char(1), path.get_char(2)) {
-    (Some(letter), Some(':'), Some(separator)) =>
-      is_ascii_letter(letter) && (separator == '\\' || separator == '/')
-    _ => false
-  }
-}
-
-///|
-/// Whether a character is an ASCII letter, the drive-letter rule above.
-fn is_ascii_letter(value : Char) -> Bool {
-  (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z')
-}
-
 // ---------------------------------------------------------------------------
 // Event envelopes
 
@@ -221,7 +194,6 @@ fn assert_v3_event_raise(
   event : SessionFormatEvent,
   known_event_types : Array[String]?,
 ) -> Unit raise SessionFormatError {
-  let subject = "format v3 " + event.type_ + " at seq " + event.seq.to_string()
   let known = match known_event_types {
     Some(types) => is_known_event_type(event.type_, types)
     None => is_known_event_type(event.type_, installed_event_types())
@@ -230,6 +202,30 @@ fn assert_v3_event_raise(
   // `surfaceOp` / `sourceEventSeqs` members. The port's envelope has no
   // per-type optional set, so the flag only documents the decision.
   let _ = !known
+  assert_event_envelope_raise(event, "format v3")
+  let row : Map[String, Json] = {
+    "type": Json::string(event.type_),
+    "seq": json_int(event.seq),
+    "data": event.data,
+  }
+  assert_v3_structural_row_json(Json::object(row))
+  assert_canonical_payload_json(Json::object(row))
+}
+
+///|
+/// The generation-independent envelope rules: a non-negative sequence, the
+/// surface marker every surface-eligible event carries, and the source-event
+/// range bounds. The payload grammar above is the v3 representation's; v4
+/// callers stop here and run their own payload admission.
+fn assert_event_envelope_raise(
+  event : SessionFormatEvent,
+  generation : String,
+) -> Unit raise SessionFormatError {
+  let subject = generation +
+    " " +
+    event.type_ +
+    " at seq " +
+    event.seq.to_string()
   if event.seq < 0 {
     raise Invalid(subject + " seq must be a non-negative safe integer")
   }
@@ -295,13 +291,6 @@ fn assert_v3_event_raise(
       None => ()
     }
   }
-  let row : Map[String, Json] = {
-    "type": Json::string(event.type_),
-    "seq": json_int(event.seq),
-    "data": event.data,
-  }
-  assert_v3_structural_row_json(Json::object(row))
-  assert_canonical_payload_json(Json::object(row))
 }
 
 ///|

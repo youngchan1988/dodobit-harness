@@ -10,11 +10,35 @@ pub fn assert_event_payload(SessionFormatEvent) -> Result[Unit, SessionFormatErr
 
 pub fn assert_released_v3_header(SessionFormatHeader) -> Result[Unit, SessionFormatError]
 
+pub fn assert_released_v4_artifact(SessionFormatArtifact) -> Result[Unit, SessionFormatError]
+
+pub fn assert_released_v4_header(SessionFormatHeader) -> Result[Unit, SessionFormatError]
+
+pub fn assert_released_v4_relationships(SessionFormatArtifact, Array[String]) -> Result[Unit, SessionFormatError]
+
 pub fn assert_v3_event(SessionFormatEvent, known_event_types? : Array[String]) -> Result[Unit, SessionFormatError]
 
 pub fn assert_v3_event_admission(SessionFormatEvent) -> Result[Unit, SessionFormatError]
 
 pub fn assert_v3_structural_row(Json) -> Result[Unit, SessionFormatError]
+
+pub fn assert_v4_developer_data(SessionFormatEvent) -> Result[Unit, SessionFormatError]
+
+pub fn assert_v4_fork_result(Json) -> Result[Unit, SessionFormatError]
+
+pub fn assert_v4_lifecycle_relationships(SessionFormatArtifact, Array[String]) -> Result[Unit, SessionFormatError]
+
+pub fn assert_v4_message_sources(SessionFormatEvent) -> Result[Unit, SessionFormatError]
+
+pub fn assert_v4_retired_syntax(Json) -> Result[Unit, SessionFormatError]
+
+pub fn assert_v4_row_admission(Json, known_event_types? : Array[String]) -> Result[Unit, SessionFormatError]
+
+pub fn assert_v4_source_row_admission(Json) -> Result[Unit, SessionFormatError]
+
+pub fn assert_v4_system_message_fields(Json) -> Result[Unit, SessionFormatError]
+
+pub fn assert_v4_tool_result_message(SessionFormatEvent) -> Result[Unit, SessionFormatError]
 
 pub fn catalog_fact(Json, subject? : String) -> Result[Map[String, Json], SessionFormatError]
 
@@ -30,9 +54,13 @@ pub fn create_session_format_chain(Int, Array[SessionFormatMigration], (SessionF
 
 pub fn create_session_format_v3_to_v4(Array[Json]) -> Result[SessionFormatMigration, SessionFormatError]
 
+pub fn create_v4_decoder(Json, SessionFormatRecovery, known_event_types? : Array[String]) -> Result[SessionFormatV4Decoder, SessionFormatError]
+
 pub fn decode_artifact(Json, Array[Json], SessionFormatRecovery, known_event_types? : Array[String]) -> Result[SessionFormatArtifact, SessionFormatError]
 
 pub fn decode_header(Json) -> Result[SessionFormatHeader, SessionFormatError]
+
+pub fn decode_v4_header(Json) -> Result[SessionFormatHeader, SessionFormatError]
 
 pub fn define_session_format_migration(SessionFormatMigration) -> Result[SessionFormatMigration, SessionFormatError]
 
@@ -40,7 +68,13 @@ pub fn encode_event(SessionFormatEvent) -> Result[Json, SessionFormatError]
 
 pub fn encode_header(SessionFormatHeader, Int) -> Result[Json, SessionFormatError]
 
+pub fn encode_v4_event(SessionFormatEvent) -> Result[Json, SessionFormatError]
+
+pub fn encode_v4_header(SessionFormatHeader, Int) -> Result[Json, SessionFormatError]
+
 pub fn historical_child_catalog_source(SessionFormatArtifact) -> Result[Map[String, Json], SessionFormatError]
+
+pub fn is_absolute_path(String) -> Bool
 
 pub fn lift_tool_result(SessionFormatEvent) -> Result[SessionFormatEvent, SessionFormatError]
 
@@ -60,11 +94,15 @@ pub fn remap_v3_references(SessionFormatEvent, Int, Array[Int]) -> Result[Sessio
 
 pub fn restore_released_v3_artifact(SessionFormatArtifact, known_event_types? : Array[String]) -> Result[SessionFormatArtifact, SessionFormatError]
 
+pub fn restore_released_v4_artifact(SessionFormatArtifact, Array[String]) -> Result[SessionFormatArtifact, SessionFormatError]
+
 pub fn rewrite_plugin_source(Map[String, Json], Int, String?) -> Result[Map[String, Json], SessionFormatError]
 
 pub fn rewrite_v3_message_source(Map[String, Json], Int, String?) -> Result[Map[String, Json], SessionFormatError]
 
 pub fn rewrite_v3_message_sources(Map[String, Json], Int) -> Result[Map[String, Json], SessionFormatError]
+
+pub fn validate_delivery_accepted(SessionFormatEvent, Int) -> Result[String?, SessionFormatError]
 
 // Errors
 pub(all) suberror SessionFormatError {
@@ -97,6 +135,7 @@ pub(all) struct SessionFormatContext {
 
 pub struct SessionFormatDecoder {
   header : SessionFormatHeader
+  generation : Int
   recovery : SessionFormatRecovery
   known_event_types : Array[String]?
   mut row_index : Int
@@ -176,6 +215,13 @@ pub(all) enum SessionFormatSurfaceOp {
   Append
   Replace(start_seq~ : Int, end_seq~ : Int)
 } derive(Eq, @debug.Debug)
+
+pub struct SessionFormatV4Decoder {
+  inner : SessionFormatDecoder
+}
+pub fn SessionFormatV4Decoder::decode_row(Self, Json) -> Result[SessionFormatEvent?, SessionFormatError]
+pub fn SessionFormatV4Decoder::finish(Self) -> Result[Int, SessionFormatError]
+pub fn SessionFormatV4Decoder::header(Self) -> SessionFormatHeader
 
 // Type aliases
 
