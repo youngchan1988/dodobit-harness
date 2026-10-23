@@ -610,7 +610,12 @@ test "dispatches the tool when the answerer grants allowed-once, forwarding the 
   )
   let _ = expect_ok(runtime.register(echo_tool()))
   let _ = runtime.register_pre_execute(fn(_exec, _next) {
-    @tools.pre_decision_ask(reason="hook wants a human")
+    @tools.pre_decision_ask(
+      reason="hook wants a human",
+      display_reason=@tools.localized_text("Approve running echo?", locales={
+        "zh-CN": "允许执行 echo？",
+      }),
+    )
   })
   let agent = @scope.ScopeKey::new()
   let result = runtime.execute(
@@ -624,6 +629,16 @@ test "dispatches the tool when the answerer grants allowed-once, forwarding the 
       assert_eq(request.tool_name, "echo")
       assert_eq(request.call_id, @llm.tool_call_id("c1"))
       assert_eq(request.reason, Some("hook wants a human"))
+      // 0.2.1's `displayReason` rides the ask through to the approval request
+      // unchanged: the audited `reason` stays raw, the UI text stays localized.
+      assert_eq(
+        request.display_reason,
+        Some(
+          @tools.localized_text("Approve running echo?", locales={
+            "zh-CN": "允许执行 echo？",
+          }),
+        ),
+      )
       assert_eq(request.agent, agent)
     }
     None => abort("expected the ask to reach the approval channel")
