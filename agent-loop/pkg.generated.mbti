@@ -210,7 +210,7 @@ pub fn LauncherAgentIdentity::new(id~ : @util.Branded[@session.SessionIdTag], re
 type LiveAgentTeardown
 
 pub(all) struct LlmSeam {
-  prepare_call : (@llm.LlmCallConfig, @agent.CancelSignal) -> Result[PreparedLoopCall?, LoopLlmError]
+  prepare_call : (@llm.LlmCallConfig, @agent.CancelSignal, @llm.ConfigureCall?) -> Result[PreparedLoopCall?, LoopLlmError]
   stream : (LoopRequest) -> Array[@llm.StreamChunk] raise
 }
 

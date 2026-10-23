@@ -95,7 +95,7 @@ fn ScriptedLlm::seen(self : ScriptedLlm) -> Array[DriverRequest] {
 /// The seam this script drives.
 fn ScriptedLlm::seam(self : ScriptedLlm) -> @agent_loop.LlmSeam {
   {
-    prepare_call: fn(_config, _signal) { Ok(None) },
+    prepare_call: fn(_config, _signal, _configure) { Ok(None) },
     stream: fn(request) {
       let assistant_texts : Array[String] = []
       let tool_result_texts : Array[String] = []
@@ -755,7 +755,7 @@ test "ends the turn on the reported failure when nothing retries (agent.ts:462)"
 /// module header records why nothing can fail a started attempt here.
 test "ends the turn when the stream fails before the attempt starts (agent.ts:401)" {
   let failing : @agent_loop.LlmSeam = {
-    prepare_call: fn(_config, _signal) { Ok(None) },
+    prepare_call: fn(_config, _signal, _configure) { Ok(None) },
     stream: fn(_request) raise {
       raise @llm.harness_error("stream exploded", "STREAM_FAILED")
     },
@@ -872,7 +872,7 @@ test "refuses maintenance while a turn is running (agent.ts:158)" {
 /// notification bus before the driver re-raises it.
 test "reports a contained failure on the error notification (agent.ts:336)" {
   let failing : @agent_loop.LlmSeam = {
-    prepare_call: fn(_config, _signal) { Ok(None) },
+    prepare_call: fn(_config, _signal, _configure) { Ok(None) },
     stream: fn(_request) raise {
       raise @llm.harness_error("stream exploded", "STREAM_FAILED")
     },

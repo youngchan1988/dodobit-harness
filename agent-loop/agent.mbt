@@ -26,6 +26,13 @@
 // - `signal` on **`prepareCall` is faithful**. `LlmSeam::prepare_call` takes
 //   the `@agent.CancelSignal` the driver passes at `:542`, so the resolution
 //   half sees cancellation exactly as TS does.
+// - `configure` on **`prepareCall` is carried, not applied here.**
+//   `LlmSeam::prepare_call` takes the `ConfigureCall?` `index.ts:958` declares,
+//   because the port's seam *is* the runtime surface and a host cannot be
+//   handed a control hook it has no way to receive. The driver itself passes
+//   `None` at its one `prepare_call` site, matching `agent.ts:604`, which names
+//   no callback: per-turn configuration is not a loop feature. The seam doc
+//   states the contract a host owes when it does pass `Some`.
 // - `signal` on **`stream` is a real degradation, and it is stated here rather
 //   than implied**. TS hands the adapter the request object itself, whose
 //   `signal` (`:611-617`) lets it abandon an in-flight request when the turn is
@@ -169,8 +176,32 @@ pub(all) suberror LoopLlmError {
 /// The host's language-model service, as this driver consumes it.
 pub(all) struct LlmSeam {
   /// Resolve one proposed config against the live adapter registrations.
-  /// Source: `:542` `this.loopCtx.llm.prepareCall(proposedConfig, signal)`.
-  prepare_call : (@llm.LlmCallConfig, @agent.CancelSignal) -> Result[
+  /// Source: `:542` `this.loopCtx.llm.prepareCall(proposedConfig, signal)`,
+  /// widened to `index.ts:956-960`
+  /// `prepareCall(config, signal?, configure?)`.
+  ///
+  /// **Host contract for the third argument.** The loop always passes `None`
+  /// (`agent.ts:604`, which names no `configure`); a host that does pass
+  /// `Some(configure)` takes on the `LlmRuntime.prepareCall` wiring the port
+  /// has no runtime for:
+  ///
+  /// - resolve the captured route's `LlmResolvedModelInfo` first — the
+  ///   metadata the callback reads is the model the registration produced,
+  ///   not a caller-supplied description;
+  /// - call `(configure.apply)(config.controls(), model)` exactly once,
+  ///   after route resolution and before adapter defaults and validation;
+  /// - treat the returned controls as control selection only. They cannot
+  ///   change the route: `provider`/`model` stay the captured values the
+  ///   callback's inputs did not carry (`index.ts:965-967` widens the result
+  ///   back to `{ provider, model }`), so the prepared `config` keeps the
+  ///   route the caller proposed;
+  /// - defaults and validation apply to the configured controls, and a
+  ///   callback failure rejects preparation before dispatch, so no request
+  ///   is sent from a config the callback rejected.
+  ///
+  /// Marked `?` in the port's `Option` because TS's `configure` is optional;
+  /// `None` and `Some` differ only in whether the callback runs.
+  prepare_call : (@llm.LlmCallConfig, @agent.CancelSignal, @llm.ConfigureCall?) -> Result[
     PreparedLoopCall?,
     LoopLlmError,
   ]
@@ -1340,7 +1371,9 @@ fn[V] ReactLoopAgent::prepare_request(
       "NO_ROUTE",
     )
   }
-  let prepared = match (self.deps.llm.prepare_call)(proposed, signal) {
+  // `agent.ts:604` names no `configure`: the loop prepares the proposed config
+  // as-is, and per-call control selection is not part of the turn pipeline.
+  let prepared = match (self.deps.llm.prepare_call)(proposed, signal, None) {
     Ok(prepared) => prepared
     Err(NoAdapter(_)) => None
     Err(CallFailure(failure)) => raise LoopLlmError::CallFailure(failure)
