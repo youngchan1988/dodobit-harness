@@ -14,6 +14,14 @@
 // The spec's `test/log-only` and `test/bracket-open` plugin events arrive as
 // `SessionEventData::Extension`, the same merge-extensibility contract
 // `message_projections_test.mbt` documents.
+//
+// DOD-29 (A4 gap) coverage map:
+// - gap 3 — fork boundaries: "forks at boundary 0, the first event, closing its
+//   turn as forked (new; fork.spec.ts has no such case)" and "closes only the
+//   turn at an explicit step/end boundary inside an open turn (new;
+//   fork.spec.ts:302 cuts at the source tail)". The empty-source half of the
+//   gap is the existing "forks an empty live session ..." case, tightened
+//   below to assert the empty seed directly rather than through `inherited`.
 
 ///|
 /// A `test/log-only` payload carrying one string value.
@@ -49,6 +57,16 @@ test "forks an empty live session as an empty child with lineage metadata (fork.
   )
 
   assert_eq(inherited(child), [])
+  // No source event exists, so `fork_boundary` inherits nothing at all: the
+  // seed is empty and the child owns only its inherited-cut marker, appended
+  // by the constructor at the (empty) cut.
+  assert_eq(child.snapshot_events().map(fn(event) { event.event_type() }), [
+    "session/end-seed",
+  ])
+  assert_eq(
+    child.snapshot_events()[0].data,
+    @session.SessionEndSeed({ inherited: true, }),
+  )
   assert_eq(child.header.id, @session.session_id("empty-child"))
   assert_eq(child.header.cwd, Some("/workspace"))
   assert_eq(
@@ -598,4 +616,106 @@ test "rejects a duplicate child session id before validating the boundary (fork.
     }),
     ("session \"child\" already exists", "SESSION_ALREADY_EXISTS"),
   )
+}
+
+// ---------------------------------------------------------------------------
+// DOD-29 gap 3: fork boundaries the spec leaves implicit.
+// `fork.spec.ts` always cuts at a `turn/end` or at the source tail; these cases
+// pin the first possible seq, an interior `step/end`, and (above) the empty
+// source.
+// ---------------------------------------------------------------------------
+
+///|
+test "forks at boundary 0, the first event, closing its turn as forked (new; fork.spec.ts has no such case)" {
+  let store = test_store()
+  let source = create_session(store, "first-event-parent", cwd="/workspace")
+  append_closed_turn(source, 1, "first")
+
+  let child = store.fork(
+    @session.Live(source),
+    boundary=seq(0),
+    child_session_id=@session.session_id("first-event-child"),
+  )
+  let seed = child.snapshot_events()
+  // One copied event, then the inherited marker, then the forked turn closer.
+  assert_eq(seed.length(), 3)
+  assert_eq(seed[0].data, @session.TurnStart({ turn: 1, }))
+  assert_eq(child.inherited_event_count.value, 1)
+  assert_eq(seed[1].data, @session.SessionEndSeed({ inherited: true, }))
+  assert_eq(
+    seed[2].data,
+    @session.TurnEnd({ turn: 1, reason: @session.Forked, }),
+  )
+  // The closers continue the seed's seq and reuse the cut event's time.
+  assert_eq(seed[1].seq.value, 1)
+  assert_eq(seed[2].seq.value, 2)
+  assert_eq(seed[2].time, seed[1].time)
+  // The cut precedes the user message, so the child inherits no dialogue.
+  assert_eq(child.derive_messages(), [])
+}
+
+///|
+test "closes only the turn at an explicit step/end boundary inside an open turn (new; fork.spec.ts:302 cuts at the source tail)" {
+  let store = test_store()
+  let source = create_session(store, "step-end-parent")
+  append_closed_turn(source, 1, "first")
+  let _ = appended(source, @session.TurnStart({ turn: 2, }))
+  let _ = appended(source, @session.StepStart({ turn: 2, step: 1, }))
+  let _ = appended(
+    source,
+    @session.AssistantMessage({
+      turn: 2,
+      step: 1,
+      message: assistant_message("m-step-1", "step done"),
+      stream: [],
+      usage: None,
+      interrupted: false,
+    }),
+    surface_op=@session.Append,
+  )
+  let step_end = appended(source, @session.StepEnd({ turn: 2, step: 1, }))
+  // The source keeps going past the cut into a second step; the child must not
+  // inherit it.
+  let _ = appended(source, @session.StepStart({ turn: 2, step: 2, }))
+  let _ = appended(
+    source,
+    @session.AssistantMessage({
+      turn: 2,
+      step: 2,
+      message: assistant_message("m-step-2", "later"),
+      stream: [],
+      usage: None,
+      interrupted: false,
+    }),
+    surface_op=@session.Append,
+  )
+
+  let child = store.fork(
+    @session.Live(source),
+    boundary=step_end.seq,
+    child_session_id=@session.session_id("step-end-child"),
+  )
+  let seed = child.snapshot_events()
+  let inherited_count = child.inherited_event_count.value
+  assert_eq(inherited_count, step_end.seq.value + 1)
+  assert_eq(
+    seed[inherited_count].data,
+    @session.SessionEndSeed({ inherited: true, }),
+  )
+  let closers : Array[String] = []
+  for index in (inherited_count + 1)..<seed.length() {
+    closers.push(seed[index].event_type())
+  }
+  // The step is already closed at the cut, so only the turn needs closing.
+  assert_eq(closers, ["turn/end"])
+  assert_eq(
+    seed[seed.length() - 1].data,
+    @session.TurnEnd({ turn: 2, reason: @session.Forked, }),
+  )
+  let derived = child.derive_messages()
+  assert_eq(derived.length(), 2)
+  match derived[1].content[0] {
+    @llm.Text(block) => assert_eq(block.text, "step done")
+    _ => fail("expected the inherited step's text")
+  }
 }
