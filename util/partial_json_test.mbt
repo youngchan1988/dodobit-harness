@@ -1638,3 +1638,31 @@ test "stops at the first invalid character of a fragment and ignores the rest of
   assert_eq(view.keys(), [])
   assert_false(view.has("file_path"))
 }
+
+///|
+/// DOD-35/A9 acceptance: 10k characters streamed one piece at a time, with a
+/// read after every append, stay inside a wall-clock budget. Every reader used
+/// here is cached and incremental, so a correct view makes one pass over the
+/// text; a reader that rescanned from the start would make ~50M character
+/// steps. The budget is ~50x the ~20 ms this takes on the reference machine,
+/// so machine noise cannot trip it — only a complexity regression can.
+test "streams 10000 characters in pieces inside the performance guard (DOD-35 A9)" {
+  let content = String::make(10_000, 'a')
+  let view = @util.PartialArguments::new()
+  view.append("{\"data\":\"")
+  let started = @env.now()
+  for i in 0..<10_000 {
+    view.append("a")
+    // Read after every append so the incremental caches, not only the final
+    // scan, are what the budget measures.
+    assert_eq(view.string_length("data"), Some(i + 1))
+    let shown = if i + 1 < 4 { i + 1 } else { 4 }
+    assert_eq(view.text_prefix("data", 4), Some(String::make(shown, 'a')))
+    assert_eq(view.string_exceeds("data", 8), i + 1 > 8)
+    assert_true(view.has("data"))
+  }
+  let elapsed = @env.now() - started
+  assert_true(elapsed < 1_000)
+  assert_eq(view.string_length("data"), Some(10_000))
+  assert_eq(view.text("data"), Some(content))
+}
