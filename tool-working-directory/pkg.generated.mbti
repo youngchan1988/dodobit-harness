@@ -1,0 +1,23 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "username/dodobit-harness/tool-working-directory"
+
+import {
+  "username/dodobit-harness/agent",
+  "username/dodobit-harness/tools",
+  "username/dodobit-harness/working-directory",
+}
+
+// Values
+pub let tool_description : String
+
+pub let tool_name : String
+
+pub fn[V] working_directory_tool(@working-directory.WorkingDirectoryService[V], agents~ : @agent.AgentRegistry[V]) -> @tools.ToolDefinition raise
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

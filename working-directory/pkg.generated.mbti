@@ -1,0 +1,80 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "username/dodobit-harness/working-directory"
+
+import {
+  "moonbitlang/core/debug",
+  "username/dodobit-harness/agent",
+  "username/dodobit-harness/cordis",
+  "username/dodobit-harness/session",
+  "username/dodobit-harness/session_projection",
+  "username/dodobit-harness/system-prompt",
+}
+
+// Values
+pub let change_event : String
+
+pub let context_name : String
+
+pub fn fs_seam(resolve~ : (String, String?) -> Result[FsTarget, String], stat~ : (FsTarget) -> Result[FsInfo?, String], process_path~ : (FsTarget) -> Result[String, String]) -> WorkingDirectoryFs
+
+pub fn memory_fs(directories? : Array[String], files? : Array[String]) -> WorkingDirectoryFs
+
+pub let projection_key : String
+
+pub let working_directory_service : String
+
+// Errors
+pub(all) suberror WorkingDirectoryError {
+  DefaultNotAbsolute(String)
+  EmptyPath
+  DirectoryMissing(String)
+  Fs(String)
+  Canceled
+  AgentInactive
+  Projection(String)
+  Session(String)
+}
+pub fn WorkingDirectoryError::message(Self) -> String
+pub impl Show for WorkingDirectoryError
+
+// Types and methods
+pub(all) enum FsEntryType {
+  File
+  Directory
+  Other
+} derive(Eq, @debug.Debug)
+
+pub(all) struct FsInfo {
+  entry_type : FsEntryType
+} derive(Eq, @debug.Debug)
+
+pub(all) struct FsTarget {
+  display_path : String
+}
+
+pub(all) struct WorkingDirectoryConfig {
+  default_directory : String
+}
+
+pub(all) struct WorkingDirectoryFs {
+  resolve : (String, String?) -> Result[FsTarget, String]
+  stat : (FsTarget) -> Result[FsInfo?, String]
+  process_path : (FsTarget) -> Result[String, String]
+}
+
+pub struct WorkingDirectoryService[V] {
+  default_directory : String
+  // private fields
+}
+pub fn[V] WorkingDirectoryService::ensure(Self[V], @agent.Agent[V], signal? : @agent.CancelSignal) -> String raise WorkingDirectoryError
+pub fn[V] WorkingDirectoryService::from_context(@cordis.Context[V], (V) -> Self[V]?) -> Self[V]?
+pub fn[V] WorkingDirectoryService::get(Self[V], @session.Session) -> String
+pub fn[V] WorkingDirectoryService::install(Self[V], @system-prompt.SystemPrompt[V], agents~ : @agent.AgentRegistry[V]) -> Result[() -> Unit, String]
+pub fn[V] WorkingDirectoryService::new(@cordis.Context[V], projections~ : @session_projection.SessionProjectionRegistry[V], sessions~ : @session.SessionStore, fs~ : WorkingDirectoryFs, config~ : WorkingDirectoryConfig) -> Result[Self[V], String]
+pub fn[V] WorkingDirectoryService::register(Self[V], (Self[V]) -> V) -> Result[() -> Unit, @cordis.RegistryError]
+pub fn[V] WorkingDirectoryService::set(Self[V], @agent.Agent[V], String, signal? : @agent.CancelSignal) -> String raise WorkingDirectoryError
+pub fn[V] WorkingDirectoryService::set_warning_sink(Self[V], (String) -> Unit) -> Unit
+
+// Type aliases
+
+// Traits
