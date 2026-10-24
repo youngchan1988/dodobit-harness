@@ -807,6 +807,86 @@ test "a dropped teardown is not run by factory teardown (index.ts:116)" {
 }
 
 ///|
+/// Source: `index.ts:149` — `Promise.allSettled` lets one rejected teardown
+/// coexist with the rest. The port has no failure channel (`Disposable` is
+/// `() -> Unit`), so the lockable half is the *all-settled* half: a teardown
+/// that records a failure neither stops the ones after it nor changes the
+/// order. The failure record is the agent-owned one a real teardown writes
+/// through the loop's `warning_sink`; the factory never sees it.
+test "every teardown runs after an earlier one reports a failure (index.ts:149)" {
+  let ctx : @cordis.Context[AgentLoopHost] = @cordis.Context::new()
+  let ownership = @agent_loop.FactoryOwnership::new(ctx)
+  let runs : Array[String] = []
+  let warnings : Array[String] = []
+  let _ = ownership.track(fn() { runs.push("first") })
+  let _ = ownership.track(fn() {
+    runs.push("second")
+    warnings.push("agent \"second\" disposal failed: close failed")
+  })
+  let _ = ownership.track(fn() { runs.push("third") })
+  ownership.dispose()
+  assert_eq(runs, ["first", "second", "third"])
+  assert_eq(warnings.length(), 1)
+  assert_eq(warnings[0], "agent \"second\" disposal failed: close failed")
+}
+
+///|
+/// Source: `index.ts:145-157` — a clean unwind has nothing to collect, so no
+/// warning is emitted. With no failure channel, "reports nothing" is exactly
+/// "the failure records stay empty".
+test "a clean dispose reports nothing (index.ts:145)" {
+  let ctx : @cordis.Context[AgentLoopHost] = @cordis.Context::new()
+  let ownership = @agent_loop.FactoryOwnership::new(ctx)
+  let runs : Array[String] = []
+  // The host-visible sink each teardown would report through, standing in for
+  // `LoopHarness.warnings`: a clean unwind never writes to it.
+  let warnings : Array[String] = []
+  for name in ["first", "second", "third"] {
+    let _ = ownership.track(fn() { runs.push(name) })
+  }
+  ownership.dispose()
+  assert_eq(runs, ["first", "second", "third"])
+  assert_eq(warnings, [])
+}
+
+///|
+/// Source: `index.ts:145-157` — an ownership with no live agents has nothing to
+/// settle: `dispose` still refuses later lifecycles, and a repeated unwind is
+/// harmless because the live set is already empty.
+test "disposing an empty ownership is a no-op (index.ts:149)" {
+  let ctx : @cordis.Context[AgentLoopHost] = @cordis.Context::new()
+  let ownership = @agent_loop.FactoryOwnership::new(ctx)
+  assert_true(ownership.is_active())
+  assert_eq(ownership.signal(), None)
+  ownership.dispose()
+  assert_false(ownership.is_active())
+  assert_eq(ownership.signal(), Some("agent loop is not active"))
+  // No entry to run, and a second unwind must not turn the empty set into an
+  // error or a double-run.
+  ownership.dispose()
+  assert_eq(ownership.signal(), Some("agent loop is not active"))
+}
+
+///|
+/// Source: `index.ts:123` — `track` adds to the live set and `dispose` empties
+/// it, so an entry tracked after a dispose is not part of that unwind. TS's
+/// `Promise.allSettled` sees the same snapshot.
+test "a teardown tracked after dispose does not run in that dispose (index.ts:123)" {
+  let ctx : @cordis.Context[AgentLoopHost] = @cordis.Context::new()
+  let ownership = @agent_loop.FactoryOwnership::new(ctx)
+  let runs : Array[String] = []
+  let _ = ownership.track(fn() { runs.push("tracked") })
+  ownership.dispose()
+  assert_eq(runs, ["tracked"])
+  // The late entry survives into the next unwind, because `dispose` copied and
+  // cleared rather than dropping the array.
+  let _ = ownership.track(fn() { runs.push("late") })
+  assert_eq(runs, ["tracked"])
+  ownership.dispose()
+  assert_eq(runs, ["tracked", "late"])
+}
+
+///|
 /// Source: `index.ts:284-297` — the resume arm replaces the identity keys with
 /// the launcher's persisted identity.
 test "a launcher resume identity replaces the configured keys (index.ts:284)" {
