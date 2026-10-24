@@ -1,0 +1,78 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "username/dodobit-harness/context"
+
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/ref",
+  "username/dodobit-harness/agent",
+  "username/dodobit-harness/cordis",
+  "username/dodobit-harness/session_projection",
+}
+
+// Values
+pub let default_refresh_interval_ms : Int64
+
+pub fn derive_browser_time_zone_context(Array[String]) -> BrowserTimeZoneContext
+
+pub fn format_duration(Int64) -> String
+
+pub fn[V] install_time_context(@cordis.Context[V], projections~ : @session_projection.SessionProjectionRegistry[V], agents~ : @agent.AgentRegistry[V], refresh_interval_ms? : Int64, time_zone? : String) -> Result[() -> Unit, String]
+
+pub fn install_time_formatter((Int64) -> String) -> Unit
+
+pub fn[V] install_tmux_context(@cordis.Context[V], projections~ : @session_projection.SessionProjectionRegistry[V], agents~ : @agent.AgentRegistry[V], source~ : () -> Result[TmuxLocation?, String] raise, refresh_interval_ms? : Int64) -> Result[() -> Unit, String]
+
+pub fn render_browser_time_zone_context(BrowserTimeZoneContext) -> String
+
+pub fn render_reading(TmuxLocation, Int) -> String
+
+pub fn render_state(TmuxLocation) -> String
+
+pub fn set_context_clock(() -> Int64) -> Unit
+
+pub let time_context_name : String
+
+pub let time_formatter : @ref.Ref[(Int64) -> String]
+
+pub let time_projection_key : String
+
+pub let tmux_context_name : String
+
+pub let tmux_projection_key : String
+
+// Errors
+
+// Types and methods
+pub(all) enum BrowserTimeZoneContext {
+  Resolved(String)
+  Mixed(Array[String])
+  Missing
+} derive(Eq, @debug.Debug)
+
+pub(all) struct TimeContextState {
+  last_message_time : Int64?
+  last_injection_time : Int64?
+  last_turn_injection_time : Int64?
+  browser_turn : Int?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct TmuxContextState {
+  state : String
+  time : Int64
+} derive(Eq, @debug.Debug)
+
+pub(all) struct TmuxLocation {
+  session_name : String
+  window_index : String
+  window_name : String
+  pane_index : String
+  pane_id : String
+  window_active : String
+  pane_active : String
+  window_layout : String
+} derive(Eq, @debug.Debug)
+
+// Type aliases
+pub type TmuxLocationSource = () -> Result[TmuxLocation?, String] raise
+
+// Traits
