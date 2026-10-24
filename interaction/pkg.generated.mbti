@@ -1,0 +1,227 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "username/dodobit-harness/interaction"
+
+import {
+  "moonbitlang/core/debug",
+  "username/dodobit-harness/agent",
+  "username/dodobit-harness/cordis",
+  "username/dodobit-harness/llm",
+  "username/dodobit-harness/session",
+  "username/dodobit-harness/session_projection",
+  "username/dodobit-harness/system-prompt",
+  "username/dodobit-harness/tools",
+  "username/dodobit-harness/util",
+}
+
+// Values
+pub fn approval_policy_of(String) -> ApprovalPolicy?
+
+pub let approval_service_name : String
+
+pub let ask_sentence : String
+
+pub fn[V] ask_user_tool(UserQuestionService[V], agents~ : @agent.AgentRegistry[V]) -> @tools.ToolDefinition raise
+
+pub let ask_user_tool_description : String
+
+pub let ask_user_tool_name : String
+
+pub let asked_event : String
+
+pub let auto_preset : String
+
+pub let custom_preset : String
+
+pub let decided_event : String
+
+pub fn default_permission_presets() -> Map[String, PresetSpec]
+
+pub fn empty_knobs() -> KnobState
+
+pub let never_sentence : String
+
+pub let permission_preset_event : String
+
+pub let permission_presets_service_name : String
+
+pub let policy_event : String
+
+pub fn policy_notice_name(ApprovalPolicy) -> String
+
+pub let projection_key : String
+
+pub let sandbox_mode_event : String
+
+pub fn sandbox_mode_of(String) -> SandboxMode?
+
+pub fn set_approval_policy(@session.Session, ApprovalPolicy) -> Unit raise ApprovalError
+
+pub fn set_sandbox_mode(@session.Session, SandboxMode) -> Unit raise @session.SessionError
+
+pub let user_questions_service_name : String
+
+// Errors
+pub(all) suberror ApprovalError {
+  OutsideTurn
+  Session(String)
+}
+pub fn ApprovalError::message(Self) -> String
+pub impl Show for ApprovalError
+
+pub(all) suberror PermissionError {
+  Reserved(String)
+  NoDefaultMatch
+  UnknownPreset(String)
+  Session(String)
+}
+pub fn PermissionError::message(Self) -> String
+pub impl Show for PermissionError
+
+pub(all) suberror UserQuestionError {
+  EmptyQuestions
+  BadIntent(String)
+  NoProvider
+  BadAnswer(String)
+  ReplyQueued
+  CallerNotLive
+}
+pub fn UserQuestionError::code(Self) -> String
+pub fn UserQuestionError::message(Self) -> String
+pub impl Show for UserQuestionError
+
+// Types and methods
+pub(all) enum ApprovalOutcome {
+  AllowedOnce
+  Rejected
+  Cancelled
+  Unavailable
+} derive(Eq, @debug.Debug)
+pub fn ApprovalOutcome::name(Self) -> String
+
+pub(all) enum ApprovalPolicy {
+  Ask
+  Never
+} derive(Eq, @debug.Debug)
+pub fn ApprovalPolicy::name(Self) -> String
+
+pub(all) struct ApprovalRequest {
+  agent_id : @util.Branded[@session.SessionIdTag]
+  tool_name : String
+  call_id : @util.Branded[@llm.ToolCallIdTag]?
+  reason : String?
+}
+
+pub struct ApprovalService[V] {
+  default_policy : ApprovalPolicy
+  // private fields
+}
+pub fn[V] ApprovalService::effective_policy(Self[V], @session.Session) -> ApprovalPolicy
+pub fn[V] ApprovalService::install_context(Self[V], @system-prompt.SystemPrompt[V]) -> Result[() -> Unit, String]
+pub fn[V] ApprovalService::new(@cordis.Context[V], projections~ : @session_projection.SessionProjectionRegistry[V], sessions~ : @session.SessionStore, agents~ : @agent.AgentRegistry[V], default_policy? : ApprovalPolicy) -> Result[Self[V], String]
+pub fn[V] ApprovalService::on_request(Self[V], (@agent.Agent[V], ApprovalRequest, () -> ApprovalOutcome raise) -> ApprovalOutcome raise) -> () -> Bool
+pub fn[V] ApprovalService::override_of(Self[V], @session.Session) -> ApprovalPolicy?
+pub fn[V] ApprovalService::register_service(Self[V], (Self[V]) -> V) -> Result[() -> Unit, @cordis.RegistryError]
+pub fn[V] ApprovalService::request(Self[V], @agent.Agent[V], String, call_id? : @util.Branded[@llm.ToolCallIdTag], reason? : String, signal? : @agent.CancelSignal) -> ApprovalOutcome raise ApprovalError
+pub fn[V] ApprovalService::set_policy(Self[V], @agent.Agent[V], ApprovalPolicy) -> Unit raise ApprovalError
+pub fn[V] ApprovalService::set_warning_sink(Self[V], (String) -> Unit) -> Unit
+
+pub(all) struct AskAnswer {
+  answers : Array[AskAnswerItem]
+} derive(Eq, @debug.Debug)
+
+pub(all) struct AskAnswerItem {
+  id : String
+  selected : Array[String]
+  custom : String?
+} derive(Eq, @debug.Debug)
+
+pub(all) enum AskIntent {
+  PlanReview(String, @util.Branded[@llm.ToolCallIdTag]?)
+  Approval(String, String, String?)
+} derive(Eq, @debug.Debug)
+
+pub(all) struct AskOption {
+  label : String
+  description : String?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct AskQuestion {
+  id : String
+  question : String
+  detail : String?
+  header : String?
+  options : Array[AskOption]
+  multi_select : Bool
+  intent : AskIntent?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct KnobState {
+  preset : String?
+  sandbox : SandboxMode?
+  approval : ApprovalPolicy?
+  seeded : Bool
+} derive(Eq, @debug.Debug)
+
+pub(all) struct PermissionCatalog {
+  options : Array[PresetOption]
+  default_options : Array[PresetOption]
+  default_preset : String
+} derive(Eq, @debug.Debug)
+
+pub(all) struct PermissionConfig {
+  presets : Map[String, PresetSpec]
+  default_preset : String
+  default_sandbox : SandboxMode
+  default_approval : ApprovalPolicy
+}
+
+pub struct PermissionPresetService[V] {
+  // private fields
+}
+pub fn[V] PermissionPresetService::catalog(Self[V]) -> PermissionCatalog
+pub fn[V] PermissionPresetService::current(Self[V], @session.Session) -> String
+pub fn[V] PermissionPresetService::names(Self[V]) -> Array[String]
+pub fn[V] PermissionPresetService::new(@cordis.Context[V], projections~ : @session_projection.SessionProjectionRegistry[V], PermissionConfig) -> Result[Self[V], PermissionError]
+pub fn[V] PermissionPresetService::option_of(Self[V], String) -> PresetOption
+pub fn[V] PermissionPresetService::pin_initial_permission(Self[V], @session.Session) -> Unit raise PermissionError
+pub fn[V] PermissionPresetService::register_auto(Self[V], () -> Bool) -> Unit
+pub fn[V] PermissionPresetService::register_service(Self[V], (Self[V]) -> V) -> Result[() -> Unit, @cordis.RegistryError]
+pub fn[V] PermissionPresetService::resolve(Self[V], String) -> Result[PresetSpec, PermissionError]
+pub fn[V] PermissionPresetService::set(Self[V], @session.Session, String) -> Unit raise PermissionError
+
+pub(all) struct PresetOption {
+  value : String
+  name : String
+  description : String?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct PresetSpec {
+  sandbox : SandboxMode
+  approval : ApprovalPolicy
+  name : String?
+  description : String?
+} derive(Eq, @debug.Debug)
+
+pub(all) enum SandboxMode {
+  ReadOnly
+  WorkspaceWrite
+  DangerFullAccess
+} derive(Eq, @debug.Debug)
+pub fn SandboxMode::name(Self) -> String
+
+pub struct UserQuestionService[V] {
+  // private fields
+}
+pub fn[V] UserQuestionService::answer(Self[V], @agent.Agent[V], @util.Branded[@llm.ToolCallIdTag], AskAnswer) -> Result[Bool, UserQuestionError]
+pub fn[V] UserQuestionService::ask(Self[V], @agent.Agent[V], Array[AskQuestion]) -> AskAnswer raise UserQuestionError
+pub fn[V] UserQuestionService::new(@cordis.Context[V], agents~ : @agent.AgentRegistry[V]) -> Self[V]
+pub fn[V] UserQuestionService::on_request(Self[V], (@agent.Agent[V], Array[AskQuestion]) -> AskAnswer? raise) -> () -> Bool
+pub fn[V] UserQuestionService::register_service(Self[V], (Self[V]) -> V) -> Result[() -> Unit, @cordis.RegistryError]
+pub fn[V] UserQuestionService::set_warning_sink(Self[V], (String) -> Unit) -> Unit
+
+// Type aliases
+pub type ApprovalAnswerer[V] = (@agent.Agent[V], ApprovalRequest, () -> ApprovalOutcome raise) -> ApprovalOutcome raise
+
+pub type AskAnswerer[V] = (@agent.Agent[V], Array[AskQuestion]) -> AskAnswer? raise
+
+// Traits
