@@ -113,3 +113,34 @@
 | 12 | DOD-19 | `port/agent-loop-driver` | DOD-19 交付评论 + `agent-loop/loop.mbt`、`agent-loop/agent.mbt` 文件头 + `agent-loop/loop_test.mbt` 文件头（逐用例不移植清单） |
 
 链之前的 cordis 内核与 scope 四阶段（DOD-5/6/7/8）的偏差声明在其各自 issue 的交付评论中，主题与上表第 1、3、5 条同类。
+
+---
+
+## 四、第二轮移植（working-directory / telemetry / jobs / preset / skill / interaction / context / subagent）的偏差汇总
+
+8 个新子系统于 2026-10 移植，各自的完整偏差声明在对应包源文件的头部注释里（每文件一节「Deviations from the TS source, all deliberate」）。本节把链级重复的主题与单包独有的要点合并，供验收使用。
+
+### 链级主题的延续（同第一轮）
+
+- **主题 1（async 塌缩为同步）** 影响每一包：`wait`/`askTimed`/`readDocument` 等待类 API 返回当前投影或直接调度；`JobHooks.done` 变为 handle 上的 `settle` 回调；pump 由读取驱动而非定时器；`handoffCursor`/`pending`/`switches` 等并发簿记全部删除。
+- **主题 2（AbortSignal 删除）**：`ensure`/`set`/`request`/`ask` 保留 `CancelSignal` 前置检查；无监听/竞速面。
+- **主题 5（WeakMap → id 键 Map）**：telemetry 游标、jobs 事件订阅、skill collect 缓存键、tool-jobs kill 表均按 id/值键控。
+- **主题 6（UTF-16 序）**：roster 排序、skill 摘要排序、browser-zone 排序显式按码元比较。
+- **主题 7（类型化载荷吃掉运行时校验）**：descriptor/catalog/knob 状态的解码保留版本门控与未知字段拒绝，其余形状校验不可达。
+
+### 每包要点（承接物 = 包内文件头）
+
+| 包 | TS 源 | 核心偏差 |
+| --- | --- | --- |
+| `working-directory` | `packages/session/working-directory` + `tool-working-directory` | `dsh-fs` 不移植：`FsSeam`（resolve/stat/process_path 三闭包）+ `memory_fs`；serialize/operations/lifecycle 无同步窗口；assemble 守卫内 ensure 失败降级为告警（waterfall 监听不可 raise） |
+| `telemetry` | `session/session-telemetry` + `session-telemetry-otel` + `telemetry/otel` | OTel SDK 管线为宿主接缝 `SessionLogReporter`；`feedback/committed` 捕获随 dsh-feedback 不移植；shutdown 无 deadline 竞速；redaction waterfall 为包内监听表 |
+| `jobs` | `jobs/jobs` + `jobs-local` + `tool-jobs` | 抽象注册表与本地实现合一（无 cordis 服务替换面）；`job_output` 的 wait/steer/pending 撤回不移植；完成通知注入（模型自己 kill 的不通知）；archive-admission 随 dsh-workspace 不移植 |
+| `preset` | `preset/agent-preset-registry` | cordis-plugin-loader 不移植：无 mounted tree/generation/bind/composeFrom/acquireScope/compositionInventory；`select` 校验 + 持久 selected 事件；entryListProblem 即激活诊断 |
+| `skill` | `skill/skill` + `skill-filesystem` + `tool-skill` | collect 缓存/revision 重试不移植（同步不可失效）；provider 同步 Result 化；watch（chokidar）不移植；frontmatter 为平面标量子集；durable session catalog 不移植 |
+| `interaction` | `user-approval` + `user-questions` + `tool-ask-user` + `permission-presets` | timed 问询窗口与其投影不移植；`answer` 用进程内登记表（重启丢失）；`/permission` 命令与 settings 默认不移植；sandbox/mode 事件与词汇落本包 |
+| `context` | `time-context` + `tmux-context` | `Intl.DateTimeFormat` → 可替换 formatter（默认 UTC）；浏览器时区恒 missing（无 user-rpc 生产者）；tmux 查询为 `TmuxLocationSource` 接缝（tty 验证归宿主）；shell 执行器不移植 |
+| `subagent` | `subagent/subagent` + `subagent-spawn/fork-in-process` + `tool-subagent` + `tool-subagent-control` | 激活管理器塌缩为子会话创建（执行/续期/interrupt/drain/远程面不移植）；`subagent` 工具返回 child_id（不等结果）；模型/preset 选择与 `list_subagent_models` 不移植；`list_agents` 仅 children 范围；chunked catalog → 平面数组 |
+
+### 事件词汇的对齐
+
+所有新事件类型（`working-directory/change`、`job/registered`、`job/settled`、`agent-preset/selected`、`approval/*`、`sandbox/mode`、`permission/preset`、`subagent/descriptor`、`subagent/catalog`）都以 `SessionEventData::Extension` 落日志，事件名已在 `session/known_event_types.mbt` 的既有词汇表内——与上游生成清单一致，无需改动。
