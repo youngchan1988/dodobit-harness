@@ -163,6 +163,14 @@ fn encode_event_raise(
 ) -> Json raise SessionFormatError {
   assert_v3_event_admission_raise(event)
   assert_v3_event_raise(event, None)
+  encode_event_envelope_raise(event)
+}
+
+///|
+/// Frame one logical event as its physical row without applying a
+/// representation's payload grammar. The v3 writer above adds the v3 grammar;
+/// the v4 writer adds v4 admission in `codec_v4.mbt`.
+fn encode_event_envelope_raise(event : SessionFormatEvent) -> Json {
   let fields : Map[String, Json] = {
     "type": Json::string(event.type_),
     "seq": json_int(event.seq),

@@ -37,6 +37,14 @@ pub fn call_config_equals(LlmCallConfig, LlmCallConfig) -> Bool
 
 pub fn chunk_has_visible_text(StreamChunk) -> Bool
 
+pub fn content_block_from_json(Json) -> ContentBlock?
+
+pub fn content_block_to_json(ContentBlock) -> Json
+
+pub fn content_blocks_from_json_list(Array[Json]) -> Array[ContentBlock]?
+
+pub fn content_blocks_to_json_list(Array[ContentBlock]) -> Array[Json]
+
 pub fn content_has_file(Array[ContentBlock]) -> Bool
 
 pub fn content_has_image(Array[ContentBlock]) -> Bool
@@ -57,11 +65,19 @@ pub fn error_chain(Error) -> String
 
 pub fn expand_assistant_stream(Array[AssistantStreamRecord]) -> Array[TimedStreamChunk]
 
+pub fn file_attachment_from_json(Json) -> FileAttachmentRef?
+
+pub fn file_attachment_to_json(FileAttachmentRef) -> Json
+
 pub fn file_handle_text(FileAttachmentRef, readonly_path? : String?) -> String
 
 pub fn freeze_message(Message) -> Message
 
 pub fn harness_error(String, String, cause? : Error) -> HarnessError
+
+pub fn image_attachment_from_json(Json) -> ImageAttachmentRef?
+
+pub fn image_attachment_to_json(ImageAttachmentRef) -> Json
 
 pub fn image_media_type_name(ImageMediaType) -> String
 
@@ -77,7 +93,19 @@ pub fn last_assistant_stream_chunk(Array[AssistantStreamRecord], RawChunkType) -
 
 pub fn llm_attempt_id(String) -> @util.Branded[LlmAttemptIdTag]
 
+pub fn message_from_json(Json) -> Message?
+
 pub fn message_id(String) -> @util.Branded[MessageIdTag]
+
+pub fn message_source_from_json(Json) -> MessageSource?
+
+pub fn message_source_to_json(MessageSource) -> Json
+
+pub fn message_to_json(Message) -> Json
+
+pub fn messages_from_json(Array[Json]) -> Array[Message]?
+
+pub fn messages_to_json(Array[Message]) -> Array[Json]
 
 pub fn offloaded_image_text(ImageAttachmentRef, access? : ImageAttachmentAccess?) -> String
 
@@ -127,6 +155,11 @@ pub(all) enum AssistantStreamRun {
   TextRun(Int64, Int, Array[Int64], Array[String])
   ReasoningRun(Int64, Int, Array[Int64], Array[String])
   ToolCallRun(Int64, Int, Array[Int64], @util.Branded[ToolCallIdTag], String?, Array[String])
+} derive(Eq, @debug.Debug)
+
+pub(all) struct AttachmentDimensions {
+  width : Int
+  height : Int
 } derive(Eq, @debug.Debug)
 
 pub struct BlockAssembler {
@@ -224,6 +257,7 @@ pub(all) struct ImageAttachmentRef {
   width : Int
   height : Int
   name : String?
+  original_dimensions : AttachmentDimensions?
 } derive(Eq, @debug.Debug)
 
 pub(all) struct ImageBlock {
