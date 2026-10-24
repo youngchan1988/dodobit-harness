@@ -147,18 +147,40 @@ test "tool_result_shape ignores only the model-facing content" {
 
 ///|
 test "holds_projection compares definitions by identity, not by event type" {
-  let first = WbProjection::{ label: "first", }
-  let second = WbProjection::{ label: "second", }
-  assert_eq(first.label, "first")
+  let first_definition = WbProjection::{ label: "first", }
+  let second_definition = WbProjection::{ label: "second", }
+  assert_eq(first_definition.label, "first")
+  // Coerce each definition to the trait reference exactly ONCE. On wasm-gc each
+  // coercion of a struct value allocates a fresh trait object, so re-coercing
+  // `first_definition` at the call site would compare two distinct boxes; the
+  // default target reuses one object and would mask the difference.
+  let first : &SessionMessageProjection = first_definition
+  let second : &SessionMessageProjection = second_definition
   // Both report the SAME event type, so only identity can tell them apart.
-  assert_eq(
-    SessionMessageProjection::event_type(first),
-    SessionMessageProjection::event_type(second),
-  )
+  assert_eq(first.event_type(), "wb/project")
+  assert_eq(first.event_type(), second.event_type())
   let list : Array[&SessionMessageProjection] = [first]
+  // The same reference, reused: present.
   assert_true(holds_projection(list, first))
+  // Reading it back out of the array preserves the reference too.
+  assert_true(holds_projection(list, list[0]))
+  // A different instance of the same type: absent.
   assert_false(holds_projection(list, second))
+  // Nothing registered: absent.
   assert_false(holds_projection([], first))
+}
+
+///|
+test "apply_surface_plan records the projection reference it is handed" {
+  let definition : &SessionMessageProjection = WbProjection::{ label: "fold", }
+  let state = create_fold_state()
+  let _ = apply_surface_plan(state, Some(ProjectPlan(definition, Map([]))))
+  assert_eq(state.projections.length(), 1)
+  assert_true(physical_equal(state.projections[0], definition))
+  // Folding the SAME reference again is a no-op: the identity set holds it.
+  let _ = apply_surface_plan(state, Some(ProjectPlan(definition, Map([]))))
+  assert_eq(state.projections.length(), 1)
+  assert_true(physical_equal(state.projections[0], definition))
 }
 
 ///|

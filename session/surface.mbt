@@ -790,6 +790,16 @@ fn assert_system_head_rewrite(
 
 ///|
 /// Whether one definition is already recorded, by identity.
+///
+/// Contract: the caller must pass the SAME `&SessionMessageProjection` that is
+/// stored in `projections`, not a fresh coercion of the same struct value. Under
+/// wasm-gc every coercion of a concrete value to this trait reference allocates
+/// a new trait object, so two coercions of the same definition are not
+/// `physical_equal`; the default (JS) target happens to share one object. Folding
+/// and assertion therefore carry references taken from the caller's array
+/// (see `find_projection` and `ProjectPlan`) and never re-coerce a value.
+/// A caller that re-coerces per call will see the definition as absent, so it
+/// must bind the reference once and reuse it.
 /// Source: `surface.ts:526` `state.projections.add(plan.projection)`.
 fn holds_projection(
   projections : Array[&SessionMessageProjection],
