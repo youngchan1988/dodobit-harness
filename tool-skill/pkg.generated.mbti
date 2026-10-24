@@ -1,0 +1,22 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "username/dodobit-harness/tool-skill"
+
+import {
+  "username/dodobit-harness/skill",
+  "username/dodobit-harness/tools",
+}
+
+// Values
+pub fn[V] skill_tool(@skill.SkillRegistry[V]) -> @tools.ToolDefinition raise
+
+pub let tool_description : String
+
+pub let tool_name : String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

@@ -1,0 +1,133 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "username/dodobit-harness/telemetry"
+
+import {
+  "moonbitlang/core/debug",
+  "username/dodobit-harness/agent",
+  "username/dodobit-harness/cordis",
+  "username/dodobit-harness/session",
+  "username/dodobit-harness/util",
+}
+
+// Values
+pub fn attr_int(Int) -> Json
+
+pub fn attr_string(String) -> Json
+
+pub fn capture_options(capture? : SessionTelemetryCapture, include_history? : Bool) -> SessionTelemetryCaptureOptions
+
+pub let default_telemetry_mode : SessionTelemetryMode
+
+pub let disabled_feedback_warning : String
+
+pub fn is_feedback(@session.Session, @session.SessionEvent) -> Bool
+
+pub let non_canonical_event_warning : String
+
+pub fn otlp_severity_number(SessionTelemetrySeverity) -> Int
+
+pub let record_event : String
+
+pub fn session_log_reporter(report~ : (SessionLogRecord) -> Unit raise, shutdown~ : () -> Unit raise) -> SessionLogReporter
+
+pub fn set_telemetry_clock(() -> Int64) -> Unit
+
+pub fn telemetry_sink(emit~ : (SessionTelemetryRecord) -> Unit raise, shutdown~ : () -> Unit raise, flush? : () -> Unit raise) -> SessionTelemetrySink
+
+// Errors
+
+// Types and methods
+pub struct OtelSessionBackend {
+  sharing : SessionTelemetrySharingStatus
+  coordinator : SessionTelemetryCoordinator?
+  reporter : SessionLogReporter?
+  // private fields
+}
+pub fn OtelSessionBackend::emit(Self, SessionTelemetryRecord) -> Unit
+pub fn[V] OtelSessionBackend::new(@cordis.Context[V], @session.SessionStore, agents~ : @agent.AgentRegistry[V], mode? : SessionTelemetryMode, reporter~ : SessionLogReporter) -> Self
+pub fn OtelSessionBackend::set_warning_sink(Self, (String) -> Unit) -> Unit
+pub fn OtelSessionBackend::sharing(Self) -> SessionTelemetrySharingStatus
+pub fn OtelSessionBackend::shutdown(Self) -> Unit
+
+pub(all) struct SessionLogRecord {
+  session_id : @util.Branded[@session.SessionIdTag]
+  event : TelemetryEnvelope
+  data : Json
+  attributes : Map[String, Json]
+  severity_number : Int
+}
+
+pub(all) struct SessionLogReporter {
+  report : (SessionLogRecord) -> Unit raise
+  shutdown : () -> Unit raise
+}
+
+pub(all) enum SessionTelemetryCapture {
+  Live
+  OnDemand
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SessionTelemetryCaptureOptions {
+  capture : SessionTelemetryCapture?
+  include_history : Bool
+}
+
+pub(all) enum SessionTelemetryChannel {
+  Ledger
+  Ops
+} derive(Eq, @debug.Debug)
+pub fn SessionTelemetryChannel::name(Self) -> String
+
+pub struct SessionTelemetryCoordinator {
+  // private fields
+}
+pub fn SessionTelemetryCoordinator::capture_session(Self, @session.Session, through_seq? : @util.BrandedNumber[@session.SessionSeqTag]) -> Unit
+pub fn[V] SessionTelemetryCoordinator::new(@cordis.Context[V], @session.SessionStore, agents~ : @agent.AgentRegistry[V], backend~ : SessionTelemetrySink, options? : SessionTelemetryCaptureOptions) -> Self
+pub fn SessionTelemetryCoordinator::on_record(Self, (SessionTelemetryRecord, () -> SessionTelemetryRecord raise) -> SessionTelemetryRecord raise) -> () -> Bool
+pub fn SessionTelemetryCoordinator::set_warning_sink(Self, (String) -> Unit) -> Unit
+
+pub(all) enum SessionTelemetryMode {
+  FeedbackOnly
+  Disabled
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SessionTelemetryRecord {
+  source_event : (@util.Branded[@session.SessionIdTag], TelemetryEnvelope)?
+  channel : SessionTelemetryChannel
+  time : Int64
+  severity : SessionTelemetrySeverity
+  attributes : Map[String, Json]
+  body : Json
+}
+
+pub(all) enum SessionTelemetrySeverity {
+  Info
+  Warn
+  Error
+} derive(Eq, @debug.Debug)
+pub fn SessionTelemetrySeverity::name(Self) -> String
+
+pub(all) enum SessionTelemetrySharingStatus {
+  Full
+  FeedbackOnly
+  Disabled
+} derive(Eq, @debug.Debug)
+pub fn SessionTelemetrySharingStatus::name(Self) -> String
+
+pub(all) struct SessionTelemetrySink {
+  emit : (SessionTelemetryRecord) -> Unit raise
+  flush : (() -> Unit raise)?
+  shutdown : () -> Unit raise
+}
+
+pub(all) struct TelemetryEnvelope {
+  seq : @util.BrandedNumber[@session.SessionSeqTag]
+  time : Int64
+  ignorable : Bool
+  surface_op : @session.SurfaceOp?
+  source_event_seqs : Array[@util.BrandedNumber[@session.SessionSeqTag]]?
+} derive(Eq, @debug.Debug)
+
+// Type aliases
+
+// Traits

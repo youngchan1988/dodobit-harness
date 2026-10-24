@@ -1,0 +1,96 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "username/dodobit-harness/preset"
+
+import {
+  "moonbitlang/core/debug",
+  "username/dodobit-harness/agent",
+  "username/dodobit-harness/cordis",
+  "username/dodobit-harness/session",
+  "username/dodobit-harness/session_projection",
+}
+
+// Values
+pub fn agent_preset_projection() -> @session_projection.ProjectionDefinition
+
+pub fn entry_list_problem(Json, at? : String) -> String?
+
+pub fn is_built_in_preset(String, String?) -> Bool
+
+pub fn preset_display_text(String, String?, String?, (String) -> String) -> (String, String?)
+
+pub let projection_key : String
+
+pub let selected_event : String
+
+// Errors
+pub(all) suberror PresetError {
+  Invalid(String)
+  NotFound(String, Array[String])
+  Broken(String, String)
+  Locked(String)
+  Session(String)
+}
+pub fn PresetError::message(Self) -> String
+pub impl Show for PresetError
+
+// Types and methods
+pub(all) struct AgentPresetConfig {
+  default : String
+  selected_default : (() -> String?)?
+}
+
+pub struct AgentPresetRegistry[V] {
+  // private fields
+}
+pub fn[V] AgentPresetRegistry::default_id(Self[V]) -> String
+pub fn[V] AgentPresetRegistry::list(Self[V]) -> Array[AgentPresetRow]
+pub fn[V] AgentPresetRegistry::new(@cordis.Context[V], projections~ : @session_projection.SessionProjectionRegistry[V], config~ : AgentPresetConfig) -> Result[Self[V], String]
+pub fn[V] AgentPresetRegistry::preset_for_session(Self[V], @session.Session) -> String?
+pub fn[V] AgentPresetRegistry::register(Self[V], PresetDefinition) -> Result[() -> Unit, String]
+pub fn[V] AgentPresetRegistry::register_service(Self[V], (Self[V]) -> V) -> Result[() -> Unit, @cordis.RegistryError]
+pub fn[V] AgentPresetRegistry::resolve(Self[V], id? : String) -> Result[AgentPresetRow, PresetError]
+pub fn[V] AgentPresetRegistry::roster(Self[V]) -> AgentPresetRoster
+pub fn[V] AgentPresetRegistry::select(Self[V], @agent.Agent[V], String) -> String raise PresetError
+
+pub(all) struct AgentPresetRoster {
+  presets : Array[AgentPresetRow]
+} derive(Eq, @debug.Debug)
+
+pub(all) struct AgentPresetRow {
+  id : String
+  is_default : Bool
+  name : String?
+  description : String?
+  order : Double?
+  broken : String?
+} derive(Eq, @debug.Debug)
+
+pub(all) enum BuiltInPresetCopyKey {
+  PresetStandardName
+  PresetStandardDescription
+  PresetPtcName
+  PresetPtcDescription
+  PresetMinimalName
+  PresetMinimalDescription
+  PresetCordisName
+  PresetCordisDescription
+} derive(Eq, @debug.Debug)
+pub fn BuiltInPresetCopyKey::name(Self) -> String
+
+pub(all) struct PresetDefinition {
+  id : String
+  name : String?
+  description : String?
+  order : Double?
+  plugins : Array[PresetPluginRow]
+} derive(Eq, @debug.Debug)
+
+pub(all) struct PresetPluginRow {
+  name : String
+  group : Bool
+  config : Json
+} derive(Eq, @debug.Debug)
+
+// Type aliases
+
+// Traits

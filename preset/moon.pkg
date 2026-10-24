@@ -1,0 +1,18 @@
+import {
+  "moonbitlang/core/debug",
+  "moonbitlang/core/json",
+  "username/dodobit-harness/agent",
+  "username/dodobit-harness/cordis",
+  "username/dodobit-harness/session",
+  "username/dodobit-harness/session_projection",
+  "username/dodobit-harness/util",
+}
+
+import {
+  "moonbitlang/core/json",
+  "username/dodobit-harness/agent",
+  "username/dodobit-harness/cordis",
+  "username/dodobit-harness/session",
+  "username/dodobit-harness/session_projection",
+  "username/dodobit-harness/preset",
+} for "test"

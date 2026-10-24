@@ -1,0 +1,49 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "username/dodobit-harness/tool-jobs"
+
+import {
+  "moonbitlang/core/debug",
+  "username/dodobit-harness/agent",
+  "username/dodobit-harness/jobs",
+  "username/dodobit-harness/tools",
+}
+
+// Values
+pub fn[V] install_completion_notices(@jobs.LocalJobRegistry[V], @agent.AgentRegistry[V], inline_output_bytes? : Int) -> () -> Unit
+
+pub let job_kill_name : String
+
+pub fn[V] job_kill_tool(@jobs.LocalJobRegistry[V], agents~ : @agent.AgentRegistry[V]) -> @tools.ToolDefinition raise
+
+pub let job_list_name : String
+
+pub fn[V] job_list_tool(@jobs.LocalJobRegistry[V], agents~ : @agent.AgentRegistry[V]) -> @tools.ToolDefinition raise
+
+pub let job_output_name : String
+
+pub fn[V] job_output_tool(@jobs.LocalJobRegistry[V], agents~ : @agent.AgentRegistry[V]) -> @tools.ToolDefinition raise
+
+pub fn public_job(@jobs.JobView) -> PublicJobSnapshot
+
+pub fn read_body(@jobs.JobRead) -> (String, PublicJobSnapshot)
+
+pub fn render_model_delta(Array[@jobs.JobChunk], Bool, Array[String]) -> String
+
+pub fn status_line(PublicJobSnapshot) -> String
+
+// Errors
+
+// Types and methods
+pub(all) struct PublicJobSnapshot {
+  id : String
+  kind : String
+  label : String
+  status : @jobs.JobStatus
+  detail : String?
+  started_at : Int64
+  finished_at : Int64?
+} derive(Eq, @debug.Debug)
+
+// Type aliases
+
+// Traits

@@ -1,0 +1,143 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "username/dodobit-harness/subagent"
+
+import {
+  "moonbitlang/core/debug",
+  "username/dodobit-harness/agent",
+  "username/dodobit-harness/cordis",
+  "username/dodobit-harness/llm",
+  "username/dodobit-harness/session",
+  "username/dodobit-harness/session_projection",
+  "username/dodobit-harness/util",
+}
+
+// Values
+pub fn assert_subagent_max_depth(Int) -> Result[Unit, String]
+
+pub let catalog_event : String
+
+pub let catalog_projection_key : String
+
+pub fn completed_turn_prefix(@session.Session) -> Array[@session.SessionEvent]
+
+pub fn delegation_depth_of(@session.SessionHeader) -> Int
+
+pub let descriptor_event : String
+
+pub fn descriptor_from_json(Json) -> Result[SubagentDescriptorData?, String]
+
+pub fn descriptor_to_json(SubagentDescriptorData) -> Json
+
+pub fn establish_catalog_child(@session.Session, @session.SessionHeader, mode~ : String, label~ : String) -> Unit raise @session.SessionError
+
+pub let external_subagent_catalog_version : Int
+
+pub fn fold_subagent_descriptor(Array[@session.SessionEvent]) -> Result[SubagentDescriptorData?, String]
+
+pub fn[V] fork_provider(name? : String) -> SubagentProvider[V]
+
+pub fn[V] spawn_provider(name? : String) -> SubagentProvider[V]
+
+pub fn subagent_catalog_projection() -> @session_projection.ProjectionDefinition
+
+pub let subagent_catalog_version : Int
+
+pub let subagent_descriptor_version : Int
+
+pub fn subagent_run_id(String) -> @util.Branded[SubagentRunIdTag]
+
+pub let subagents_service_name : String
+
+// Errors
+pub(all) suberror SubagentError {
+  NoProvider(String)
+  DuplicateProvider(String)
+  UnsupportedCapability(String, String)
+  DepthExceeded(String)
+  Unauthorized
+  CreationFailed(String)
+  Session(String)
+}
+pub fn SubagentError::message(Self) -> String
+pub impl Show for SubagentError
+
+// Types and methods
+pub(all) struct ContinuableDescriptor {
+  label : String
+  agent_provider : String?
+  agent_model : String?
+  agent_reasoning_effort : String?
+  persona : String?
+  tool_allow : Array[String]?
+  tool_deny : Array[String]?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct OneShotDescriptor {
+  label : String?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SubagentActivation {
+  child_id : @util.Branded[@session.SessionIdTag]
+  run_id : @util.Branded[SubagentRunIdTag]
+}
+
+pub(all) struct SubagentCapabilities {
+  agent_options : Bool
+  agent_preset : Bool
+  output_schema : Bool
+  depth_limit : Bool
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SubagentCatalogEntry {
+  id : @util.Branded[@session.SessionIdTag]
+  created_at : Int64
+  mode : String
+  label : String?
+} derive(Eq, @debug.Debug)
+
+pub(all) enum SubagentDescriptorData {
+  OneShot(String, OneShotDescriptor)
+  Continuable(String, ContinuableDescriptor)
+} derive(Eq, @debug.Debug)
+pub fn SubagentDescriptorData::label(Self) -> String?
+pub fn SubagentDescriptorData::mode(Self) -> String
+pub fn SubagentDescriptorData::provider(Self) -> String
+
+pub(all) struct SubagentProvider[V] {
+  name : String
+  capabilities : SubagentCapabilities
+  inherits_parent_context : Bool
+  prepare_continuable : (SubagentStartRequest[V]) -> Result[Array[@session.SessionEvent], String]
+}
+
+pub(all) enum SubagentRunIdTag {
+  SubagentRunIdTag
+} derive(Eq, @debug.Debug)
+
+pub struct SubagentRuntime[V] {
+  // private fields
+}
+pub fn[V] SubagentRuntime::get_provider(Self[V], String) -> SubagentProvider[V]?
+pub fn[V] SubagentRuntime::list(Self[V]) -> Array[String]
+pub fn[V] SubagentRuntime::list_children(Self[V], @session.Session) -> Result[Array[SubagentCatalogEntry], String]
+pub fn[V] SubagentRuntime::new(@cordis.Context[V], sessions~ : @session.SessionStore, agents~ : @agent.AgentRegistry[V], projections~ : @session_projection.SessionProjectionRegistry[V]) -> Result[Self[V], String]
+pub fn[V] SubagentRuntime::on_lifecycle(Self[V], (String, @util.Branded[SubagentRunIdTag], @util.Branded[@session.SessionIdTag], Bool) -> Unit raise) -> () -> Bool
+pub fn[V] SubagentRuntime::register_provider(Self[V], SubagentProvider[V]) -> Result[() -> Unit, SubagentError]
+pub fn[V] SubagentRuntime::register_service(Self[V], (Self[V]) -> V) -> Result[() -> Unit, @cordis.RegistryError]
+pub fn[V] SubagentRuntime::set_warning_sink(Self[V], (String) -> Unit) -> Unit
+pub fn[V] SubagentRuntime::start_activation(Self[V], String, String, SubagentStartRequest[V]) -> SubagentActivation raise SubagentError
+
+pub(all) struct SubagentStartRequest[V] {
+  parent : @agent.Agent[V]
+  prompt : Array[@llm.ContentBlock]
+  label : String?
+  child_id : @util.Branded[@session.SessionIdTag]?
+  max_depth : Int?
+}
+
+// Type aliases
+pub type SubagentLifecycleListener = (String, @util.Branded[SubagentRunIdTag], @util.Branded[@session.SessionIdTag], Bool) -> Unit raise
+
+pub type SubagentRunId = @util.Branded[SubagentRunIdTag]
+
+// Traits
