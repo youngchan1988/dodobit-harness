@@ -1,0 +1,255 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "username/dodobit-harness/jobs"
+
+import {
+  "moonbitlang/core/debug",
+  "username/dodobit-harness/agent",
+  "username/dodobit-harness/cordis",
+  "username/dodobit-harness/llm",
+  "username/dodobit-harness/scope",
+  "username/dodobit-harness/session",
+  "username/dodobit-harness/util",
+}
+
+// Values
+pub fn job_id(String) -> @util.Branded[JobIdTag]
+
+pub fn job_registered_to_json(JobRegisteredData) -> Json
+
+pub fn job_settled_to_json(JobSettledData) -> Json
+
+pub fn jobs_config() -> JobsConfig
+
+pub let registered_event : String
+
+pub fn set_jobs_clock(() -> Int64) -> Unit
+
+pub let settled_event : String
+
+pub fn utf8_byte_length(String) -> Int
+
+// Errors
+pub(all) suberror JobsError {
+  NoController
+  InvalidIdentity(String)
+  InvalidOutputLimit(String)
+  OwnerUnavailable(String)
+  LimitReached(Int)
+  UnknownJob(String)
+  ForeignJob(String)
+  StillLive(String)
+  InvalidArgument(String)
+  Session(String)
+}
+pub fn JobsError::message(Self) -> String
+pub impl Show for JobsError
+
+// Types and methods
+pub(all) struct JobAppendOptions {
+  channel : JobChannel?
+  gap_before : Bool
+} derive(Eq, @debug.Debug)
+
+pub(all) enum JobChannel {
+  Stdout
+  Stderr
+  Log
+} derive(Eq, @debug.Debug)
+pub fn JobChannel::name(Self) -> String
+
+pub(all) struct JobChunk {
+  at : Int
+  text : String
+  channel : JobChannel?
+  gap_before : Bool
+} derive(Eq, @debug.Debug)
+
+pub(all) enum JobEvent {
+  Registered(JobView)
+  Progress(JobView)
+  Stopping(JobView)
+  Removed(JobView)
+  Settled(JobView, JobSettleCause, Bool)
+  Output(@util.Branded[JobIdTag], @util.Branded[@session.SessionIdTag]?, Int)
+}
+
+pub(all) enum JobEventFilter {
+  Owner(@util.Branded[@session.SessionIdTag])
+  AllOwners
+  OwnersScope(@scope.ScopeKey)
+}
+
+pub(all) struct JobHandle {
+  id : @util.Branded[JobIdTag]
+  append : (String, JobAppendOptions?) -> Unit
+  update_progress : (String) -> Unit
+  settle : (JobOutcome) -> Unit
+}
+
+pub(all) struct JobHooks {
+  cancel : (String?) -> Unit raise
+}
+
+pub(all) enum JobIdTag {
+  JobIdTag
+} derive(Eq, @debug.Debug)
+
+pub struct JobLayer {
+  controllers : @scope.AnonymousEntries[Int]
+  scoped : @scope.AnonymousEntries[JobSubscriptionEntry]
+}
+pub fn JobLayer::new() -> Self
+pub impl @scope.ScopeLayer for JobLayer
+
+pub(all) struct JobOutcome {
+  status : JobStatus
+  detail : String?
+  result : String?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct JobOutputRead {
+  chunks : Array[JobChunk]
+  next : Int
+  lossy : Bool
+} derive(Eq, @debug.Debug)
+
+pub(all) struct JobOutputSource {
+  channel : JobChannel?
+  read : (Int) -> Result[JobSourceRead, String]
+}
+
+pub(all) struct JobOutputView {
+  total : Int
+  earliest : Int
+  spill_paths : Array[String]?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct JobRead {
+  chunks : Array[JobChunk]
+  lossy : Bool
+  result : String?
+  job : JobView
+} derive(Eq, @debug.Debug)
+
+pub(all) struct JobRegisteredData {
+  job_id : @util.Branded[JobIdTag]
+  owner : @util.Branded[@session.SessionIdTag]
+  kind : String
+  label : String
+  started_at : Int64
+  tool_call : JobToolCall?
+} derive(Eq, @debug.Debug)
+
+pub(all) enum JobSettleCause {
+  Producer
+  Kill
+  Teardown
+} derive(Eq, @debug.Debug)
+pub fn JobSettleCause::name(Self) -> String
+
+pub(all) struct JobSettledData {
+  registered : JobRegisteredData
+  finished_at : Int64
+  status : JobStatus
+  cause : JobSettleCause
+  producer_reported : Bool
+  detail : String?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct JobSourceRead {
+  text : String
+  next_offset : Int
+  lossy : Bool
+  spill_path : String?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct JobSpec {
+  kind : String
+  label : String
+  owner : @util.Branded[@session.SessionIdTag]?
+  tool_call : JobToolCall?
+  output_limit_bytes : Int?
+  output : Array[JobOutputSource]
+  run : (JobHandle) -> JobHooks raise
+}
+
+pub(all) enum JobStatus {
+  Running
+  Stopping
+  Completed
+  Killed
+  Failed
+} derive(Eq, @debug.Debug)
+pub fn JobStatus::is_terminal(Self) -> Bool
+pub fn JobStatus::name(Self) -> String
+
+pub(all) struct JobSubscriptionEntry {
+  filter : JobEventFilter
+  listener : (JobEvent) -> Unit raise
+}
+
+pub(all) struct JobToolCall {
+  call_id : @util.Branded[@llm.ToolCallIdTag]
+  root_call_id : @util.Branded[@llm.ToolCallIdTag]
+} derive(Eq, @debug.Debug)
+
+pub(all) struct JobView {
+  id : @util.Branded[JobIdTag]
+  kind : String
+  label : String
+  owner : @util.Branded[@session.SessionIdTag]?
+  output_limit_bytes : Int?
+  status : JobStatus
+  progress : String?
+  detail : String?
+  started_at : Int64
+  finished_at : Int64?
+  output : JobOutputView
+} derive(Eq, @debug.Debug)
+
+pub(all) struct JobsConfig {
+  max_concurrent_jobs_per_owner : Int
+  retain_bytes : Int
+  settled_retain_bytes : Int
+}
+
+pub(all) enum KillRequest {
+  Requested
+  AlreadyFinished
+} derive(Eq, @debug.Debug)
+
+pub struct LocalJobRegistry[V] {
+  // private fields
+}
+pub fn[V] LocalJobRegistry::attach_controller(Self[V], String, @cordis.Context[V]) -> Result[() -> Unit, String]
+pub fn[V] LocalJobRegistry::dispose_all(Self[V]) -> Unit
+pub fn[V] LocalJobRegistry::dispose_owned(Self[V], @util.Branded[@session.SessionIdTag]) -> Unit
+pub fn[V] LocalJobRegistry::get(Self[V], @util.Branded[JobIdTag], caller? : @util.Branded[@session.SessionIdTag]) -> JobView raise JobsError
+pub fn[V] LocalJobRegistry::kill(Self[V], @util.Branded[JobIdTag], caller? : @util.Branded[@session.SessionIdTag], reason? : String) -> KillRequest raise JobsError
+pub fn[V] LocalJobRegistry::list(Self[V], caller? : @util.Branded[@session.SessionIdTag]) -> Array[JobView]
+pub fn[V] LocalJobRegistry::new(agents~ : @agent.AgentRegistry[V], sessions~ : @session.SessionStore, config? : JobsConfig) -> Self[V]
+pub fn[V] LocalJobRegistry::read(Self[V], @util.Branded[JobIdTag], caller? : @util.Branded[@session.SessionIdTag]) -> JobRead raise JobsError
+pub fn[V] LocalJobRegistry::read_at(Self[V], @util.Branded[JobIdTag], Int, caller? : @util.Branded[@session.SessionIdTag]) -> JobOutputRead raise JobsError
+pub fn[V] LocalJobRegistry::remove(Self[V], @util.Branded[JobIdTag], caller? : @util.Branded[@session.SessionIdTag]) -> Unit raise JobsError
+pub fn[V] LocalJobRegistry::set_warning_sink(Self[V], (String) -> Unit) -> Unit
+pub fn[V] LocalJobRegistry::start(Self[V], JobSpec) -> @util.Branded[JobIdTag] raise JobsError
+pub fn[V] LocalJobRegistry::subscribe(Self[V], JobEventFilter, (JobEvent) -> Unit raise) -> () -> Unit
+pub fn[V] LocalJobRegistry::wait(Self[V], @util.Branded[JobIdTag], Int, caller? : @util.Branded[@session.SessionIdTag]) -> JobView raise JobsError
+
+pub struct OutputRing {
+  mut retained_bytes : Int
+  mut total : Int
+  mut earliest : Int
+  // private fields
+}
+pub fn OutputRing::append(Self, String, JobAppendOptions?, Int) -> Bool
+pub fn OutputRing::new() -> Self
+pub fn OutputRing::read_from(Self, Int) -> JobOutputRead
+pub fn OutputRing::trim(Self, Int) -> Unit
+
+// Type aliases
+pub type JobEventListener = (JobEvent) -> Unit raise
+
+pub type JobId = @util.Branded[JobIdTag]
+
+// Traits
