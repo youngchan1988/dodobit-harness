@@ -4,6 +4,11 @@
 // `packages/core/agent-loop/tests/system-prompt-admission.spec.ts` (416 lines):
 // 13 templates, 27 instances, each named below with the line it comes from.
 //
+// The tail of the file adds the two empty-assembly prompt-order cases from
+// `loop.spec.ts` (`:632`, `:652`), which sit outside that spec's 27 instances
+// but exercise the same projection: no prompt at all, then a prompt arriving
+// after an initially empty head.
+//
 // # The harness
 //
 // Upstream `harness()` (`spec.ts:24-54`) mounts the full plugin graph and
@@ -1477,4 +1482,106 @@ test "reconciles compaction retries without replaying admission, older tail surv
 /// admission, older tail survives=true".
 test "reconciles compaction retries without replaying admission, older tail survives=true (system-prompt-admission.spec.ts:240)" {
   admission_case_compaction_retry(true)
+}
+
+// --- Empty-assembly prompt order (loop.spec.ts:632, :652) ---
+
+///|
+/// A harness for the two `loop.spec.ts` empty-assembly cases: the stock loop
+/// prompt (harness identity, no persona — upstream `harness(adapter)`'s
+/// default) and one agent on the `plain` route, which is the capability the
+/// upstream `MockAdapter` in those cases declares.
+///
+/// No model selection is installed: upstream's `loop.spec.ts` harness passes
+/// the route through `ctx.agentLoop.create(..., { provider, model })`, so the
+/// agent's own options are the route.
+fn admission_assembly_harness(id : String) -> AdmissionHarness raise {
+  let controller = AdmissionController::new()
+  let host = loop_harness(llm_seam=controller.seam())
+  let prompt = loop_prompt(host)
+  let agent = loop_create(host, id, options=admission_options("plain"))
+  controller.active.val = Some(agent)
+  {
+    host,
+    prompt,
+    agent,
+    selection: @agent.ModelSelectionRef::new(),
+    controller,
+  }
+}
+
+///|
+/// Source: `loop.spec.ts:632` — "sends no system message when
+/// system-prompt/assemble short-circuits with an empty assembly". A deployment
+/// that drops the harness openers gets no system prompt: the surface keeps one
+/// empty system node, and the request carries only its user turn.
+///
+/// Upstream asserts `'system' in request === false`; the port's `LoopRequest`
+/// has no `system` field at all, so the same fact is that the request carries
+/// no system-role message.
+test "sends no system message when system-prompt/assemble short-circuits with an empty assembly (loop.spec.ts:632)" {
+  let h = admission_assembly_harness("a-no-system")
+  let _ = h.prompt.on_assemble(h.host.ctx, fn(_assembly, _context, _next) {
+    @system_prompt.PromptAssembly::empty()
+  })
+  h.send("hi")
+  let requests = h.plain_requests()
+  assert_eq(requests.length(), 1)
+  assert_eq(requests[0].system_texts(), [])
+  assert_eq(roles(requests[0].durable()), ["user"])
+  let systems = admission_system_events(h.agent.session())
+  assert_eq(systems.length(), 1)
+  assert_eq(admission_system_message(systems[0]).role, @llm.System)
+  assert_eq(admission_system_message(systems[0]).content, [])
+  assert_eq(systems[0].surface_op, Some(@session.Append))
+}
+
+///|
+/// Source: `loop.spec.ts:652` — "keeps a later nonempty prompt ahead of history
+/// after an initially empty assembly". Once the short-circuit is disposed, the
+/// first nonempty prompt replaces the empty head in place — it does not append
+/// after the history — and the request that carries it is a series start.
+test "keeps a later nonempty prompt ahead of history after an initially empty assembly (loop.spec.ts:652)" {
+  let h = admission_assembly_harness("a-empty-system-head")
+  let dispose = h.prompt.on_assemble(h.host.ctx, fn(
+    _assembly,
+    _context,
+    _next,
+  ) {
+    @system_prompt.PromptAssembly::empty()
+  })
+  h.send("first")
+  let first_requests = h.plain_requests()
+  assert_eq(first_requests.length(), 1)
+  assert_eq(roles(first_requests[0].durable()), ["user"])
+  let systems = admission_system_events(h.agent.session())
+  assert_eq(systems.length(), 1)
+  let head = systems[0]
+  assert_eq(admission_system_message(head).content, [])
+  assert_eq(head.surface_op, Some(@session.Append))
+  match h.agent.session().surface().nodes() {
+    Ok(nodes) => assert_eq(nodes[0], head.seq)
+    Err(_) => abort("the surface must fold")
+  }
+
+  let _ = dispose()
+  h.send("second")
+  let requests = h.plain_requests()
+  assert_eq(requests.length(), 2)
+  assert_eq(requests[1].system_texts(), [@system_prompt.harness_identity_text])
+  assert_eq(roles(requests[1].durable()), [
+    "system", "user", "assistant", "user",
+  ])
+  let after = admission_system_events(h.agent.session())
+  let replacement = after[after.length() - 1]
+  assert_eq(replacement.surface_op, Some(@session.Replace(head.seq, head.seq)))
+  assert_eq(replacement.source_event_seqs, Some([head.seq]))
+  match h.agent.session().surface().nodes() {
+    Ok(nodes) => assert_eq(nodes[0], replacement.seq)
+    Err(_) => abort("the surface must fold")
+  }
+  assert_eq(admission_header_reasons(h.agent.session()), [
+    @session.Initial,
+    @session.Series,
+  ])
 }
