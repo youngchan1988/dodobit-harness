@@ -12,13 +12,6 @@
 // (`session-telemetry-otel/src/index.ts` constructor paths).
 
 ///|
-/// The recording backend: every record lands in a buffer.
-struct RecordingSink {
-  records : Array[@telemetry.SessionTelemetryRecord]
-  failures : Array[String]
-}
-
-///|
 /// Build one recording sink that fails (raises) on records whose body names
 /// a poisoned marker, the spec's rejected-backend stand-in.
 fn recording_sink(
@@ -43,8 +36,7 @@ fn recording_sink(
 fn body_text(body : Json) -> String {
   match body {
     String(text) => text
-    Object(_) => body.to_string()
-    _ => body.to_string()
+    _ => body.stringify()
   }
 }
 
@@ -56,7 +48,7 @@ struct Fixture {
   records : Array[@telemetry.SessionTelemetryRecord]
   failures : Array[String]
   warnings : Array[String]
-  coordinator : @telemetry.SessionTelemetryCoordinator[Unit]
+  coordinator : @telemetry.SessionTelemetryCoordinator
 }
 
 ///|
@@ -144,7 +136,7 @@ fn user_body(text : String) -> Json {
 fn attr(record : @telemetry.SessionTelemetryRecord, key : String) -> String {
   match record.attributes.get(key) {
     Some(String(value)) => value
-    Some(Number(value)) => value.to_int().to_string()
+    Some(Number(value, ..)) => value.to_int().to_string()
     _ => "<absent>"
   }
 }
@@ -288,7 +280,7 @@ test "the redaction waterfall transforms, stacks, and withholds fail-closed" {
   assert_eq(fixture.records.length(), 1)
   // A mounted rule rewrites every outbound ledger body (`:50`).
   let dispose_rule = fixture.coordinator.on_record(fn(
-    record,
+    _record,
     next,
   ) raise Error {
     let inner = next()
@@ -307,10 +299,7 @@ test "the redaction waterfall transforms, stacks, and withholds fail-closed" {
   // A skipping listener replaces everything beneath it (`:101`) — with the
   // rule disposed, the skip stands alone.
   let _ = dispose_rule()
-  let dispose_skip = fixture.coordinator.on_record(fn(
-    record,
-    _next,
-  ) raise Error {
+  let dispose_skip = fixture.coordinator.on_record(fn(record, _next) {
     { ..record, body: user_body("replaced"), }
   })
   let _ = session.append(@session.Extension("todo/write", user_body("gamma"))) catch {
@@ -419,10 +408,7 @@ test "the agent-error relay lands one ops record" {
 fn recording_reporter(
   reported : Array[@telemetry.SessionLogRecord],
 ) -> @telemetry.SessionLogReporter {
-  {
-    report: fn(record) raise Error { reported.push(record) },
-    shutdown: fn() { () },
-  }
+  { report: fn(record) { reported.push(record) }, shutdown: fn() { () }, }
 }
 
 ///|

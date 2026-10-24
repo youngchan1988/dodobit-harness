@@ -65,9 +65,7 @@ test "the registry commits a job, isolates owners, and hands the result once" {
     Err(message) => abort("controller rejected: " + message)
   }
   let settled : @util.KeyedValues[String, Unit] = @util.KeyedValues::new()
-  let dispose_subscribe = fixture.registry.subscribe(AllOwners, fn(
-    event,
-  ) raise Error {
+  let dispose_subscribe = fixture.registry.subscribe(AllOwners, fn(event) {
     match event {
       Settled(job, _cause, _awaited) => settled.set(job.id.value, ())
       _ => ()
@@ -120,7 +118,7 @@ test "the registry commits a job, isolates owners, and hands the result once" {
   assert_eq(second.result, None)
   // A foreign caller cannot touch it.
   assert_eq(
-    rejection(fn() {
+    rejection(fn() raise @jobs.JobsError {
       let _ = fixture.registry.read(id, caller=@session.session_id("other"))
       ()
     }),
@@ -229,7 +227,7 @@ test "kill requests cancellation and merges the reason into the settlement" {
     Some(@session.session_id("owner")),
     fn(handle) {
       {
-        cancel: fn(reason) raise Error {
+        cancel: fn(reason) {
           cancel_seen.push(reason)
           // The producer observes the cancel and settles killed.
           (handle.settle)({
@@ -276,7 +274,7 @@ fn start_with(
     tool_call: None,
     output_limit_bytes: None,
     output: [],
-    run: fn(handle) {
+    run: fn(handle) raise Error {
       fixture.settles.set(handle.id.value, handle.settle)
       run(handle)
     },
@@ -319,7 +317,7 @@ fn plain_spec(
 test "start refuses work without a controller and enforces the owner limit" {
   let fixture = mount_registry()
   assert_eq(
-    rejection(fn() {
+    rejection(fn() raise @jobs.JobsError {
       let _ = fixture.registry.start({
         kind: "bash",
         label: "x",
@@ -355,7 +353,7 @@ test "start refuses work without a controller and enforces the owner limit" {
     plain_spec("bash", "one", Some(@session.session_id("owner"))),
   )
   assert_eq(
-    rejection(fn() {
+    rejection(fn() raise @jobs.JobsError {
       let _ = limited.start(
         plain_spec("bash", "two", Some(@session.session_id("owner"))),
       )
@@ -413,9 +411,7 @@ test "owner and scope event filters deliver to the right subscriptions" {
   }
   let all_seen : Array[String] = []
   let owner_seen : Array[String] = []
-  let _dispose_all = fixture.registry.subscribe(AllOwners, fn(
-    event,
-  ) raise Error {
+  let _dispose_all = fixture.registry.subscribe(AllOwners, fn(event) {
     match event {
       Registered(job) => all_seen.push(job.id.value)
       _ => ()
@@ -423,7 +419,7 @@ test "owner and scope event filters deliver to the right subscriptions" {
   })
   let _dispose_owner = fixture.registry.subscribe(
     Owner(@session.session_id("owner")),
-    fn(event) raise Error {
+    fn(event) {
       match event {
         Registered(job) => owner_seen.push(job.id.value)
         _ => ()
@@ -465,7 +461,7 @@ test "teardown cancels live jobs and drops the records" {
     0,
   )
   assert_eq(
-    rejection(fn() {
+    rejection(fn() raise @jobs.JobsError {
       let _ = fixture.registry.get(id, caller=@session.session_id("owner"))
       ()
     }),

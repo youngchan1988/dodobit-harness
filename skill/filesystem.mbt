@@ -115,9 +115,9 @@ fn line_at(raw : String, from : Int) -> (String, Int?, Int) {
     Some(next_newline) => next_newline
     None => raw.length()
   }
-  let line = raw.substring(start=from, end=line_end)
+  let line = raw[from:line_end].to_owned()
   let line = if line.has_suffix("\r") {
-    line.substring(start=0, end=line.length() - 1)
+    line[0:line.length() - 1].to_owned()
   } else {
     line
   }
@@ -153,7 +153,7 @@ fn trim_string(value : String) -> String {
   while end > start && (units[end - 1] == 0x20 || units[end - 1] == 0x09) {
     end = end - 1
   }
-  value.substring(start~, end~)
+  value[start:end].to_owned()
 }
 
 ///|
@@ -171,8 +171,8 @@ pub fn parse_frontmatter(raw : String) -> (Map[String, String], String)? {
   match find_closing_frontmatter(raw, first_newline + 1) {
     None => None
     Some(closing) => {
-      let yaml = raw.substring(start=first_newline + 1, end=closing.0)
-      let body = raw.substring(start=closing.1)
+      let yaml = raw[first_newline + 1:closing.0].to_owned()
+      let body = raw[closing.1:].to_owned()
       Some((parse_flat_yaml(yaml), body))
     }
   }
@@ -218,8 +218,8 @@ fn parse_flat_yaml(yaml : String) -> Map[String, String] {
     if trimmed.length() > 0 {
       match trimmed.find(":") {
         Some(colon) => {
-          let key = trim_string(trimmed.substring(start=0, end=colon))
-          let mut value = trim_string(trimmed.substring(start=colon + 1))
+          let key = trim_string(trimmed[0:colon].to_owned())
+          let mut value = trim_string(trimmed[colon + 1:].to_owned())
           // Quoted scalars lose their quotes.
           if (
               value.has_prefix("\"") &&
@@ -231,7 +231,7 @@ fn parse_flat_yaml(yaml : String) -> Map[String, String] {
               value.has_suffix("'") &&
               value.length() >= 2
             ) {
-            value = value.substring(start=1, end=value.length() - 1)
+            value = value[1:value.length() - 1].to_owned()
           }
           if key.length() > 0 {
             fields[key] = value
@@ -428,7 +428,7 @@ pub fn parent_directory(path : String) -> String {
       if last <= 0 {
         path
       } else {
-        path.substring(start=0, end=last)
+        path[0:last].to_owned()
       }
     }
   }

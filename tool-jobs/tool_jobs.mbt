@@ -353,7 +353,7 @@ pub fn[V] job_output_tool(
     defer_loading: false,
     finalize_content: None,
     project_content: None,
-    execute: fn(arguments, exec) {
+    execute: fn(arguments, exec) raise Error {
       let id = match arguments {
         Object(entries) =>
           match entries.get("job_id") {
@@ -571,7 +571,7 @@ pub fn[V] job_kill_tool(
     defer_loading: false,
     finalize_content: None,
     project_content: None,
-    execute: fn(arguments, exec) {
+    execute: fn(arguments, exec) raise Error {
       let id = match arguments {
         Object(entries) =>
           match entries.get("job_id") {
@@ -620,10 +620,4 @@ let killed_by_model_table : @util.KeyedValues[String, Unit] = @util.KeyedValues:
 /// Record one model-requested kill.
 fn mark_killed_by_model(id : @jobs.JobId) -> Unit {
   killed_by_model_table.set(id.value, ())
-}
-
-///|
-/// Whether the model requested this job's kill.
-fn is_killed_by_model(id : @jobs.JobId) -> Bool {
-  killed_by_model_table.has(id.value)
 }

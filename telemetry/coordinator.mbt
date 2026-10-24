@@ -85,7 +85,7 @@ priv struct RecordHook {
 /// Install the telemetry capture side onto one session store for one
 /// backend.
 /// Source: `coordinator.ts:75` `SessionTelemetryCoordinator`.
-pub struct SessionTelemetryCoordinator[V] {
+pub struct SessionTelemetryCoordinator {
   priv backend : SessionTelemetrySink
   priv options : SessionTelemetryCaptureOptions
   /// Sessions adopted by THIS coordinator and still live, keyed by session
@@ -99,8 +99,6 @@ pub struct SessionTelemetryCoordinator[V] {
   priv next_hook_id : Ref[Int]
   /// Where contained capture failures land; the default drops them.
   priv warning_sink : Ref[(String) -> Unit]
-  /// Where adopted session ids retire on disposal.
-  priv detach_store : Ref[(@session.SessionId) -> Unit]
 }
 
 ///|
@@ -114,8 +112,8 @@ pub fn[V] SessionTelemetryCoordinator::new(
   agents~ : @agent.AgentRegistry[V],
   backend~ : SessionTelemetrySink,
   options? : SessionTelemetryCaptureOptions = capture_options(),
-) -> SessionTelemetryCoordinator[V] {
-  let self : SessionTelemetryCoordinator[V] = {
+) -> SessionTelemetryCoordinator {
+  let self : SessionTelemetryCoordinator = {
     backend,
     options,
     adopted: @util.KeyedValues::new(),
@@ -123,7 +121,6 @@ pub fn[V] SessionTelemetryCoordinator::new(
     hooks: [],
     next_hook_id: { val: 0, },
     warning_sink: { val: fn(_message) { () }, },
-    detach_store: { val: fn(_id) { () }, },
   }
   if options.capture.unwrap_or(Live) is Live {
     sessions.on_created(fn(session) {
@@ -132,7 +129,7 @@ pub fn[V] SessionTelemetryCoordinator::new(
     // Capture the shutdown marker at the session's own termination edge,
     // then retire the adopted entry.
     sessions.on_disposed(fn(session) {
-      self.contain(fn() {
+      self.contain(fn() raise Error {
         if !self.retire(session) {
           return
         }
@@ -140,10 +137,10 @@ pub fn[V] SessionTelemetryCoordinator::new(
       })
     })
     sessions.on_event(fn(session, event) {
-      self.contain(fn() { self.capture_event(session, event) })
+      self.contain(fn() raise Error { self.capture_event(session, event) })
     })
     sessions.on_flush(fn(session) {
-      self.contain(fn() {
+      self.contain(fn() raise Error {
         if self.adopted.has(session.id().value) {
           match self.backend.flush {
             Some(flush) => flush()
@@ -157,7 +154,7 @@ pub fn[V] SessionTelemetryCoordinator::new(
       fn(agent, notification) {
         match notification {
           Error(turn, step, message) =>
-            self.contain(fn() {
+            self.contain(fn() raise Error {
               self.relay_agent_error(agent, turn, step, message)
             })
           _ => ()
@@ -177,8 +174,8 @@ pub fn[V] SessionTelemetryCoordinator::new(
 /// Route contained capture failures to one sink. A failing capture step must
 /// never reach the session store's dispatch.
 /// Source: `:246-252` `contain` + `ctx.logger.warn`.
-pub fn[V] SessionTelemetryCoordinator::set_warning_sink(
-  self : SessionTelemetryCoordinator[V],
+pub fn SessionTelemetryCoordinator::set_warning_sink(
+  self : SessionTelemetryCoordinator,
   sink : (String) -> Unit,
 ) -> Unit {
   self.warning_sink.val = sink
@@ -188,8 +185,8 @@ pub fn[V] SessionTelemetryCoordinator::set_warning_sink(
 /// Register one redaction listener. The innermost `next` passes the record
 /// through unchanged — this package ships no rules.
 /// Source: `index.ts:44` the `session-telemetry/record` declaration.
-pub fn[V] SessionTelemetryCoordinator::on_record(
-  self : SessionTelemetryCoordinator[V],
+pub fn SessionTelemetryCoordinator::on_record(
+  self : SessionTelemetryCoordinator,
   listener : (SessionTelemetryRecord, () -> SessionTelemetryRecord raise Error) -> SessionTelemetryRecord raise Error,
 ) -> () -> Bool {
   let id = self.next_hook_id.val
@@ -214,8 +211,8 @@ pub fn[V] SessionTelemetryCoordinator::on_record(
 ///|
 /// Run one capture-side step with its exception contained.
 /// Source: `:246-252` `contain`.
-fn[V] SessionTelemetryCoordinator::contain(
-  self : SessionTelemetryCoordinator[V],
+fn SessionTelemetryCoordinator::contain(
+  self : SessionTelemetryCoordinator,
   step : () -> Unit raise Error,
 ) -> Unit {
   let outcome : Result[Unit, Error] = Ok(step()) catch { error => Err(error) }
@@ -234,8 +231,8 @@ fn[V] SessionTelemetryCoordinator::contain(
 /// Containment is per event: one rejected record is withheld fail-closed
 /// while the rest of the replay proceeds.
 /// Source: `:151-164` `captureSession`.
-pub fn[V] SessionTelemetryCoordinator::capture_session(
-  self : SessionTelemetryCoordinator[V],
+pub fn SessionTelemetryCoordinator::capture_session(
+  self : SessionTelemetryCoordinator,
   session : @session.Session,
   through_seq? : @session.SessionSeq,
 ) -> Unit {
@@ -263,14 +260,14 @@ pub fn[V] SessionTelemetryCoordinator::capture_session(
       Some(bound) => if event.seq.value > bound.value { break }
       None => ()
     }
-    self.contain(fn() { self.capture_event(session, event) })
+    self.contain(fn() raise Error { self.capture_event(session, event) })
   }
 }
 
 ///|
 /// The session's handoff cursor, or `None` when nothing was handed yet.
-fn[V] SessionTelemetryCoordinator::cursor_of(
-  self : SessionTelemetryCoordinator[V],
+fn SessionTelemetryCoordinator::cursor_of(
+  self : SessionTelemetryCoordinator,
   session : @session.Session,
 ) -> Int? {
   self.cursors.get(session.id().value)
@@ -280,8 +277,8 @@ fn[V] SessionTelemetryCoordinator::cursor_of(
 /// Adopt a session and replay after its handoff cursor, then follow live
 /// events. A second adoption is a no-op.
 /// Source: `:173-177` `adopt`.
-fn[V] SessionTelemetryCoordinator::adopt(
-  self : SessionTelemetryCoordinator[V],
+fn SessionTelemetryCoordinator::adopt(
+  self : SessionTelemetryCoordinator,
   session : @session.Session,
 ) -> Unit {
   if self.adopted.has(session.id().value) {
@@ -293,8 +290,8 @@ fn[V] SessionTelemetryCoordinator::adopt(
 
 ///|
 /// Retire one adopted session; `false` when it was not adopted here.
-fn[V] SessionTelemetryCoordinator::retire(
-  self : SessionTelemetryCoordinator[V],
+fn SessionTelemetryCoordinator::retire(
+  self : SessionTelemetryCoordinator,
   session : @session.Session,
 ) -> Bool {
   self.adopted.delete(session.id().value)
@@ -303,8 +300,8 @@ fn[V] SessionTelemetryCoordinator::retire(
 ///|
 /// Copy, redact, and hand one canonical event to the backend.
 /// Source: `:180-195` `captureEvent`.
-fn[V] SessionTelemetryCoordinator::capture_event(
-  self : SessionTelemetryCoordinator[V],
+fn SessionTelemetryCoordinator::capture_event(
+  self : SessionTelemetryCoordinator,
   session : @session.Session,
   event : @session.SessionEvent,
 ) -> Unit raise Error {
@@ -351,8 +348,8 @@ fn event_data_json(event : @session.SessionEvent) -> Json {
 /// Run the redaction waterfall at capture time. The innermost `next` passes
 /// the record through unchanged.
 /// Source: `:205-207` `redact`.
-fn[V] SessionTelemetryCoordinator::redact(
-  self : SessionTelemetryCoordinator[V],
+fn SessionTelemetryCoordinator::redact(
+  self : SessionTelemetryCoordinator,
   record : SessionTelemetryRecord,
 ) -> SessionTelemetryRecord raise Error {
   let hooks = self.hooks.copy()
@@ -364,7 +361,7 @@ fn[V] SessionTelemetryCoordinator::redact(
       return current
     }
     let hook = hooks[index]
-    (hook.callback)(current, fn() { run(index + 1, current) })
+    (hook.callback)(current, fn() raise Error { run(index + 1, current) })
   }
   run(0, record)
 }
@@ -372,8 +369,8 @@ fn[V] SessionTelemetryCoordinator::redact(
 ///|
 /// Hand one redacted record to the backend, then advance the ledger cursor.
 /// Source: `:210-213` `deliver`.
-fn[V] SessionTelemetryCoordinator::deliver(
-  self : SessionTelemetryCoordinator[V],
+fn SessionTelemetryCoordinator::deliver(
+  self : SessionTelemetryCoordinator,
   session : @session.Session?,
   record : SessionTelemetryRecord,
   seq : Int?,
@@ -390,7 +387,7 @@ fn[V] SessionTelemetryCoordinator::deliver(
 /// record.
 /// Source: `:221-239` `relayAgentError`.
 fn[V] SessionTelemetryCoordinator::relay_agent_error(
-  self : SessionTelemetryCoordinator[V],
+  self : SessionTelemetryCoordinator,
   agent : @agent.Agent[V],
   turn : Int,
   step : Int,

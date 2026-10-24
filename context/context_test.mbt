@@ -9,7 +9,6 @@
 /// The mounted host services.
 struct Fixture {
   ctx : @cordis.Context[Unit]
-  sessions : @session.SessionStore
   agents : @agent.AgentRegistry[Unit]
   projections : @session_projection.SessionProjectionRegistry[Unit]
 }
@@ -55,7 +54,7 @@ fn mount() -> Fixture {
   let projections = @session_projection.SessionProjectionRegistry::new(
     ctx, sessions,
   )
-  { ctx, sessions, agents, projections, }
+  { ctx, agents, projections, }
 }
 
 ///|

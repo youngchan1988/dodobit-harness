@@ -177,7 +177,7 @@ pub fn descriptor_from_json(
     _ => return Err("persisted subagent descriptor payload must be an object")
   }
   let version = match fields.get("version") {
-    Some(Number(version)) => version.to_int()
+    Some(Number(version, ..)) => version.to_int()
     _ => return Err("persisted subagent descriptor version must be a number")
   }
   if version != subagent_descriptor_version {
@@ -341,7 +341,7 @@ fn catalog_state_payloads(state : Json) -> (Int, Array[Json]) {
   match state {
     Object(fields) => {
       let inherited = match fields.get("inherited") {
-        Some(Number(value)) => value.to_int()
+        Some(Number(value, ..)) => value.to_int()
         _ => 0
       }
       let payloads : Array[Json] = []
@@ -391,7 +391,7 @@ fn catalog_entry_of(payload : Json) -> SubagentCatalogEntry? {
         _ => return None
       }
       let created_at = match fields.get("childCreatedAt") {
-        Some(Number(value)) => value.to_int64()
+        Some(Number(value, ..)) => value.to_int64()
         _ => return None
       }
       let mode = match fields.get("mode") {

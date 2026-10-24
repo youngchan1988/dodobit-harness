@@ -37,17 +37,17 @@ pub fn telemetry_sink(emit~ : (SessionTelemetryRecord) -> Unit raise, shutdown~ 
 // Errors
 
 // Types and methods
-pub struct OtelSessionBackend[V] {
+pub struct OtelSessionBackend {
   sharing : SessionTelemetrySharingStatus
-  coordinator : SessionTelemetryCoordinator[V]?
+  coordinator : SessionTelemetryCoordinator?
   reporter : SessionLogReporter?
   // private fields
 }
-pub fn[V] OtelSessionBackend::emit(Self[V], SessionTelemetryRecord) -> Unit
-pub fn[V] OtelSessionBackend::new(@cordis.Context[V], @session.SessionStore, agents~ : @agent.AgentRegistry[V], mode? : SessionTelemetryMode, reporter~ : SessionLogReporter) -> Self[V]
-pub fn[V] OtelSessionBackend::set_warning_sink(Self[V], (String) -> Unit) -> Unit
-pub fn[V] OtelSessionBackend::sharing(Self[V]) -> SessionTelemetrySharingStatus
-pub fn[V] OtelSessionBackend::shutdown(Self[V]) -> Unit
+pub fn OtelSessionBackend::emit(Self, SessionTelemetryRecord) -> Unit
+pub fn[V] OtelSessionBackend::new(@cordis.Context[V], @session.SessionStore, agents~ : @agent.AgentRegistry[V], mode? : SessionTelemetryMode, reporter~ : SessionLogReporter) -> Self
+pub fn OtelSessionBackend::set_warning_sink(Self, (String) -> Unit) -> Unit
+pub fn OtelSessionBackend::sharing(Self) -> SessionTelemetrySharingStatus
+pub fn OtelSessionBackend::shutdown(Self) -> Unit
 
 pub(all) struct SessionLogRecord {
   session_id : @util.Branded[@session.SessionIdTag]
@@ -78,13 +78,13 @@ pub(all) enum SessionTelemetryChannel {
 } derive(Eq, @debug.Debug)
 pub fn SessionTelemetryChannel::name(Self) -> String
 
-pub struct SessionTelemetryCoordinator[V] {
+pub struct SessionTelemetryCoordinator {
   // private fields
 }
-pub fn[V] SessionTelemetryCoordinator::capture_session(Self[V], @session.Session, through_seq? : @util.BrandedNumber[@session.SessionSeqTag]) -> Unit
-pub fn[V] SessionTelemetryCoordinator::new(@cordis.Context[V], @session.SessionStore, agents~ : @agent.AgentRegistry[V], backend~ : SessionTelemetrySink, options? : SessionTelemetryCaptureOptions) -> Self[V]
-pub fn[V] SessionTelemetryCoordinator::on_record(Self[V], (SessionTelemetryRecord, () -> SessionTelemetryRecord raise) -> SessionTelemetryRecord raise) -> () -> Bool
-pub fn[V] SessionTelemetryCoordinator::set_warning_sink(Self[V], (String) -> Unit) -> Unit
+pub fn SessionTelemetryCoordinator::capture_session(Self, @session.Session, through_seq? : @util.BrandedNumber[@session.SessionSeqTag]) -> Unit
+pub fn[V] SessionTelemetryCoordinator::new(@cordis.Context[V], @session.SessionStore, agents~ : @agent.AgentRegistry[V], backend~ : SessionTelemetrySink, options? : SessionTelemetryCaptureOptions) -> Self
+pub fn SessionTelemetryCoordinator::on_record(Self, (SessionTelemetryRecord, () -> SessionTelemetryRecord raise) -> SessionTelemetryRecord raise) -> () -> Bool
+pub fn SessionTelemetryCoordinator::set_warning_sink(Self, (String) -> Unit) -> Unit
 
 pub(all) enum SessionTelemetryMode {
   FeedbackOnly

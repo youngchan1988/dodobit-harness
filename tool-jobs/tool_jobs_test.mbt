@@ -8,8 +8,6 @@
 ///|
 /// The mounted fixture.
 struct ToolFixture {
-  ctx : @cordis.Context[Unit]
-  sessions : @session.SessionStore
   agents : @agent.AgentRegistry[Unit]
   registry : @jobs.LocalJobRegistry[Unit]
   notices : Array[@llm.Message]
@@ -51,7 +49,7 @@ fn mount() -> ToolFixture {
     send: fn(_message, _target, _wakeup) { () },
     followup: fn(_message) { () },
     steer: fn(_message) { () },
-    inject: fn(message) raise { notices.push(message) },
+    inject: fn(message) { notices.push(message) },
   })
   let _detach = agents.enter(agent, None) catch {
     error => abort("enter rejected: " + error.message())
@@ -64,7 +62,7 @@ fn mount() -> ToolFixture {
     Ok(dispose) => dispose
     Err(message) => abort("controller rejected: " + message)
   }
-  { ctx, sessions, agents, registry, notices, }
+  { agents, registry, notices, }
 }
 
 ///|
@@ -183,7 +181,7 @@ test "the three tools read, list, and kill over the registry" {
     run: fn(handle) {
       (handle.append)("building\n", None)
       {
-        cancel: fn(reason) raise Error {
+        cancel: fn(reason) {
           match reason {
             Some(_reason) =>
               (handle.settle)({
@@ -250,7 +248,7 @@ test "the three tools read, list, and kill over the registry" {
   }
   // An unknown job id is refused.
   assert_eq(
-    rejection(fn() {
+    rejection(fn() raise Error {
       let _ = (output_tool.execute)(
         Json::object({ "job_id": Json::string("bash-nope") }),
         owner_context(fixture, "job_output"),
@@ -308,7 +306,7 @@ test "settlement injects one completion notice unless the model killed" {
     output: [],
     run: fn(handle) {
       {
-        cancel: fn(_reason) raise Error {
+        cancel: fn(_reason) {
           (handle.settle)({
             status: @jobs.Killed,
             detail: Some("signal"),

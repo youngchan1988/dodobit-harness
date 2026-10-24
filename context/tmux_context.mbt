@@ -156,7 +156,7 @@ pub fn[V] install_tmux_context(
               None => state
               Some(newline) =>
                 Json::object({
-                  "state": Json::string(text.substring(start=newline + 1)),
+                  "state": Json::string(text[newline + 1:].to_owned()),
                   "time": Json::number(event.time.to_double()),
                 })
             }
@@ -193,7 +193,7 @@ pub fn[V] install_tmux_context(
             _ => return decision
           }
           let time = match fields.get("time") {
-            Some(Number(time)) => time.to_int64()
+            Some(Number(time, ..)) => time.to_int64()
             _ => return decision
           }
           Some({ state: state_text, time, })

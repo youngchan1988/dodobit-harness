@@ -262,7 +262,6 @@ pub fn render_skill_content(
 /// One indexed candidate during collection.
 priv struct IndexedCandidate {
   candidate : SkillCandidate
-  provider : String
   provider_order : Int
   local_order : Int
   /// The definition itself, for runtime entries whose provider is the
@@ -324,7 +323,6 @@ priv struct ChangeHook {
 /// Source: `index.ts:356` `SkillRegistry`.
 pub struct SkillRegistry[V] {
   priv service : @cordis.Service[V]
-  priv accessor : @cordis.Context[V]
   priv layers : @scope.ScopedLayers[SkillLayer]
   priv change_hooks : Array[ChangeHook]
   priv next_hook_id : Ref[Int]
@@ -350,7 +348,6 @@ pub fn[V] SkillRegistry::new(
   }
   Ok({
     service: @cordis.Service::new(ctx, skills_service),
-    accessor: ctx,
     layers,
     change_hooks: [],
     next_hook_id: { val: 0, },
@@ -675,7 +672,6 @@ fn[V] list_layer_candidates(
       Some(skill) => {
         candidates.push({
           candidate: runtime_candidate(skill),
-          provider: runtime_provider,
           provider_order: -1,
           local_order: runtime_order,
           runtime: Some(skill),
@@ -705,7 +701,6 @@ fn[V] list_layer_candidates(
     for candidate in observation {
       candidates.push({
         candidate,
-        provider: registered.provider.name,
         provider_order: registered.order,
         local_order,
         runtime: None,
@@ -730,15 +725,6 @@ fn runtime_candidate(skill : SkillDefinition) -> SkillCandidate {
 }
 
 ///|
-/// One placeholder provider for runtime entries, whose definition travels
-/// with the entry; `get` on this provider is never consulted.
-fn runtime_provider_value() -> SkillProvider {
-  {
-    name: runtime_provider,
-    list: fn(_lookup) { Ok([]) },
-    get: fn(_candidate, _lookup) { Ok(None) },
-  }
-}
 
 ///|
 /// Compare two strings by UTF-16 code units (chain theme 6).

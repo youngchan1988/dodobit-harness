@@ -118,7 +118,7 @@ pub fn[V] subagent_tool(
     defer_loading: false,
     finalize_content: None,
     project_content: None,
-    execute: fn(arguments, exec) {
+    execute: fn(arguments, exec) raise Error {
       let description = match arguments {
         Object(fields) =>
           match fields.get("description") {

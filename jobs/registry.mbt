@@ -88,8 +88,6 @@ priv struct TrackedJob {
   output_limit_bytes : Int?
   /// Exact lifecycle owner; session-id authorization derives from it.
   owner : @session.SessionId?
-  /// The owner's live agent, when one existed at registration.
-  owner_agent : Int
   cancel : (String?) -> Unit raise Error
   mut status : JobStatus
   ring : OutputRing
@@ -222,10 +220,11 @@ pub fn[V] LocalJobRegistry::subscribe(
   listener : JobEventListener,
 ) -> () -> Unit {
   match filter {
-    OwnersScope(scope) => {
+    OwnersScope(_) => {
       let entry : JobSubscriptionEntry = { filter, listener, }
+      let owner_ctx : @cordis.Context[V] = @cordis.Context::new()
       let dispose = match
-        self.layers.effect(@cordis.Context::new(), fn(layer) {
+        self.layers.effect(owner_ctx, fn(layer) {
           Ok(layer.scoped.append(entry))
         }) {
         Ok(dispose) => dispose
@@ -279,7 +278,9 @@ pub fn[V] LocalJobRegistry::start(
   self : LocalJobRegistry[V],
   spec : JobSpec,
 ) -> JobId raise JobsError {
-  let owner_agent = self.resolve_owner(spec.owner)
+  // A live owner agent must exist for owned work; the controller gate
+  // follows.
+  let _owner_agent = self.resolve_owner(spec.owner)
   if !self.serves_owner(spec.owner) {
     raise NoController
   }
@@ -362,10 +363,6 @@ pub fn[V] LocalJobRegistry::start(
     label: spec.label,
     output_limit_bytes: spec.output_limit_bytes,
     owner: spec.owner,
-    owner_agent: match owner_agent {
-      Some(agent) => agent.identity()
-      None => -1
-    },
     cancel: hooks.cancel,
     status: Running,
     ring,

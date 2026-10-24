@@ -146,11 +146,11 @@ pub fn session_log_reporter(
 /// authorizes the prefix; DISABLED constructs no pipeline and warns when
 /// recorded feedback stays local.
 /// Source: `index.ts:144` `OpenTelemetrySessionBackend`.
-pub struct OtelSessionBackend[V] {
+pub struct OtelSessionBackend {
   /// Deployment-selected sharing mode.
   sharing : SessionTelemetrySharingStatus
   /// The capture coordinator (FEEDBACK_ONLY only).
-  coordinator : SessionTelemetryCoordinator[V]?
+  coordinator : SessionTelemetryCoordinator?
   /// The delivery seam (FEEDBACK_ONLY only).
   reporter : SessionLogReporter?
   priv warning_sink : Ref[(String) -> Unit]
@@ -158,8 +158,8 @@ pub struct OtelSessionBackend[V] {
 
 ///|
 /// Route DISABLED-mode feedback warnings and contained failures.
-pub fn[V] OtelSessionBackend::set_warning_sink(
-  self : OtelSessionBackend[V],
+pub fn OtelSessionBackend::set_warning_sink(
+  self : OtelSessionBackend,
   sink : (String) -> Unit,
 ) -> Unit {
   self.warning_sink.val = sink
@@ -167,8 +167,8 @@ pub fn[V] OtelSessionBackend::set_warning_sink(
 
 ///|
 /// The backend's sharing status.
-pub fn[V] OtelSessionBackend::sharing(
-  self : OtelSessionBackend[V],
+pub fn OtelSessionBackend::sharing(
+  self : OtelSessionBackend,
 ) -> SessionTelemetrySharingStatus {
   self.sharing
 }
@@ -184,10 +184,10 @@ pub fn[V] OtelSessionBackend::new(
   agents~ : @agent.AgentRegistry[V],
   mode? : SessionTelemetryMode = default_telemetry_mode,
   reporter~ : SessionLogReporter,
-) -> OtelSessionBackend[V] {
+) -> OtelSessionBackend {
   match mode {
     Disabled => {
-      let self : OtelSessionBackend[V] = {
+      let self : OtelSessionBackend = {
         sharing: Disabled,
         coordinator: None,
         reporter: None,
@@ -235,7 +235,7 @@ pub fn[V] OtelSessionBackend::new(
         backend=sink,
         options=capture_options(capture=OnDemand, include_history=true),
       )
-      let self : OtelSessionBackend[V] = {
+      let self : OtelSessionBackend = {
         sharing: FeedbackOnly,
         coordinator: Some(coordinator),
         reporter: Some(reporter),
@@ -268,8 +268,8 @@ pub fn[V] OtelSessionBackend::new(
 /// Drop direct records. Only a new canonical feedback submission can
 /// authorize capture, for every provider.
 /// Source: `index.ts:250-252` `emit`.
-pub fn[V] OtelSessionBackend::emit(
-  self : OtelSessionBackend[V],
+pub fn OtelSessionBackend::emit(
+  self : OtelSessionBackend,
   _record : SessionTelemetryRecord,
 ) -> Unit {
   let _ = self
@@ -279,7 +279,7 @@ pub fn[V] OtelSessionBackend::emit(
 ///|
 /// Drain queued delivery through the reporter seam.
 /// Source: `index.ts:259-275` `shutdown`.
-pub fn[V] OtelSessionBackend::shutdown(self : OtelSessionBackend[V]) -> Unit {
+pub fn OtelSessionBackend::shutdown(self : OtelSessionBackend) -> Unit {
   match self.reporter {
     None => ()
     Some(reporter) =>

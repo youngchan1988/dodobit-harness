@@ -247,8 +247,6 @@ pub struct PermissionPresetService[V] {
   priv config : PermissionConfig
   /// The live Auto admission gate, while its registration is active.
   priv auto_admit : Ref[() -> Bool]
-  priv notice_counter : Ref[Int]
-  priv warning_sink : Ref[(String) -> Unit]
 }
 
 ///|
@@ -357,8 +355,6 @@ pub fn[V] PermissionPresetService::new(
     projections,
     config,
     auto_admit: { val: fn() { true }, },
-    notice_counter: { val: 0, },
-    warning_sink: { val: fn(_message) { () }, },
   })
 }
 

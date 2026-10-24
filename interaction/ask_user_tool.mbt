@@ -128,7 +128,7 @@ pub fn[V] ask_user_tool(
         }),
       }),
       render: fn(_arguments, value) {
-        [@llm.Text({ text: value.to_string(), })]
+        [@llm.Text({ text: value.stringify(), })]
       },
       presentation_meta: None,
     },
@@ -139,7 +139,7 @@ pub fn[V] ask_user_tool(
     defer_loading: false,
     finalize_content: None,
     project_content: None,
-    execute: fn(arguments, exec) {
+    execute: fn(arguments, exec) raise Error {
       let questions = parse_questions(arguments)
       if questions.length() == 0 {
         raise Failure("ask_user_question requires at least one question")

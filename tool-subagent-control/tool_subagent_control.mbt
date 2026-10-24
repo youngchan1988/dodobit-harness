@@ -115,7 +115,7 @@ pub fn[V] list_agents_tool(
     defer_loading: false,
     finalize_content: None,
     project_content: None,
-    execute: fn(_arguments, exec) {
+    execute: fn(_arguments, exec) raise Error {
       let agent = match agent_of_scope(agents, exec.agent) {
         Some(agent) => agent
         None =>

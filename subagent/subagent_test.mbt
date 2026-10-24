@@ -14,7 +14,6 @@ struct Fixture {
   ctx : @cordis.Context[Unit]
   sessions : @session.SessionStore
   agents : @agent.AgentRegistry[Unit]
-  projections : @session_projection.SessionProjectionRegistry[Unit]
   runtime : @subagent.SubagentRuntime[Unit]
   lifecycle : Array[(String, String, Bool)]
 }
@@ -67,10 +66,10 @@ fn mount() -> Fixture {
     Err(error) => abort("fork rejected: " + error.message())
   }
   let lifecycle : Array[(String, String, Bool)] = []
-  let _ = runtime.on_lifecycle(fn(event, run_id, _child, local) {
-    lifecycle.push((event, run_id.value, local))
+  let _ = runtime.on_lifecycle(fn(event, run_id, _child, is_local) {
+    lifecycle.push((event, run_id.value, is_local))
   })
-  { ctx, sessions, agents, projections, runtime, lifecycle, }
+  { ctx, sessions, agents, runtime, lifecycle, }
 }
 
 ///|
@@ -281,7 +280,7 @@ test "the registry rejects duplicates and unknown providers, and depth caps" {
   }
   let parent = parent_of(fixture)
   assert_eq(
-    rejection(fn() {
+    rejection(fn() raise @subagent.SubagentError {
       let _ = fixture.runtime.start_activation(
         "missing",
         "task",
@@ -299,17 +298,18 @@ test "the registry rejects duplicates and unknown providers, and depth caps" {
     max_depth: Some(-1),
   }
   assert_eq(
-    rejection(fn() {
+    rejection(fn() raise @subagent.SubagentError {
       let _ = fixture.runtime.start_activation("spawn", "task", bad)
       ()
     }),
     "subagent maxDepth must be a non-negative integer, got -1",
   )
   // A stale parent is unauthorized.
+  let stale_ctx : @cordis.Context[Unit] = @cordis.Context::new()
   let stale = @agent.Agent::new(
     id=@session.session_id("parent"),
     session=parent.session(),
-    ctx=@cordis.Context::new(),
+    ctx=stale_ctx,
   )
   let _ = stale
 }

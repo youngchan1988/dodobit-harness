@@ -323,13 +323,13 @@ fn time_state_of(state : Json) -> TimeContextState {
     Object(fields) => {
       fn read_time(key : String) -> Int64? {
         match fields.get(key) {
-          Some(Number(value)) => Some(value.to_int64())
+          Some(Number(value, ..)) => Some(value.to_int64())
           _ => None
         }
       }
       fn read_turn(key : String) -> Int? {
         match fields.get(key) {
-          Some(Number(value)) => Some(value.to_int())
+          Some(Number(value, ..)) => Some(value.to_int())
           _ => None
         }
       }

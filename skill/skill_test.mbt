@@ -252,7 +252,7 @@ fn memory_skill_fs(
       for directory in directories {
         if @skill.parent_directory(directory) == path {
           entries.push({
-            name: directory.substring(start=path.length() + 1),
+            name: directory[path.length() + 1:].to_owned(),
             entry_type: @skill.Directory,
             path: directory,
           })
@@ -260,7 +260,7 @@ fn memory_skill_fs(
       }
       for path_key, _content in files {
         if @skill.parent_directory(path_key) == path {
-          let name = path_key.substring(start=path.length() + 1)
+          let name = path_key[path.length() + 1:].to_owned()
           // A directory also matching a file key (the bundle case) wins.
           let already = entries.some(fn(entry) { entry.name == name })
           if !already {
@@ -281,7 +281,7 @@ fn memory_skill_fs(
 
 ///|
 /// Whether an array has a matching element.
-fn[T : Eq] Array::some(self : Array[T], predicate : (T) -> Bool) -> Bool {
+fn[T] Array::some(self : Array[T], predicate : (T) -> Bool) -> Bool {
   for element in self {
     if predicate(element) {
       return true

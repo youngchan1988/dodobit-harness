@@ -55,7 +55,6 @@ fn mount() -> Fixture {
 ///|
 /// The approval fixture: host services plus the approval service.
 struct ApprovalFixture {
-  host : Fixture
   service : @interaction.ApprovalService[Unit]
   agent : @agent.Agent[Unit]
 }
@@ -69,7 +68,6 @@ fn mount_approval() -> ApprovalFixture {
       host.ctx,
       projections=host.projections,
       sessions=host.sessions,
-      agents=host.agents,
     ) {
     Ok(service) => service
     Err(message) => abort("approval rejected: " + message)
@@ -82,29 +80,7 @@ fn mount_approval() -> ApprovalFixture {
   let _ = agent.session.append(@session.TurnStart({ turn: 1, })) catch {
     error => abort("turn rejected: " + error.message())
   }
-  { host, service, agent, }
-}
-
-///|
-/// The messages a recording driver captured.
-fn with_recording_driver(
-  fixture : Fixture,
-  notices : Array[@llm.Message],
-) -> @agent.Agent[Unit] {
-  let session = fixture.sessions.get(@session.session_id("owner"))
-  let session = match session {
-    Some(session) => session
-    None => abort("no session")
-  }
-  @agent.Agent::new(id=session.id(), session~, ctx=fixture.ctx, driver={
-    cancel: fn(_cause, _options) { () },
-    when_idle: fn() { () },
-    run_maintenance: fn(task) raise { task() },
-    send: fn(_message, _target, _wakeup) { () },
-    followup: fn(_message) { () },
-    steer: fn(_message) { () },
-    inject: fn(message) raise { notices.push(message) },
-  })
+  { service, agent, }
 }
 
 ///|
@@ -145,7 +121,11 @@ test "an unanswered ask fails closed and the audit pair is turn-enclosed" {
     "turn/start", "approval/asked", "approval/decided",
   ])
   // An answered ask: the first claiming answerer wins.
-  let dispose_claim = fixture.service.on_request(fn(agent, request, _next) {
+  let dispose_claim = fixture.service.on_request(fn(
+    agent,
+    request,
+    _next,
+  ) raise Error {
     assert_eq(request.tool_name, "write_file")
     assert_eq(agent.id().value, "owner")
     @interaction.AllowedOnce
@@ -174,7 +154,6 @@ test "a request outside an open turn is rejected before any audit" {
       host.ctx,
       projections=host.projections,
       sessions=host.sessions,
-      agents=host.agents,
     ) {
     Ok(service) => service
     Err(message) => abort("approval rejected: " + message)
@@ -185,7 +164,7 @@ test "a request outside an open turn is rejected before any audit" {
     None => abort("no owner agent")
   }
   assert_eq(
-    approval_rejection(fn() {
+    approval_rejection(fn() raise @interaction.ApprovalError {
       let _ = service.request(agent, "write_file")
       ()
     }),
@@ -248,7 +227,7 @@ test "the policy switch queues its model-facing notice" {
     send: fn(_message, _target, _wakeup) { () },
     followup: fn(_message) { () },
     steer: fn(_message) { () },
-    inject: fn(message) raise { notices.push(message) },
+    inject: fn(message) { notices.push(message) },
   })
   let _ = host.agents.enter(agent, None) catch {
     error => abort("enter rejected: " + error.message())
@@ -261,7 +240,6 @@ test "the policy switch queues its model-facing notice" {
       host.ctx,
       projections=host.projections,
       sessions=host.sessions,
-      agents=host.agents,
     ) {
     Ok(service) => service
     Err(message) => abort("approval rejected: " + message)
@@ -346,7 +324,7 @@ test "ask validates intents and dispatches to the claiming answerer" {
     "NO_PROVIDER",
   )
   // A claiming answerer answers.
-  let _ = service.on_request(fn(_agent, questions) {
+  let _ = service.on_request(fn(_agent, questions) raise Error {
     assert_eq(questions.length(), 1)
     Some({ answers: [{ id: "confirm", selected: ["Approve"], custom: None, }], })
   })
@@ -386,7 +364,7 @@ test "answer validates the batch and steers the reply" {
     run_maintenance: fn(task) raise { task() },
     send: fn(_message, _target, _wakeup) { () },
     followup: fn(_message) { () },
-    steer: fn(message) raise { steered.push(message) },
+    steer: fn(message) { steered.push(message) },
     inject: fn(_message) { () },
   })
   let _ = host.agents.enter(agent, None) catch {

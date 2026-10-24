@@ -480,7 +480,7 @@ pub fn[V] UserQuestionService::answer(
     id=@llm.message_id(
       "user-question-reply-" + self.reply_counter.val.to_string(),
     ),
-    content=[@llm.Text({ text: payload.to_string(), })],
+    content=[@llm.Text({ text: payload.stringify(), })],
     source=@llm.Named("user-question-reply", @llm.Undeclared),
   )
   let outcome : Result[Unit, Error] = Ok((agent.driver().steer)(message)) catch {

@@ -38,7 +38,6 @@ fn definition(id : String, order? : Double) -> @preset.PresetDefinition {
 /// The mounted registry fixture.
 struct Fixture {
   sessions : @session.SessionStore
-  projections : @session_projection.SessionProjectionRegistry[Unit]
   registry : @preset.AgentPresetRegistry[Unit]
 }
 
@@ -58,7 +57,7 @@ fn mount(default? : String = "standard") -> Fixture {
     Ok(registry) => registry
     Err(message) => abort("registry rejected: " + message)
   }
-  { sessions, projections, registry, }
+  { sessions, registry, }
 }
 
 ///|
@@ -275,7 +274,7 @@ test "select commits on a blank session and locks after the first turn" {
   assert_eq(fixture.registry.select(agent, "minimal"), "minimal")
   // An unknown preset is refused without logging.
   assert_eq(
-    rejection(fn() {
+    rejection(fn() raise @preset.PresetError {
       let _ = fixture.registry.select(agent, "missing")
       ()
     }),
@@ -286,7 +285,7 @@ test "select commits on a blank session and locks after the first turn" {
     error => abort("append rejected: " + error.message())
   }
   assert_eq(
-    rejection(fn() {
+    rejection(fn() raise @preset.PresetError {
       let _ = fixture.registry.select(agent, "standard")
       ()
     }),

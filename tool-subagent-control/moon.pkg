@@ -7,15 +7,3 @@ import {
   "username/dodobit-harness/tools",
   "username/dodobit-harness/util",
 }
-
-import {
-  "moonbitlang/core/json",
-  "username/dodobit-harness/agent",
-  "username/dodobit-harness/cordis",
-  "username/dodobit-harness/llm",
-  "username/dodobit-harness/scope",
-  "username/dodobit-harness/session",
-  "username/dodobit-harness/subagent",
-  "username/dodobit-harness/tool-subagent-control" @tool_subagent_control,
-  "username/dodobit-harness/tools",
-} for "test"

@@ -91,12 +91,12 @@ pub struct OutputRing {
   /// Retained chunks in offset order.
   priv chunks : Array[RingChunk]
   /// Sum of the retained chunks' byte lengths.
-  pub mut retained_bytes : Int
+  mut retained_bytes : Int
   /// Total UTF-8 bytes ever appended — the offset the next chunk starts at.
-  pub mut total : Int
+  mut total : Int
   /// Offset of the oldest retained byte (equals `total` when nothing is
   /// retained).
-  pub mut earliest : Int
+  mut earliest : Int
 }
 
 ///|

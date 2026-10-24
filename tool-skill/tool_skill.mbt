@@ -125,7 +125,7 @@ pub fn[V] skill_tool(
     defer_loading: false,
     finalize_content: None,
     project_content: None,
-    execute: fn(arguments, exec) {
+    execute: fn(arguments, exec) raise Error {
       let name = match arguments {
         Object(entries) =>
           match entries.get("name") {

@@ -117,7 +117,7 @@ pub struct ApprovalService[V] {
 }
 pub fn[V] ApprovalService::effective_policy(Self[V], @session.Session) -> ApprovalPolicy
 pub fn[V] ApprovalService::install_context(Self[V], @system-prompt.SystemPrompt[V]) -> Result[() -> Unit, String]
-pub fn[V] ApprovalService::new(@cordis.Context[V], projections~ : @session_projection.SessionProjectionRegistry[V], sessions~ : @session.SessionStore, agents~ : @agent.AgentRegistry[V], default_policy? : ApprovalPolicy) -> Result[Self[V], String]
+pub fn[V] ApprovalService::new(@cordis.Context[V], projections~ : @session_projection.SessionProjectionRegistry[V], sessions~ : @session.SessionStore, default_policy? : ApprovalPolicy) -> Result[Self[V], String]
 pub fn[V] ApprovalService::on_request(Self[V], (@agent.Agent[V], ApprovalRequest, () -> ApprovalOutcome raise) -> ApprovalOutcome raise) -> () -> Bool
 pub fn[V] ApprovalService::override_of(Self[V], @session.Session) -> ApprovalPolicy?
 pub fn[V] ApprovalService::register_service(Self[V], (Self[V]) -> V) -> Result[() -> Unit, @cordis.RegistryError]

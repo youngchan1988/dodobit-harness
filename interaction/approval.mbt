@@ -219,7 +219,6 @@ pub struct ApprovalService[V] {
   priv accessor : @cordis.Context[V]
   priv projections : @session_projection.SessionProjectionRegistry[V]
   priv sessions : @session.SessionStore
-  priv agents : @agent.AgentRegistry[V]
   /// The deployment's default policy for sessions without an override.
   default_policy : ApprovalPolicy
   priv answerers : Array[(Int, ApprovalAnswerer[V])]
@@ -238,7 +237,6 @@ pub fn[V] ApprovalService::new(
   ctx : @cordis.Context[V],
   projections~ : @session_projection.SessionProjectionRegistry[V],
   sessions~ : @session.SessionStore,
-  agents~ : @agent.AgentRegistry[V],
   default_policy? : ApprovalPolicy = Ask,
 ) -> Result[ApprovalService[V], String] {
   let _ = projections.register(
@@ -296,7 +294,6 @@ pub fn[V] ApprovalService::new(
     accessor: ctx,
     projections,
     sessions,
-    agents,
     default_policy,
     answerers: [],
     next_hook_id: { val: 0, },
@@ -550,7 +547,7 @@ fn[V] ApprovalService::decide(
     if index >= hooks.length() {
       return Unavailable
     }
-    (hooks[index].1)(agent, request, fn() { run(index + 1) })
+    (hooks[index].1)(agent, request, fn() raise Error { run(index + 1) })
   }
   let outcome : Result[ApprovalOutcome, Error] = Ok(run(0)) catch {
     _error => Err(Failure("answerer failed"))

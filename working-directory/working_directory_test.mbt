@@ -13,9 +13,7 @@
 ///|
 /// The host's service value type for these tests.
 struct TestService {
-  agents : @agent.AgentRegistry[TestService]?
-  prompt : @system_prompt.SystemPrompt[TestService]?
-  working_directory : @working_directory.WorkingDirectoryService[TestService]?
+  _wd : @working_directory.WorkingDirectoryService[TestService]?
 }
 
 ///|
@@ -28,7 +26,7 @@ fn recording_driver(notices : Array[@llm.Message]) -> @agent.AgentDriver {
     send: fn(_message, _target, _wakeup) { () },
     followup: fn(_message) { () },
     steer: fn(_message) { () },
-    inject: fn(message) raise { notices.push(message) },
+    inject: fn(message) { notices.push(message) },
   }
 }
 
@@ -80,15 +78,9 @@ fn mount(
     Ok(dispose) => dispose
     Err(message) => abort("working-directory install rejected: " + message)
   }
-  let _ = agents.provide(fn(_) {
-    { agents: Some(agents), prompt: None, working_directory: None, }
-  })
-  let _ = prompt.register(fn(_) {
-    { agents: None, prompt: Some(prompt), working_directory: None, }
-  })
-  let _ = service.register(fn(_) {
-    { agents: None, prompt: None, working_directory: Some(service), }
-  })
+  let _ = agents.provide(fn(_) { { _wd: None, } })
+  let _ = prompt.register(fn(_) { { _wd: None, } })
+  let _ = service.register(fn(_) { { _wd: Some(service), } })
   { ctx, agents, prompt, sessions, service, dispose, }
 }
 
@@ -397,7 +389,7 @@ test "recovery with no surviving original fails closed" {
   let notices : Array[@llm.Message] = []
   let agent = agent_over(fixture, "owner", Some("/also-gone"), notices)
   assert_eq(
-    rejection(fn() {
+    rejection(fn() raise Error {
       let _ = fixture.service.ensure(agent)
       ()
     }),
@@ -414,21 +406,21 @@ test "empty and non-directory paths are rejected without durable change" {
   let notices : Array[@llm.Message] = []
   let agent = agent_over(fixture, "owner", Some("/proj"), notices)
   assert_eq(
-    rejection(fn() {
+    rejection(fn() raise Error {
       let _ = fixture.service.set(agent, "")
       ()
     }),
     "working-directory: cd must not be empty",
   )
   assert_eq(
-    rejection(fn() {
+    rejection(fn() raise Error {
       let _ = fixture.service.set(agent, "file")
       ()
     }),
     "working-directory: directory does not exist: \"file\"",
   )
   assert_eq(
-    rejection(fn() {
+    rejection(fn() raise Error {
       let _ = fixture.service.set(agent, "missing")
       ()
     }),
@@ -511,7 +503,7 @@ test "the required context renders the current directory and survives stripping"
   // The assemble guard re-fills the required context when a later transform
   // removed it.
   let stripped = fixture.prompt.on_assemble(fixture.ctx, fn(
-    assembly,
+    _assembly,
     _context,
     next,
   ) {
@@ -578,7 +570,7 @@ test "the working_directory tool reads and changes the directory" {
   assert_eq(changed, Json::object({ "cwd": Json::string("/proj/child") }))
   // Without an agent the tool refuses.
   assert_eq(
-    rejection(fn() {
+    rejection(fn() raise Error {
       let _ = (definition.execute)(Json::object({}), { ..base, agent: None, })
       ()
     }),

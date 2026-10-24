@@ -371,11 +371,11 @@ fn[V] SubagentRuntime::publish(
   event : String,
   run_id : SubagentRunId,
   child_id : @session.SessionId,
-  local : Bool,
+  child_is_local : Bool,
 ) -> Unit {
   for hook in self.lifecycle_hooks.copy() {
     let outcome : Result[Unit, Error] = Ok(
-      (hook.1)(event, run_id, child_id, local),
+      (hook.1)(event, run_id, child_id, child_is_local),
     ) catch {
       error => Err(error)
     }
