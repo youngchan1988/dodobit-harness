@@ -713,6 +713,17 @@ pub fn FactoryOwnership::signal(self : FactoryOwnership) -> String? {
 ///|
 /// Track one live agent's shared teardown until it has run.
 /// Source: `:116-119` `track`.
+///
+/// The returned dropper retires the entry early, which is what an agent's own
+/// handle dispose does; a later factory `dispose` never runs it. Entries are
+/// held in registration order and `dispose` runs them in that order.
+///
+/// **No failure channel here.** A teardown is `() -> Unit`, so it cannot hand a
+/// rejection back to `track` or to `dispose`; it has to record its own failures
+/// where the host can see them — for a live agent that is the loop's
+/// `warning_sink` (`loop.mbt:1854-1878`). `track` therefore neither collects
+/// nor propagates anything; `dispose` explains why the factory is not the
+/// aggregation point.
 pub fn FactoryOwnership::track(
   self : FactoryOwnership,
   dispose : () -> Unit,
@@ -740,14 +751,30 @@ pub fn FactoryOwnership::track(
 /// The TS join on `startupTasks` is dropped with the tracking set (file
 /// header); the live-agent joins it performs are the ones this reproduces.
 ///
-/// **Every teardown runs, and the failures are reported together.** TS's
-/// `Promise.allSettled` + `throwCollectedFailures` (`:145-155`) collects each
-/// rejection and rethrows one or an `AggregateError`; the port's teardown type
-/// is `() -> Unit` with no failure channel, so each agent's own `dispose`
-/// collects its unwind failures and reports them in ONE warning
-/// (`loop.mbt:AgentLoop::create`'s `dispose_failures`). The factory therefore
-/// still runs every teardown — one failing agent never skips another's — and
-/// the collected failure text reaches the host exactly once per agent.
+/// **Contract (what a caller may rely on).**
+/// - Every entry in the snapshot runs, in registration order, exactly once. A
+///   teardown that reports a failure does not skip the ones after it.
+/// - The snapshot is taken and the live set cleared *first*, so a teardown that
+///   tracks new work — or a `track` that arrives after this call — does not
+///   join *this* unwind; it stays live for a later `dispose`.
+/// - `dispose` returns `Unit` and never re-raises. A failure is therefore
+///   visible at the *agent* boundary, not here: each agent's own `dispose`
+///   collects its unwind failures and reports them in ONE warning through the
+///   loop's `warning_sink` (`loop.mbt:1854-1878`); the loop pushes this method
+///   onto its effect scope at `loop.mbt:874`.
+///
+/// **Deviation from upstream.** TS's `Promise.allSettled` (`:149`)
+/// plus `throwCollectedFailures` (`:157`) buys two properties: every
+/// teardown runs, and the failures come back to the caller as the single error
+/// or an `AggregateError`. The first is a *type guarantee* here — `Disposable`
+/// is `() -> Unit` (`cordis/context.mbt:55`), which cannot throw, and
+/// `dispose_all` (`cordis/context.mbt:219-230`) runs every disposer in sequence
+/// without collecting anything. The second has no carrier: this method is
+/// itself a plain `Disposable` in that unwind chain (`loop.mbt:874`), so
+/// widening it to collect or raise would change the contract the whole chain is
+/// built on. The only way a teardown can be interrupted is `abort`, which is
+/// not catchable, so no design recovers that entry either. Failures are
+/// reported one level down, per agent, instead of aggregated at the factory.
 pub fn FactoryOwnership::dispose(self : FactoryOwnership) -> Unit {
   self.accepting.val = false
   self.teardown_reason.val = Some("agent loop is not active")
