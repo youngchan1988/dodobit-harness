@@ -1,0 +1,160 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "username/dodobit-harness/skill"
+
+import {
+  "moonbitlang/core/debug",
+  "username/dodobit-harness/cordis",
+  "username/dodobit-harness/scope",
+  "username/dodobit-harness/util",
+}
+
+// Values
+pub let bundled_skill_rank : Double
+
+pub fn compare_utf16(String, String) -> Int
+
+pub let custom_rank : Double
+
+pub fn escape_text(String) -> String
+
+pub fn filesystem_provider(provider_name? : String, SkillFs, Array[SkillRoot]) -> SkillProvider
+
+pub fn invocable_policy() -> SkillInvocationPolicy
+
+pub fn is_skill_name(String) -> Bool
+
+pub fn parent_directory(String) -> String
+
+pub fn parse_frontmatter(String) -> (Map[String, String], String)?
+
+pub fn parse_skill_file(String, String) -> ParsedSkill?
+
+pub let project_agents_rank : Double
+
+pub let project_dsh_rank : Double
+
+pub fn render_skill_content(String, String, SkillResourceBase?, String) -> String
+
+pub let runtime_provider : String
+
+pub let runtime_rank : Double
+
+pub let skills_service : String
+
+pub let user_agents_rank : Double
+
+pub let user_dsh_rank : Double
+
+// Errors
+
+// Types and methods
+pub(all) struct ParsedSkill {
+  path : String
+  name : String
+  description : String
+  when_to_use : String?
+  invocation : SkillInvocationPolicy
+} derive(Eq, @debug.Debug)
+
+pub(all) struct RegisteredProvider {
+  provider : SkillProvider
+  order : Int
+}
+
+pub(all) struct SkillCandidate {
+  summary : SkillSummary
+  rank : Double
+  locator : Json
+  metadata : Json?
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SkillCatalogSnapshot {
+  skills : Array[SkillSummary]
+  complete : Bool
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SkillDefinition {
+  summary : SkillSummary
+  content : String
+  metadata : Json?
+} derive(Eq, @debug.Debug)
+
+pub(all) enum SkillEntryKind {
+  Directory
+  File
+  Other
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SkillFs {
+  list_dir : (String) -> Result[Array[SkillRootEntry], String]
+  read_text : (String) -> Result[String?, String]
+}
+
+pub(all) struct SkillInvocationPolicy {
+  model_invocable : Bool
+  user_invocable : Bool
+} derive(Eq, @debug.Debug)
+
+pub struct SkillLayer {
+  providers : @scope.NamedEntries[RegisteredProvider]
+  runtime : @util.KeyedValues[String, SkillDefinition]
+}
+pub fn SkillLayer::new(@scope.ScopeKey?) -> Self
+pub impl @scope.ScopeLayer for SkillLayer
+
+pub(all) struct SkillLookup {
+  cwd : String?
+}
+
+pub(all) struct SkillProvider {
+  name : String
+  list : (SkillLookup) -> Result[Array[SkillCandidate], String]
+  get : (SkillCandidate, SkillLookup) -> Result[SkillDefinition?, String]
+}
+
+pub struct SkillRegistry[V] {
+  // private fields
+}
+pub fn[V] SkillRegistry::get(Self[V], String, SkillLookup, scope? : @scope.ScopeKey) -> SkillDefinition?
+pub fn[V] SkillRegistry::list(Self[V], SkillLookup, scope? : @scope.ScopeKey) -> Array[SkillSummary]
+pub fn[V] SkillRegistry::new(@cordis.Context[V]) -> Result[Self[V], String]
+pub fn[V] SkillRegistry::on_change(Self[V], () -> Unit raise) -> () -> Bool
+pub fn[V] SkillRegistry::register(Self[V], @cordis.Context[V], SkillDefinition) -> Result[() -> Unit, String]
+pub fn[V] SkillRegistry::register_provider(Self[V], @cordis.Context[V], SkillProvider) -> Result[() -> Unit, String]
+pub fn[V] SkillRegistry::register_service(Self[V], (Self[V]) -> V) -> Result[() -> Unit, @cordis.RegistryError]
+pub fn[V] SkillRegistry::set_warning_sink(Self[V], (String) -> Unit) -> Unit
+pub fn[V] SkillRegistry::snapshot(Self[V], SkillLookup, scope? : @scope.ScopeKey) -> SkillCatalogSnapshot
+
+pub(all) enum SkillResourceBase {
+  Directory(String)
+  Url(String)
+  Opaque(String)
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SkillRoot {
+  path : String
+  source : String
+  rank : Double
+  skip_system : Bool
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SkillRootEntry {
+  name : String
+  entry_type : SkillEntryKind
+  path : String
+} derive(Eq, @debug.Debug)
+
+pub(all) struct SkillSummary {
+  name : String
+  description : String
+  when_to_use : String?
+  invocation : SkillInvocationPolicy
+  source : String
+  provider : String
+  resource_base : SkillResourceBase?
+  path : String?
+} derive(Eq, @debug.Debug)
+
+// Type aliases
+
+// Traits

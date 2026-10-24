@@ -1,0 +1,17 @@
+import {
+  "moonbitlang/core/json",
+  "username/dodobit-harness/llm",
+  "username/dodobit-harness/scope",
+  "username/dodobit-harness/skill",
+  "username/dodobit-harness/tools",
+  "username/dodobit-harness/util",
+}
+
+import {
+  "moonbitlang/core/json",
+  "username/dodobit-harness/llm",
+  "username/dodobit-harness/scope",
+  "username/dodobit-harness/skill",
+  "username/dodobit-harness/tool-skill" @tool_skill,
+  "username/dodobit-harness/tools",
+} for "test"
