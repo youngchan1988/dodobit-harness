@@ -263,32 +263,6 @@ fn session_event_data_type(data : SessionEventData) -> String {
 }
 
 ///|
-/// Whether a path is absolute, the rule `meta.cwd` must satisfy because storage
-/// backends key directories off it.
-///
-/// Source: `index.ts:114` `isAbsolute` from `node:path`. The port takes the
-/// platform-independent subset of both the POSIX and Win32 rules — a leading
-/// `/`, a leading `\\`, or a drive-letter prefix (`C:\`, `C:/`) — because
-/// MoonBit has no host path library and a port that refused `C:\` on a POSIX
-/// build would reject a durable cwd this code has no business judging.
-fn is_absolute_path(path : String) -> Bool {
-  if path.has_prefix("/") || path.has_prefix("\\") {
-    return true
-  }
-  match (path.get_char(0), path.get_char(1), path.get_char(2)) {
-    (Some(letter), Some(':'), Some(separator)) =>
-      is_ascii_letter(letter) && (separator == '\\' || separator == '/')
-    _ => false
-  }
-}
-
-///|
-/// Whether a character is an ASCII letter, the drive-letter rule above.
-fn is_ascii_letter(value : Char) -> Bool {
-  (value >= 'a' && value <= 'z') || (value >= 'A' && value <= 'Z')
-}
-
-///|
 /// Validate one detached creation header.
 /// Source: `index.ts:92` `validateSessionHeader`. The "not a plain JSON
 /// record", `seedLength`, and field-type rejections are unrepresentable against
@@ -315,7 +289,10 @@ fn validate_session_header(
   }
   match input.cwd {
     Some(cwd) =>
-      if !is_absolute_path(cwd) {
+      // Storage backends key directories off `cwd`; the absolute-path rule —
+      // including its platform-union policy — is `@util.is_absolute_path`
+      // (`util/paths.mbt`), shared with the released format admission.
+      if !@util.is_absolute_path(cwd) {
         raise Rejected(
           "session header cwd must be an absolute path, got \"\{cwd}\"",
         )
