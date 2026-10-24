@@ -12,9 +12,11 @@
 // - `assertV4RowAdmission` runs before the wrapped decoder sees the row, which
 //   is the order `codec.ts:33` composes. A v4 admission failure is therefore
 //   hard even under `Recoverable`, exactly as the TS `decodeRow` wrapper is.
-// - The wrapped decoder's own diagnostics keep their v3 wording; they describe
-//   the released framing the v4 reader still reads, while every rule the v4
-//   layer adds reports its v4 text from `v4_admission.mbt`.
+// - Every diagnostic the v4 reader reports uses v4 wording. The released
+//   physical-frame checks the wrapper reuses are parameterised by format label
+//   (`codec.mbt`), so `decode_row` and `finish` relay their findings under the
+//   v4 label rather than the released one; the rules the v4 layer adds report
+//   their v4 text from `v4_admission.mbt` as before.
 
 ///|
 /// One v4 decoder: the released physical decoder plus v4 admission.
@@ -51,7 +53,7 @@ fn SessionFormatV4Decoder::decode_row_raise(
   row : Json,
 ) -> SessionFormatEvent? raise SessionFormatError {
   assert_v4_row_admission_raise(row, self.inner.known_event_types)
-  self.inner.decode_row_raise(row)
+  self.inner.decode_row_raise(row, "format v4")
 }
 
 ///|
@@ -70,7 +72,7 @@ pub fn SessionFormatV4Decoder::finish(
 fn SessionFormatV4Decoder::finish_raise(
   self : SessionFormatV4Decoder,
 ) -> Int raise SessionFormatError {
-  self.inner.finish_raise()
+  self.inner.finish_raise("format v4")
 }
 
 ///|
