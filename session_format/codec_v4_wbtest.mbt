@@ -258,3 +258,180 @@ test "validates active delivery coordinates" {
     },
   )
 }
+
+// ---------------------------------------------------------------------------
+// Generation wording
+//
+// The v4 reader reuses the released physical frame, so every diagnostic on the
+// shared path must name v4. These cases pin both directions: the v4 wrapper
+// reports v4 text, and the released v3 decoder still reports v3 text.
+
+///|
+/// One v4 decoder over the minimal fixture header.
+fn v4_codec_decoder(
+  seeded : Bool,
+  recovery : SessionFormatRecovery,
+) -> SessionFormatV4Decoder {
+  match create_v4_decoder(codec_v4_header_json(seeded, None), recovery) {
+    Ok(decoder) => decoder
+    Err(error) => abort("decoder creation failed: " + error.message())
+  }
+}
+
+///|
+/// One inherited end-seed marker row.
+fn codec_end_seed_row(seq : Int) -> Json {
+  Json::object({
+    "type": Json::string("session/end-seed"),
+    "seq": Json::number(seq.to_double()),
+    "time": Json::number((seq + 1).to_double()),
+    "data": Json::object({ "inherited": Json::boolean(true) }),
+  })
+}
+
+///|
+/// One feedback row without its payload, which physical decoding refuses.
+fn codec_row_without_data(seq : Int) -> Json {
+  Json::object({
+    "type": Json::string("feedback/record"),
+    "seq": Json::number(seq.to_double()),
+    "time": Json::number((seq + 1).to_double()),
+  })
+}
+
+///|
+test "v4 unseeded Session reports v4 wording for an inherited end-seed marker" {
+  let decoder = v4_codec_decoder(false, Strict)
+  match decoder.decode_row(codec_end_seed_row(0)) {
+    Ok(Some(_)) => ()
+    Ok(None) => abort("the end-seed marker row was dropped")
+    Err(error) =>
+      abort("the end-seed marker row was refused: " + error.message())
+  }
+  let message = match decoder.finish() {
+    Ok(_) => abort("an unseeded Session accepted an inherited marker")
+    Err(error) => error.message()
+  }
+  assert_true(
+    message.contains(
+      "format v4 unseeded Session contains an inherited end-seed marker",
+    ),
+  )
+  assert_false(message.contains("format v3"))
+}
+
+///|
+test "v4 seeded Session reports v4 wording without an inherited marker" {
+  let decoder = v4_codec_decoder(true, Strict)
+  let message = match decoder.finish() {
+    Ok(_) => abort("a seeded Session finished without an inherited marker")
+    Err(error) => error.message()
+  }
+  assert_true(
+    message.contains(
+      "format v4 seeded Session lacks an inherited end-seed marker",
+    ),
+  )
+  assert_false(message.contains("format v3"))
+}
+
+///|
+test "v4 seeded Session reports v4 wording without an accepted marker" {
+  let decoder = v4_codec_decoder(true, Recoverable)
+  match decoder.decode_row(feedback(1)) {
+    Ok(None) => ()
+    Ok(Some(_)) => abort("the gapped row was accepted")
+    Err(error) => abort("the gapped row was raised: " + error.message())
+  }
+  let message = match decoder.finish() {
+    Ok(_) => abort("a seeded Session finished without an accepted marker")
+    Err(error) => error.message()
+  }
+  assert_true(
+    message.contains(
+      "format v4 seeded Session lacks an accepted inherited end-seed marker",
+    ),
+  )
+  assert_false(message.contains("format v3"))
+}
+
+///|
+test "v4 malformed physical row reports its v4 row coordinate" {
+  let decoder = v4_codec_decoder(false, Strict)
+  let message = match decoder.decode_row(codec_row_without_data(0)) {
+    Ok(_) => abort("a row without its payload was decoded")
+    Err(error) => error.message()
+  }
+  assert_true(message.contains("format v4 row 0 lacks required field data"))
+  assert_false(message.contains("format v3"))
+}
+
+///|
+test "released v3 decoder keeps v3 wording on the same four paths" {
+  let unseeded = match create_decoder(minimal_header(), Strict) {
+    Ok(decoder) => decoder
+    Err(error) => abort("decoder creation failed: " + error.message())
+  }
+  match unseeded.decode_row(codec_end_seed_row(0)) {
+    Ok(Some(_)) => ()
+    Ok(None) => abort("the end-seed marker row was dropped")
+    Err(error) =>
+      abort("the end-seed marker row was refused: " + error.message())
+  }
+  let unseeded_message = match unseeded.finish() {
+    Ok(_) => abort("an unseeded Session accepted an inherited marker")
+    Err(error) => error.message()
+  }
+  assert_true(
+    unseeded_message.contains(
+      "format v3 unseeded Session contains an inherited end-seed marker",
+    ),
+  )
+  assert_false(unseeded_message.contains("format v4"))
+
+  let seeded = match create_decoder(seeded_header(), Strict) {
+    Ok(decoder) => decoder
+    Err(error) => abort("decoder creation failed: " + error.message())
+  }
+  let seeded_message = match seeded.finish() {
+    Ok(_) => abort("a seeded Session finished without an inherited marker")
+    Err(error) => error.message()
+  }
+  assert_true(
+    seeded_message.contains(
+      "format v3 seeded Session lacks an inherited end-seed marker",
+    ),
+  )
+  assert_false(seeded_message.contains("format v4"))
+
+  let recoverable = match create_decoder(seeded_header(), Recoverable) {
+    Ok(decoder) => decoder
+    Err(error) => abort("decoder creation failed: " + error.message())
+  }
+  match recoverable.decode_row(feedback(1)) {
+    Ok(None) => ()
+    Ok(Some(_)) => abort("the gapped row was accepted")
+    Err(error) => abort("the gapped row was raised: " + error.message())
+  }
+  let accepted_message = match recoverable.finish() {
+    Ok(_) => abort("a seeded Session finished without an accepted marker")
+    Err(error) => error.message()
+  }
+  assert_true(
+    accepted_message.contains(
+      "format v3 seeded Session lacks an accepted inherited end-seed marker",
+    ),
+  )
+  assert_false(accepted_message.contains("format v4"))
+
+  let strict = match create_decoder(minimal_header(), Strict) {
+    Ok(decoder) => decoder
+    Err(error) => abort("decoder creation failed: " + error.message())
+  }
+  let row_message = match strict.decode_row(codec_row_without_data(0)) {
+    Ok(_) => abort("a row without its payload was decoded")
+    Err(error) => error.message()
+  }
+  assert_true(row_message.contains("format v3 row 0 lacks required field data"))
+  assert_false(row_message.contains("format v4"))
+}

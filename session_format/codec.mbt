@@ -206,27 +206,32 @@ pub fn SessionFormatDecoder::decode_row(
   self : SessionFormatDecoder,
   row : Json,
 ) -> Result[SessionFormatEvent?, SessionFormatError] {
-  Ok(self.decode_row_raise(row)) catch {
+  Ok(self.decode_row_raise(row, "format v3")) catch {
     error => Err(error)
   }
 }
 
 ///|
 /// The raising body of `decode_row`.
+///
+/// `format_label` names the generation every diagnostic on this path reports.
+/// The v4 wrapper reuses the released physical decoder, so it passes
+/// `"format v4"` rather than inheriting the released wording.
 fn SessionFormatDecoder::decode_row_raise(
   self : SessionFormatDecoder,
   row : Json,
+  format_label : String,
 ) -> SessionFormatEvent? raise SessionFormatError {
   // Hard admission: a structural violation is not a recoverable tail, and an
   // obsolete required PTC tag is an unsupported log, not corruption.
   if self.generation == 3 {
-    assert_v3_row_admission_raise(row)
+    assert_v3_row_admission_raise(row, format_label)
   } else {
     assert_v4_row_admission_raise(row, self.known_event_types)
   }
   let current_row = self.row_index
   self.row_index = self.row_index + 1
-  let event = match decode_event_row_result(row, current_row) {
+  let event = match decode_event_row_result(row, current_row, format_label) {
     Ok(event) => event
     Err(error) =>
       match self.recovery {
@@ -250,7 +255,8 @@ fn SessionFormatDecoder::decode_row_raise(
   }
   if event.seq != self.event_count {
     let gap = Invalid(
-      "format v3 row " +
+      format_label +
+      " row " +
       current_row.to_string() +
       " has seq gap (expected " +
       self.event_count.to_string() +
@@ -315,8 +321,9 @@ fn SessionFormatDecoder::decode_row_raise(
 fn decode_event_row_result(
   row : Json,
   row_index : Int,
+  format_label : String,
 ) -> Result[SessionFormatEvent, SessionFormatError] {
-  Ok(decode_event_row(row, row_index)) catch {
+  Ok(decode_event_row(row, row_index, format_label)) catch {
     error => Err(error)
   }
 }
@@ -350,15 +357,16 @@ fn check_v3_event(
 pub fn SessionFormatDecoder::finish(
   self : SessionFormatDecoder,
 ) -> Result[Int, SessionFormatError] {
-  Ok(self.finish_raise()) catch {
+  Ok(self.finish_raise("format v3")) catch {
     error => Err(error)
   }
 }
 
 ///|
-/// The raising body of `finish`.
+/// The raising body of `finish`, reporting `format_label` as its generation.
 fn SessionFormatDecoder::finish_raise(
   self : SessionFormatDecoder,
+  format_label : String,
 ) -> Int raise SessionFormatError {
   match self.issue {
     Some(_) =>
@@ -368,7 +376,8 @@ fn SessionFormatDecoder::finish_raise(
         Some(cut) => {
           if !self.header.is_seeded {
             raise Invalid(
-              "format v3 unseeded Session contains an inherited end-seed marker",
+              format_label +
+              " unseeded Session contains an inherited end-seed marker",
             )
           }
           cut
@@ -376,7 +385,8 @@ fn SessionFormatDecoder::finish_raise(
         None => {
           if self.header.is_seeded {
             raise Invalid(
-              "format v3 seeded Session lacks an accepted inherited end-seed marker",
+              format_label +
+              " seeded Session lacks an accepted inherited end-seed marker",
             )
           }
           0
@@ -387,7 +397,8 @@ fn SessionFormatDecoder::finish_raise(
         Some(cut) => {
           if !self.header.is_seeded {
             raise Invalid(
-              "format v3 unseeded Session contains an inherited end-seed marker",
+              format_label +
+              " unseeded Session contains an inherited end-seed marker",
             )
           }
           cut
@@ -395,7 +406,8 @@ fn SessionFormatDecoder::finish_raise(
         None => {
           if self.header.is_seeded {
             raise Invalid(
-              "format v3 seeded Session lacks an inherited end-seed marker",
+              format_label +
+              " seeded Session lacks an inherited end-seed marker",
             )
           }
           0
@@ -430,14 +442,14 @@ fn decode_artifact_raise(
   let decoder = create_decoder_raise(header_value, recovery, known_event_types)
   let events : Array[SessionFormatEvent] = []
   for row in rows {
-    match decoder.decode_row_raise(row) {
+    match decoder.decode_row_raise(row, "format v3") {
       Some(event) => events.push(event)
       None => ()
     }
   }
   {
     header: decoder.header,
-    inherited_event_count: decoder.finish_raise(),
+    inherited_event_count: decoder.finish_raise("format v3"),
     events,
   }
 }
@@ -448,7 +460,10 @@ fn decode_artifact_raise(
 ///|
 /// Validate the v3 framing rules that a recoverable restore may not skip.
 /// Source: `codec.ts:78` `assertV3RowAdmission`.
-fn assert_v3_row_admission_raise(row : Json) -> Unit raise SessionFormatError {
+fn assert_v3_row_admission_raise(
+  row : Json,
+  format_label : String,
+) -> Unit raise SessionFormatError {
   assert_v3_structural_row_json(row)
   let entries = match row {
     Object(entries) => entries
@@ -469,7 +484,8 @@ fn assert_v3_row_admission_raise(row : Json) -> Unit raise SessionFormatError {
     _ => 0
   }
   raise Unsupported(
-    "format v3 contains unknown event type " +
+    format_label +
+    " contains unknown event type " +
     json_quote(type_name) +
     " at seq " +
     seq.to_string(),
@@ -485,8 +501,9 @@ fn assert_v3_row_admission_raise(row : Json) -> Unit raise SessionFormatError {
 fn decode_event_row(
   row : Json,
   row_index : Int,
+  format_label : String,
 ) -> SessionFormatEvent raise SessionFormatError {
-  let label = "format v3 row " + row_index.to_string()
+  let label = format_label + " row " + row_index.to_string()
   let record = json_record(row, label)
   for key in event_required_fields {
     if !record.contains(key) {
