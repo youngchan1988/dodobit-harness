@@ -16,9 +16,19 @@ pub fn assert_v3_event_admission(SessionFormatEvent) -> Result[Unit, SessionForm
 
 pub fn assert_v3_structural_row(Json) -> Result[Unit, SessionFormatError]
 
+pub fn catalog_fact(Json, subject? : String) -> Result[Map[String, Json], SessionFormatError]
+
+pub fn child_catalog_fact(Map[String, Json]) -> Result[Map[String, Json]?, SessionFormatError]
+
+pub fn child_catalog_source(Json) -> Result[Map[String, Json], SessionFormatError]
+
+pub fn child_catalog_subject(Map[String, Json]) -> String
+
 pub fn create_decoder(Json, SessionFormatRecovery, known_event_types? : Array[String]) -> Result[SessionFormatDecoder, SessionFormatError]
 
 pub fn create_session_format_chain(Int, Array[SessionFormatMigration], (SessionFormatHeader) -> Result[SessionFormatHeader, SessionFormatError]) -> Result[SessionFormatChain, SessionFormatError]
+
+pub fn create_session_format_v3_to_v4(Array[Json]) -> Result[SessionFormatMigration, SessionFormatError]
 
 pub fn decode_artifact(Json, Array[Json], SessionFormatRecovery, known_event_types? : Array[String]) -> Result[SessionFormatArtifact, SessionFormatError]
 
@@ -30,7 +40,31 @@ pub fn encode_event(SessionFormatEvent) -> Result[Json, SessionFormatError]
 
 pub fn encode_header(SessionFormatHeader, Int) -> Result[Json, SessionFormatError]
 
+pub fn historical_child_catalog_source(SessionFormatArtifact) -> Result[Map[String, Json], SessionFormatError]
+
+pub fn lift_tool_result(SessionFormatEvent) -> Result[SessionFormatEvent, SessionFormatError]
+
+pub fn map_event_messages(SessionFormatEvent, (Map[String, Json]) -> Result[Map[String, Json], SessionFormatError]) -> Result[SessionFormatEvent, SessionFormatError]
+
+pub fn migrate_v3_artifact_to_v4(SessionFormatArtifact, Array[Json]) -> Result[SessionFormatArtifact, SessionFormatError]
+
+pub fn migrate_v3_content(Json?, String) -> Result[Array[Json], SessionFormatError]
+
+pub fn migrate_v3_event_content(SessionFormatEvent) -> Result[SessionFormatEvent, SessionFormatError]
+
+pub fn namespace_v3_opaque_event(SessionFormatEvent) -> SessionFormatEvent
+
+pub fn released_v3_event_types() -> Array[String]
+
+pub fn remap_v3_references(SessionFormatEvent, Int, Array[Int]) -> Result[SessionFormatEvent, SessionFormatError]
+
 pub fn restore_released_v3_artifact(SessionFormatArtifact, known_event_types? : Array[String]) -> Result[SessionFormatArtifact, SessionFormatError]
+
+pub fn rewrite_plugin_source(Map[String, Json], Int, String?) -> Result[Map[String, Json], SessionFormatError]
+
+pub fn rewrite_v3_message_source(Map[String, Json], Int, String?) -> Result[Map[String, Json], SessionFormatError]
+
+pub fn rewrite_v3_message_sources(Map[String, Json], Int) -> Result[Map[String, Json], SessionFormatError]
 
 // Errors
 pub(all) suberror SessionFormatError {
