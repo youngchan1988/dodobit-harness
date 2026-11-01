@@ -38,6 +38,10 @@ pub struct AssistantStreamAttempt {
   priv assembler : @llm.BlockAssembler
   priv mut index : Int
   priv mut terminal : Bool
+  /// Whether the Start frame was published. The live-feed export opens the
+  /// attempt on first delivery, so the loop can no longer assume `start()`
+  /// only runs after the seam returns.
+  priv mut start_published : Bool
   /// Attempt identity unique within this Agent lifecycle.
   priv attempt_id : @llm.LlmAttemptId
   priv turn_value : Int
@@ -74,6 +78,7 @@ pub fn AssistantStreamAttempt::new(
     assembler: @llm.BlockAssembler::new(),
     index: 0,
     terminal: false,
+    start_published: false,
     attempt_id: @llm.llm_attempt_id(
       session_id.value + ":" + attempt.to_string(),
     ),
@@ -113,9 +118,21 @@ pub fn AssistantStreamAttempt::ended(self : AssistantStreamAttempt) -> Bool {
 }
 
 ///|
+/// Whether the opening marker has been published. Mirrors `ended` for the
+/// live-feed path, where the export may open the attempt before the seam
+/// returns.
+pub fn AssistantStreamAttempt::started(self : AssistantStreamAttempt) -> Bool {
+  self.start_published
+}
+
+///|
 /// Publish the opening marker before the first delivered chunk.
 /// Source: `:49-57` `start`.
 pub fn AssistantStreamAttempt::start(self : AssistantStreamAttempt) -> Unit {
+  if self.start_published {
+    return
+  }
+  self.start_published = true
   (self.emit)(
     @agent.Start({
       attempt_id: self.attempt_id,
