@@ -1522,7 +1522,7 @@ fn admission_assembly_harness(id : String) -> AdmissionHarness raise {
 test "sends no system message when system-prompt/assemble short-circuits with an empty assembly (loop.spec.ts:632)" {
   let h = admission_assembly_harness("a-no-system")
   let _ = h.prompt.on_assemble(h.host.ctx, fn(_assembly, _context, _next) {
-    @system_prompt.PromptAssembly::empty()
+    @system_prompt.PromptPresentation::empty()
   })
   h.send("hi")
   let requests = h.plain_requests()
@@ -1548,7 +1548,7 @@ test "keeps a later nonempty prompt ahead of history after an initially empty as
     _context,
     _next,
   ) {
-    @system_prompt.PromptAssembly::empty()
+    @system_prompt.PromptPresentation::empty()
   })
   h.send("first")
   let first_requests = h.plain_requests()

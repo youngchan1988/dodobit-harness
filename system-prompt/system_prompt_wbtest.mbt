@@ -94,7 +94,7 @@ test "an assembly dispatch is rejected when the carrier names a different subjec
   let other_key = @scope.ScopeKey::new()
   let context = AssembleContext::for_scope(@scope.ScopeKey::new())
   let carrier = @scope.scope_target(None, Some(other_key))
-  match waterfall.dispatch(carrier, PromptAssembly::empty(), context) {
+  match waterfall.dispatch(carrier, PromptPresentation::empty(), context) {
     Ok(_) => abort("expected the mismatched carrier to be rejected")
     Err(message) =>
       assert_true(
@@ -124,7 +124,7 @@ test "an assembly dispatch through a matching carrier runs its listeners (index.
   let assembly = match
     waterfall.dispatch(
       carrier,
-      PromptAssembly::empty(),
+      PromptPresentation::empty(),
       AssembleContext::for_scope(key),
     ) {
     Ok(assembly) => assembly
@@ -241,7 +241,7 @@ test "a disposed assemble listener stops running, and a global one bypasses the 
   )
   let carrier = @scope.scope_target(None, Some(right_key))
   let context = AssembleContext::for_scope(right_key)
-  let _ = waterfall.dispatch(carrier, PromptAssembly::empty(), context)
+  let _ = waterfall.dispatch(carrier, PromptPresentation::empty(), context)
   // `right` is not `left` nor a descendant of it, so only the global listener
   // was admitted — events flow up the scope chain, never down.
   assert_eq(plain_runs.val, 0)
@@ -258,7 +258,7 @@ test "a disposed assemble listener stops running, and a global one bypasses the 
   )
   let _ = waterfall.dispatch(
     own_carrier,
-    PromptAssembly::empty(),
+    PromptPresentation::empty(),
     AssembleContext::for_scope(
       match @scope.scope_of(left.ctx()) {
         Some(key) => key
@@ -273,7 +273,7 @@ test "a disposed assemble listener stops running, and a global one bypasses the 
   assert_false(dispose_plain())
   let _ = waterfall.dispatch(
     own_carrier,
-    PromptAssembly::empty(),
+    PromptPresentation::empty(),
     AssembleContext::for_scope(
       match @scope.scope_of(left.ctx()) {
         Some(key) => key
