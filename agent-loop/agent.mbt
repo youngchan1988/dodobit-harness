@@ -1271,15 +1271,23 @@ fn[V] ReactLoopAgent::run_attempt(
     step~,
     emit=fn(frame) { self.dispatch.emit(@agent.AssistantStream(frame)) },
   )
-  let mut started = false
+  // Register the attempt as the live-feed target before dispatching: a host
+  // streaming a real network response pushes chunks through
+  // `abi_llm_stream_feed` while the seam import is still running, so deltas
+  // reach the UI as they arrive instead of in one post-return burst.
+  register_live_attempt(attempt)
   let streamed = try {
     let chunks = match prepared.prepared {
       Some(prepared_call) => (prepared_call.stream)(request)
       None => (self.deps.llm.stream)(request)
     }
     signal_check(signal)
-    attempt.start()
-    started = true
+    // A live-feeding host already opened the attempt on its first delivery
+    // and the seam then withholds the array, so the loop below is a no-op;
+    // the explicit start keeps non-feeding hosts (mock mode) unchanged.
+    if !attempt.started() {
+      attempt.start()
+    }
     for chunk in chunks {
       signal_check(signal)
       attempt.push(chunk)
@@ -1289,10 +1297,14 @@ fn[V] ReactLoopAgent::run_attempt(
   } catch {
     error => Some(error)
   }
+  clear_live_attempt()
   match streamed {
     None => attempt
     Some(error) => {
-      if !started {
+      // `attempt.started()`, not a local flag: a live-fed attempt was opened
+      // inside the import, before the seam could raise, and its fed prefix
+      // must settle durably exactly like a post-return prefix would.
+      if !attempt.started() {
         raise error
       }
       // A started attempt always settles, even when the stream failed: the
