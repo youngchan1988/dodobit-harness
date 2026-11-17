@@ -56,12 +56,14 @@ pub fn validate_tool_order(Array[String]?) -> Result[Array[String]?, String]
 pub(all) struct AssembleContext {
   scope : @scope.ScopeKey?
   fields : Map[String, Json]
+  tool_provider : (() -> ToolProviderResult)?
 }
 pub fn AssembleContext::field(Self, String) -> Json?
 pub fn AssembleContext::for_scope(@scope.ScopeKey) -> Self
 pub fn AssembleContext::none() -> Self
 pub fn AssembleContext::string_field(Self, String) -> String?
 pub fn AssembleContext::with_field(Self, String, Json) -> Self
+pub fn AssembleContext::with_tool_provider(Self, () -> ToolProviderResult) -> Self
 
 pub(all) struct AssembledContext {
   name : String

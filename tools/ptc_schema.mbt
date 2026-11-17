@@ -86,6 +86,20 @@
 //   `Map` is a linked hash map — with one edge left over: JavaScript's
 //   `Object.keys` hoists integer-like keys ahead of the rest, which the port
 //   does not. No `run_code` result is built from such a record.
+//
+// rc.3 location (`455686626d`): upstream moved `ptc.ts` out of
+// `packages/core/tools` into `packages/core/tool-executor-ptc`, together with
+// the dispatch bridge. Verified against that new location: the flavor table
+// (`RUN_CODE_FLAVORS` with `typescript` / `python` and the
+// `function-body` TypeScript variant), the tool and `code` descriptions,
+// `RUN_CODE_CONTROLS`, the timeout/escalation control emission, and the
+// working-directory sentence are textually unchanged. What changed there is
+// runtime dependence: `controlParameters` and `resolveFlavor` now take a
+// required runtime (the executor only projects a schema with one mounted) and
+// the unknown-language guard moved to `requirePtcRuntime`. The port keeps its
+// `PtcRuntimeSeam?` form — no runtime degrades to the TypeScript flavor and the
+// static controls for catalog readers — and keeps the flavor-table rejection
+// beside the projection; both are the documented test-seam deviation above.
 
 ///|
 /// The model-facing name of the PTC mode tool.

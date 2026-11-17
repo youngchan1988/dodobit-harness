@@ -109,6 +109,46 @@
 // a `resolveWorkingDirectory` bridge option — both dispatch-bridge facts that
 // the port's `PtcDispatchSeam` documents rather than implements (see
 // `ptc_schema.mbt`'s header and `ptc_calls.mbt`).
+//
+// **0.2.1-rc.3 sync — conditional tool admission per step (`9d0c97b9d2`).**
+// `register` takes optional `ToolRegistrationOptions` (`when`), `resolve`
+// evaluates each visible registration exactly once for a step, and the returned
+// `ResolvedToolSet` governs declarations (`schemas` / `wire_schemas` /
+// `sdk_schemas`), dispatch (`execute` / `execution_mode`), and nested calls for
+// that step. A `false` condition removes the tool everywhere; a raised
+// condition fails resolution with `ToolActivationError`
+// (`TOOL_ACTIVATION_FAILED`), never as normal unavailability.
+//
+// Deviations from the TS source, all deliberate:
+//
+// - **The condition is synchronous and the context is narrower.** `when`
+//   returns `Bool raise` rather than `boolean | Promise<boolean>`; step
+//   preparation in the port has no async window. `ToolActivationContext.agent`
+//   is the agent's `ScopeKey` — the port's agent identity for every scoped
+//   registry operation — and `signal` is `@agent.CancelSignal`, the port's
+//   cooperative cancellation flag.
+// - **Registration identity is a minted integer.** TS compares object identity
+//   (`current.registrations.get(name) === view.registrations.get(name)`); a
+//   MoonBit struct value has no such identity test, so each `register` mints a
+//   registry-unique id and `ResolvedToolSet.view` compares that. Removal and
+//   same-name replacement exclude the old set's row exactly as identity
+//   comparison does. The reserved transport carries no registration, so it is
+//   admitted while the current view still presents one; a rebuilt transport
+//   within the same step is not distinguished, which TS's identity check would
+//   — no caller rebuilds the transport mid-step.
+// - **The step's admission reaches prompt assembly through a provider thunk.**
+//   TS module-augments `AssembleContext` with `toolSet`; a MoonBit struct cannot
+//   be augmented from another package. `AssembleContext.tool_provider` carries
+//   the already-filtered `ToolProviderResult`, and the provider registered in
+//   `ToolRuntime::new` prefers it, so the resolved set — not a global "current
+//   step" — decides the declared schemas.
+// - **The executor plugin layer is not ported** (see `execution.mbt`), so the
+//   post-admission fixes that live in it — accepted-batch settlement after
+//   executor unload (`e9784c073b`), service-subject retention while calls settle
+//   (`c0661b8408`), and keeping executor changes out of registry notifications
+//   (`e727a3b161`) — have no subject here. There is one execution path and one
+//   registry, so "the provider that accepted a batch is unloaded before it
+//   settles" cannot arise.
 
 ///|
 /// The `tools` service name a context provides the registry under.
@@ -332,6 +372,131 @@ pub fn tool_execution_token(raw : String) -> ToolExecutionToken {
 }
 
 ///|
+/// Inputs for a tool's step-time activation condition.
+/// Source: `contracts.ts:105-113` `ToolActivationContext` (upstream
+/// `9d0c97b9d2`).
+///
+/// The TS `agent: Agent` is the port's `@scope.ScopeKey`: every registry
+/// operation keys the agent by the scope it is mounted under
+/// (`agent-loop/tool_calls.mbt`'s `agent_scope_key`), and a resolved set
+/// compares that identity to keep admission agent-specific. `signal` narrows
+/// to `@agent.CancelSignal`, the port's cooperative cancellation flag; there is
+/// no async condition for it to interrupt (see `execution.mbt`'s file header).
+pub(all) struct ToolActivationContext {
+  /// Agent preparing the step.
+  agent : @scope.ScopeKey
+  /// Provider, model, and optional reasoning effort captured for the step.
+  model_selection : @agent.ModelSelection
+  /// Cancellation of step preparation.
+  signal : @agent.CancelSignal
+}
+
+///|
+/// Build one activation context.
+/// Source: `contracts.ts:105-113`.
+pub fn tool_activation_context(
+  agent~ : @scope.ScopeKey,
+  model_selection~ : @agent.ModelSelection,
+  signal~ : @agent.CancelSignal,
+) -> ToolActivationContext {
+  { agent, model_selection, signal, }
+}
+
+///|
+/// A tool's step-time availability condition. Upstream allows a Promise; the
+/// port is synchronous, so the condition returns its answer directly and a
+/// failure is raised rather than rejected.
+/// Source: `contracts.ts:115-124` `ToolRegistrationOptions.when`.
+pub type ToolActivationCondition = (ToolActivationContext) -> Bool raise
+
+///|
+/// Lifecycle-owned conditions for a registered tool.
+/// Source: `contracts.ts:115-124` `ToolRegistrationOptions`.
+pub(all) struct ToolRegistrationOptions {
+  /// Decide whether the step's requests may call the tool. Omission enables it.
+  when : ToolActivationCondition?
+}
+
+///|
+/// Build one registration option set.
+/// Source: `contracts.ts:115-124`.
+pub fn ToolRegistrationOptions::new(
+  when? : ToolActivationCondition,
+) -> ToolRegistrationOptions {
+  { when, }
+}
+
+///|
+/// Failure to determine a tool's step-time availability: a condition raised
+/// rather than answering. It is never normal unavailability, so it ends step
+/// preparation instead of removing the tool.
+/// Source: `contracts.ts:138-149` `ToolActivationError`.
+pub(all) suberror ToolActivationError {
+  /// `(tool name, condition failure message)`.
+  ToolActivationError(String, String)
+}
+
+///|
+/// Build one activation failure.
+/// Source: `contracts.ts:145` `constructor`.
+pub fn tool_activation_error(
+  tool_name : String,
+  cause : String,
+) -> ToolActivationError {
+  ToolActivationError(tool_name, cause)
+}
+
+///|
+/// The tool whose condition failed.
+pub fn ToolActivationError::tool_name(self : ToolActivationError) -> String {
+  match self {
+    ToolActivationError(tool_name, _) => tool_name
+  }
+}
+
+///|
+/// The underlying condition failure, rendered.
+pub fn ToolActivationError::cause(self : ToolActivationError) -> String {
+  match self {
+    ToolActivationError(_, cause) => cause
+  }
+}
+
+///|
+/// The rendered message, exactly the TS constructor's text; the cause rides
+/// beside it rather than inside it.
+/// Source: `contracts.ts:145` — `cannot resolve availability of tool "<name>"`.
+pub fn ToolActivationError::message(self : ToolActivationError) -> String {
+  "cannot resolve availability of tool \"" + self.tool_name() + "\""
+}
+
+///|
+/// Stable machine-routable code; the turn-end error code.
+/// Source: `contracts.ts:146` `TOOL_ACTIVATION_FAILED`.
+pub fn ToolActivationError::code(_self : ToolActivationError) -> String {
+  "TOOL_ACTIVATION_FAILED"
+}
+
+///|
+/// The failure's own name.
+/// Source: `contracts.ts:147` `this.name = 'ToolActivationError'`.
+pub fn ToolActivationError::name(_self : ToolActivationError) -> String {
+  "ToolActivationError"
+}
+
+///|
+/// One registered tool: its definition, its optional step condition, and the
+/// identity a resolved set compares against later views.
+/// Source: `contracts.ts:151-154` `ToolRegistration`.
+priv struct ToolRegistration {
+  definition : ToolDefinition
+  when : ToolActivationCondition?
+  /// Minted once per `register`, never reused: a resolved set compares this to
+  /// tell the same registration from a same-name replacement.
+  id : Int
+}
+
+///|
 /// Caller-supplied description of one tool call. `execute` adds the
 /// registry-owned token to form a pipeline `ToolExecution`; callers do not
 /// choose that token.
@@ -501,6 +666,10 @@ priv struct ToolView {
   /// Visible definitions after restrictions, scoped shadowing, and transport
   /// insertion.
   visible : Map[String, ToolDefinition]
+  /// The registrations behind `visible` rows. The reserved transport is
+  /// inserted without one, so its absence means "core presentation
+  /// infrastructure", not "conditional".
+  registrations : Map[String, ToolRegistration]
   /// Pre-restriction capability names used by prompt-order validation.
   known_names : Array[String]
   /// Current global names that a scoped restriction may name.
@@ -527,7 +696,7 @@ priv struct ToolView {
 /// One scope's complete tool-registry contribution.
 /// Source: `index.ts:716-757` `ToolLayer`.
 pub struct ToolLayer {
-  priv tools : @scope.NamedEntries[ToolDefinition]
+  priv tools : @scope.NamedEntries[ToolRegistration]
   priv restrictions : @scope.AnonymousEntries[CompiledToolRestriction]
   priv guards : @scope.AnonymousEntries[ToolGuard]
   /// Presentation this scope's agent declared for itself, shadowing the
@@ -755,6 +924,9 @@ priv struct RuntimeState[V] {
   mut ptc_runtime : PtcRuntimeSeam?
   /// Token identities minted so far, so `mint_token` never repeats one.
   mut next_token_id : Int
+  /// Registration identities minted so far, so a resolved set can tell a
+  /// removed registration from a same-name replacement.
+  mut next_registration_id : Int
   /// The ordered `tools/pre-execute` gate.
   /// Source: `index.ts:146`; hosted here by the registry's own typed-table
   /// pattern (see the file header).
@@ -771,6 +943,79 @@ priv struct RuntimeState[V] {
   /// Where contained listener failures are reported — the port's
   /// `ctx.logger.warn` (`index.ts:1675`). The default discards them.
   mut warning_sink : (String) -> Unit
+}
+
+///|
+/// One step's admitted registrations, also used by nested PTC calls.
+/// Source: `contracts.ts:126-136` `ResolvedToolSet`.
+///
+/// Holding the current view as a thunk rather than the runtime keeps this
+/// record independent of the host's service value type; every read re-resolves
+/// against the live layers, which is what makes restrictions and removals take
+/// effect within the step.
+pub struct ResolvedToolSet {
+  /// The requesting agent; another scope is never admitted.
+  priv agent : @scope.ScopeKey
+  /// Definitions admitted when the step resolved.
+  priv admitted : Map[String, ToolDefinition]
+  /// The registration identity behind each admitted row, where it has one.
+  priv identities : Map[String, Int]
+  /// Admission closed by `dispose`.
+  priv mut closed : Bool
+  /// Re-resolve the agent's current view for a live visibility check.
+  priv current : () -> ToolView
+}
+
+///|
+/// Close step admission permanently. After this, the set admits nothing.
+/// Source: `contracts.ts:129-131` `dispose`.
+pub fn ResolvedToolSet::dispose(self : ResolvedToolSet) -> Unit {
+  self.closed = true
+}
+
+///|
+/// Read admitted registrations that remain visible in their original scope.
+/// Source: `contracts.ts:133-136` `view`.
+///
+/// A removed or same-name-replaced registration is excluded, so a call naming
+/// it takes the historical `UNKNOWN_TOOL` path instead of running a substitute.
+pub fn ResolvedToolSet::view(
+  self : ResolvedToolSet,
+  scope? : @scope.ScopeKey,
+) -> Map[String, ToolDefinition] {
+  let visible : Map[String, ToolDefinition] = Map([])
+  let same_agent = match scope {
+    Some(scope) => scope == self.agent
+    None => false
+  }
+  if self.closed || !same_agent {
+    return visible
+  }
+  let current = (self.current)()
+  for entry in self.admitted {
+    let name = entry.0
+    // The visible row must still be the admitted registration's own: a nearer
+    // scope's same-name registration shadows it, and a removed one leaves
+    // nothing. The current view applies restrictions, so a restricted-away row
+    // is absent here and reappears when the restriction is lifted.
+    let identity = self.identities.get(name)
+    match current.registrations.get(name) {
+      Some(registration) =>
+        if identity is Some(id) &&
+          id == registration.id &&
+          current.visible.get(name) is Some(_) {
+          visible[name] = entry.1
+        }
+      None =>
+        // No registration behind the admitted row means the reserved
+        // transport, which is admitted while the current view still presents
+        // one.
+        if identity is None && current.visible.get(name) is Some(_) {
+          visible[name] = entry.1
+        }
+    }
+  }
+  visible
 }
 
 ///|
@@ -842,6 +1087,7 @@ pub fn[V] ToolRuntime::new(
       ptc_dispatch: None,
       ptc_runtime: None,
       next_token_id: 0,
+      next_registration_id: 0,
       pre_execute: ToolWaterfall::new(pre_execute_event),
       execute: ToolWaterfall::new(execute_event),
       post_execute: ToolWaterfall::new(post_execute_event),
@@ -857,8 +1103,18 @@ pub fn[V] ToolRuntime::new(
       )
   }
   let _ = prompt.tools(fn(context) {
-    let scope = context.scope
-    runtime.wire_schemas(scope?)
+    // A caller that resolved this step's tool set supplies the whole provider
+    // result through the context, so the step's admission decides the declared
+    // schemas. Upstream reaches the same place through a module-augmented
+    // `AssembleContext.toolSet` (`index.ts:915`); a MoonBit struct cannot be
+    // augmented from another package, so the port carries a provider thunk.
+    match context.tool_provider {
+      Some(provider) => provider()
+      None => {
+        let scope = context.scope
+        runtime.wire_schemas(scope?)
+      }
+    }
   })
   if runtime.default_mode != Native {
     let _ = prompt.section(runtime.collapse_section())
@@ -1243,20 +1499,21 @@ pub fn[V] ToolRuntime::present_as(
 pub fn[V] ToolRuntime::wire_schemas(
   self : ToolRuntime[V],
   scope? : @scope.ScopeKey,
+  tool_set? : ResolvedToolSet,
 ) -> @system_prompt.ToolProviderResult {
   let view = self.view(scope?)
   let mode = self.mode_for(scope?)
   if mode is Native {
     let schemas : Array[@llm.ToolSchema] = []
-    for definition in view.visible.values() {
-      schemas.push(schema_of(definition, false))
+    for definition in self.definitions(scope?, tool_set?) {
+      schemas.push(project_tool_schema(definition, false))
     }
     return @system_prompt.ToolProviderResult::new(
       schemas,
       known_names=view.known_names,
     )
   }
-  // Validate the runtime language BEFORE projecting schemas: `schema_of` reads
+  // Validate the runtime language BEFORE projecting schemas: `project_tool_schema` reads
   // run_code's language-aware description and parameters, whose own
   // flavor-table guard would otherwise surface first. This keeps the
   // renderer-table rejection the canonical assembly-time error for a language
@@ -1283,8 +1540,8 @@ pub fn[V] ToolRuntime::wire_schemas(
   // non-native projection is exactly the reserved transport — `index.ts:1033`
   // filters the visible schemas to `run_code` for every non-native mode).
   let schemas : Array[@llm.ToolSchema] = []
-  for definition in view.visible.values() {
-    let schema = schema_of(definition, false)
+  for definition in self.definitions(scope?, tool_set?) {
+    let schema = project_tool_schema(definition, false)
     if schema.name == RUN_CODE_NAME {
       schemas.push(schema)
     }
@@ -1303,6 +1560,7 @@ pub fn[V] ToolRuntime::wire_schemas(
 pub fn[V] ToolRuntime::register(
   self : ToolRuntime[V],
   definition : ToolDefinition,
+  options? : ToolRegistrationOptions,
 ) -> Result[@cordis.Disposable, String] {
   let name = definition.name
   assert_supported_json_schema(definition.output.schema) catch {
@@ -1327,8 +1585,14 @@ pub fn[V] ToolRuntime::register(
       "\" is reserved for the PTC mode presentation transport and cannot be registered or shadowed",
     )
   }
+  let when = match options {
+    Some(options) => options.when
+    None => None
+  }
+  let id = self.state.next_registration_id
+  self.state.next_registration_id = id + 1
   self.layers.effect(self.accessor, fn(layer) {
-    layer.tools.insert(name, definition)
+    layer.tools.insert(name, { definition, when, id, })
   })
 }
 
@@ -1493,7 +1757,7 @@ fn[V] ToolRuntime::view(
   let own_index = if own_present { layers.length() - 1 } else { -1 }
   // Inherited surface, nearest ancestor last: a nearer scope's same-name entry
   // shadows a farther one, and the global layer is the farthest.
-  let inherited : Map[String, ToolDefinition] = Map([])
+  let inherited : Map[String, ToolRegistration] = Map([])
   for entry in self.layers.global().tools.entries().to_array() {
     inherited[entry.0] = entry.1
   }
@@ -1506,6 +1770,7 @@ fn[V] ToolRuntime::view(
     }
   }
   let visible : Map[String, ToolDefinition] = Map([])
+  let registrations : Map[String, ToolRegistration] = Map([])
   let known_names : Array[String] = []
   let restrictable_names : Array[String] = []
   for entry in inherited {
@@ -1521,7 +1786,8 @@ fn[V] ToolRuntime::view(
       }
     }
     if admitted {
-      visible[name] = entry.1
+      visible[name] = entry.1.definition
+      registrations[name] = entry.1
     }
   }
   // The scope's own registrations last, shadowing an inherited name and
@@ -1529,7 +1795,8 @@ fn[V] ToolRuntime::view(
   if own_present {
     for entry in layers[own_index].tools.entries().to_array() {
       known_names.push(entry.0)
-      visible[entry.0] = entry.1
+      visible[entry.0] = entry.1.definition
+      registrations[entry.0] = entry.1
     }
   }
   // Presentation infrastructure is resolved last and outside capability
@@ -1547,7 +1814,13 @@ fn[V] ToolRuntime::view(
       Err(message) => transport_failure = Some(message)
     }
   }
-  { visible, known_names, restrictable_names, transport_failure, }
+  {
+    visible,
+    registrations,
+    known_names,
+    restrictable_names,
+    transport_failure,
+  }
 }
 
 ///|
@@ -1555,12 +1828,96 @@ fn[V] ToolRuntime::view(
 /// restricted-away global reads as absent). Presenters pass the calling agent
 /// so the rendered card matches the definition that actually executed.
 /// Source: `index.ts:1210` `get`.
+///
+/// With a step's admitted set the set decides; omit it only to inspect the
+/// registered definitions.
 pub fn[V] ToolRuntime::get(
   self : ToolRuntime[V],
   name : String,
   scope? : @scope.ScopeKey,
+  tool_set? : ResolvedToolSet,
 ) -> ToolDefinition? {
-  self.view(scope?).visible.get(name)
+  match tool_set {
+    Some(tool_set) => tool_set.view(scope?).get(name)
+    None => self.view(scope?).visible.get(name)
+  }
+}
+
+///|
+/// Read the visible capability definitions, limited to the step's admission
+/// when one is given.
+/// Source: `index.ts:1305-1307` `definitions`.
+pub fn[V] ToolRuntime::definitions(
+  self : ToolRuntime[V],
+  scope? : @scope.ScopeKey,
+  tool_set? : ResolvedToolSet,
+) -> Array[ToolDefinition] {
+  match tool_set {
+    Some(tool_set) => tool_set.view(scope?).values().to_array()
+    None => self.view(scope?).visible.values().to_array()
+  }
+}
+
+///|
+/// Resolve conditions once for this step without changing shared
+/// registrations. A raised condition publishes no partial selection.
+/// Source: `index.ts:264-303` `resolve` (upstream `9d0c97b9d2`).
+///
+/// Removed registrations cannot be restored by the result: admission is
+/// snapshotted here and every later read re-checks that the same registration
+/// is still visible.
+pub fn[V] ToolRuntime::resolve(
+  self : ToolRuntime[V],
+  agent : @scope.ScopeKey,
+  model_selection : @agent.ModelSelection,
+  signal? : @agent.CancelSignal,
+) -> Result[ResolvedToolSet, ToolActivationError] {
+  let signal = match signal {
+    Some(signal) => signal
+    None => @agent.CancelSignal::new()
+  }
+  let context : ToolActivationContext = { agent, model_selection, signal, }
+  let view = self.view(scope=agent)
+  let admitted : Map[String, ToolDefinition] = Map([])
+  let identities : Map[String, Int] = Map([])
+  // Snapshot the visible rows before running caller code: a condition must not
+  // mutate registrations, and the snapshot makes that contract structurally
+  // safe even if one does.
+  let rows : Array[(String, ToolDefinition)] = []
+  for entry in view.visible {
+    rows.push(entry)
+  }
+  for entry in rows {
+    let name = entry.0
+    let definition = entry.1
+    let registration = view.registrations.get(name)
+    let enabled = match registration {
+      None => true
+      Some(registration) =>
+        match registration.when {
+          None => true
+          Some(when) =>
+            when(context) catch {
+              error =>
+                return Err(tool_activation_error(name, @llm.error_chain(error)))
+            }
+        }
+    }
+    if enabled {
+      admitted[name] = definition
+      match registration {
+        Some(registration) => identities[name] = registration.id
+        None => ()
+      }
+    }
+  }
+  Ok({
+    agent,
+    admitted,
+    identities,
+    closed: false,
+    current: fn() { self.view(scope=agent) },
+  })
 }
 
 ///|
@@ -1570,13 +1927,25 @@ pub fn[V] ToolRuntime::get(
 /// the reserved `run_code` transport, while a nested sub-dispatch (a `parent`
 /// token set) may call any visible tool.
 /// Source: `index.ts:1227-1233` `resolveExecution`.
+/// With a step's admitted set the set decides; without one, a conditional
+/// registration is unavailable, so a call outside a model step cannot run a
+/// tool whose availability was never resolved.
 pub fn[V] ToolRuntime::resolve_execution(
   self : ToolRuntime[V],
   name : String,
   scope? : @scope.ScopeKey,
   nested : Bool,
+  tool_set? : ResolvedToolSet,
 ) -> ToolDefinition? {
-  let tool = self.get(name, scope?)
+  match tool_set {
+    None =>
+      match self.view(scope?).registrations.get(name) {
+        Some(registration) => if registration.when is Some(_) { return None }
+        None => ()
+      }
+    Some(_) => ()
+  }
+  let tool = self.get(name, scope?, tool_set?)
   match tool {
     None => None
     Some(tool) =>
@@ -1595,10 +1964,11 @@ pub fn[V] ToolRuntime::resolve_execution(
 pub fn[V] ToolRuntime::schemas(
   self : ToolRuntime[V],
   scope? : @scope.ScopeKey,
+  tool_set? : ResolvedToolSet,
 ) -> Array[@llm.ToolSchema] {
   let schemas : Array[@llm.ToolSchema] = []
-  for definition in self.view(scope?).visible.values() {
-    schemas.push(schema_of(definition, true))
+  for definition in self.definitions(scope?, tool_set?) {
+    schemas.push(project_tool_schema(definition, true))
   }
   schemas
 }
@@ -1609,9 +1979,10 @@ pub fn[V] ToolRuntime::schemas(
 pub fn[V] ToolRuntime::sdk_schemas(
   self : ToolRuntime[V],
   scope? : @scope.ScopeKey,
+  tool_set? : ResolvedToolSet,
 ) -> Array[ToolSdkSchema] {
   let schemas : Array[ToolSdkSchema] = []
-  for definition in self.view(scope?).visible.values() {
+  for definition in self.definitions(scope?, tool_set?) {
     if definition.name == RUN_CODE_NAME {
       continue
     }
@@ -1627,7 +1998,7 @@ pub fn[V] ToolRuntime::sdk_schemas(
           "\" output schema must be lossless JSON before SDK projection",
         )
     }
-    let schema = schema_of(definition, true)
+    let schema = project_tool_schema(definition, true)
     schemas.push({
       name: schema.name,
       description: schema.description,
@@ -1636,41 +2007,6 @@ pub fn[V] ToolRuntime::sdk_schemas(
     })
   }
   schemas
-}
-
-///|
-/// Project one definition onto the model-facing schema fields.
-/// Source: `index.ts:1288-1298` `schemaOf`. `deferLoading` is preserved on
-/// every projection (upstream 0.2.1 spreads `deferLoading === true` into the
-/// projected schema): the registry's `schemas()`, the system-prompt assembly's
-/// `wireSchemas`, and the SDK projection all read the same flag.
-fn schema_of(
-  definition : ToolDefinition,
-  detach_parameters : Bool,
-) -> @llm.ToolSchema {
-  let detached = if detach_parameters {
-    match @util.snapshot_json_value(definition.parameters) {
-      Some(detached) => Some(detached)
-      None => None
-    }
-  } else {
-    Some(definition.parameters)
-  }
-  match detached {
-    Some(parameters) =>
-      {
-        name: definition.name,
-        description: definition.description,
-        parameters,
-        defer_loading: definition.defer_loading,
-      }
-    None =>
-      abort(
-        "tool \"" +
-        definition.name +
-        "\" parameters must be lossless JSON before schema projection",
-      )
-  }
 }
 
 ///|
@@ -1685,10 +2021,11 @@ fn schema_of(
 pub fn[V] ToolRuntime::execution_mode(
   self : ToolRuntime[V],
   exec : ToolExecutionInput,
+  tool_set? : ResolvedToolSet,
 ) -> ToolExecutionMode {
   let nested = !(exec.parent is None)
   let scope = exec.agent
-  let tool = self.resolve_execution(exec.name, scope?, nested)
+  let tool = self.resolve_execution(exec.name, scope?, nested, tool_set?)
   let resolved = match tool {
     Some(tool) => tool
     None => return Exclusive

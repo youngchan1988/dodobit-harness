@@ -60,20 +60,28 @@ pub(all) struct AssembleContext {
   /// The port's extension slot — see the file header. Keys are the TS
   /// interface's added fields (`agent`, and whatever a test smuggles through).
   fields : Map[String, Json]
+  /// Step-owned tool declarations, when the caller resolved this step's tool
+  /// set. Upstream adds `toolSet?: ResolvedToolSet` to `AssembleContext` by
+  /// module augmentation (`index.ts:19-24`, `9d0c97b9d2`); the port cannot
+  /// augment a struct across packages, so the caller supplies the already
+  /// filtered provider result as a thunk instead. The tool registry's provider
+  /// prefers it over re-resolving the scope, so admission decided before
+  /// assembly governs this step's declared schemas.
+  tool_provider : (() -> ToolProviderResult)?
 }
 
 ///|
 /// A bare assembly context: no scope, no extension fields.
 /// Source: `index.ts:614` — `assemble(context: AssembleContext = {})`.
 pub fn AssembleContext::none() -> AssembleContext {
-  { scope: None, fields: Map([]), }
+  { scope: None, fields: Map([]), tool_provider: None, }
 }
 
 ///|
 /// An assembly context addressing one scope.
 /// Source: `index.ts:614` — `assemble({ scope })`.
 pub fn AssembleContext::for_scope(scope : @scope.ScopeKey) -> AssembleContext {
-  { scope: Some(scope), fields: Map([]), }
+  { scope: Some(scope), fields: Map([]), tool_provider: None, }
 }
 
 ///|
@@ -90,7 +98,17 @@ pub fn AssembleContext::with_field(
     fields[entry.0] = entry.1
   }
   fields[name] = value
-  { scope: self.scope, fields, }
+  { scope: self.scope, fields, tool_provider: self.tool_provider, }
+}
+
+///|
+/// This context with the step's tool declarations supplied by its caller.
+/// Source: `index.ts:19-24` — the augmented `toolSet` field.
+pub fn AssembleContext::with_tool_provider(
+  self : AssembleContext,
+  provider : () -> ToolProviderResult,
+) -> AssembleContext {
+  { scope: self.scope, fields: self.fields, tool_provider: Some(provider), }
 }
 
 ///|
