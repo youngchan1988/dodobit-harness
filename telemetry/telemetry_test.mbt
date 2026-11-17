@@ -200,11 +200,31 @@ test "stamps header facts and maps outcome flags to severity" {
   let _ = parent.append(@session.Extension("todo/write", user_body("seed"))) catch {
     error => abort("append rejected: " + error.message())
   }
-  let session = fixture.sessions.fork(
-    @session.Live(parent),
-    child_session_id=@session.session_id("child"),
+  // An ordinary fork no longer records `parent_session`, so the subagent-style
+  // child is created with explicit parent metadata over the same seed, the
+  // shape `telemetry.spec.ts:561` uses.
+  let inherited = match
+    @session.session_log_offset(parent.snapshot_events().length()) {
+    Ok(value) => value
+    Err(message) => abort("bad offset: " + message)
+  }
+  let session = fixture.sessions.create(
+    id=@session.session_id("child"),
+    options=@session.Created({
+      seed: Some(parent.snapshot_events()),
+      inherited_event_count: Some(inherited),
+      meta: Some({
+        cwd: Some("/proj"),
+        parent_session: Some(parent.id()),
+        created_at: None,
+        is_seeded: Some(true),
+        origin: None,
+        delegation_depth: None,
+        agent_preset: None,
+      }),
+    }),
   ) catch {
-    error => abort("fork rejected: " + error.message())
+    error => abort("create rejected: " + error.message())
   }
   // A tool result whose message flags the error is error severity; a turn
   // end with an error reason is error severity.

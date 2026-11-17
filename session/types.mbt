@@ -226,7 +226,10 @@ pub(all) struct SessionHeader {
   created_at : Int64
   /// Absolute working directory the session was created in, if any.
   cwd : String?
-  /// The session this one was forked from (seed lineage), if any.
+  /// Direct creator of a subagent Session. Ordinary forks omit this field;
+  /// historical ordinary forks may retain their source id here. Presence alone
+  /// does not classify a Session as a subagent — `origin` makes that
+  /// distinction. Source: `types.ts:107`.
   parent_session : SessionId?
   /// Whether this Session contains a fork-inherited event prefix. The exact
   /// prefix length is Session state rather than ordinary header metadata.
@@ -339,8 +342,10 @@ pub(all) enum TurnEndReason {
   /// A cancellation request interrupted the live turn.
   Aborted(TurnEndCancelCause)
   Blocked
-  /// The turn failed. The `LlmError` facts verbatim, or `UNKNOWN` flattened
-  /// from any other error.
+  /// The turn failed. The `LlmError` facts verbatim, or `{ message,
+  /// code }` flattened from any other error, where `code` is
+  /// `TOOL_ACTIVATION_FAILED` for a failed tool condition and `UNKNOWN`
+  /// otherwise.
   Error(@llm.LlmFailure)
   /// At least one step reached its output-token ceiling, even if a plugin
   /// continued the turn.
@@ -545,6 +550,13 @@ pub(all) struct StepData {
 
 ///|
 /// Payload of `system/message`. Source: `types.ts:318`.
+///
+/// The rendered system prompt on the model-visible surface. An incapable route,
+/// or a new series whose effective text differs, normalizes text to the first
+/// system node; a series start whose latest surviving node already holds the
+/// rendering leaves it in place. (The normalization itself is the system-prompt
+/// producer's, `agent-loop/runtime_context.mbt`; this doc mirrors
+/// `types.ts:325`.)
 pub(all) struct SystemMessageData {
   turn : Int
   step : Int

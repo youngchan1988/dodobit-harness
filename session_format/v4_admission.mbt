@@ -1640,16 +1640,16 @@ fn assert_released_v4_relationships_raise(
     assert_v4_message_sources_raise(event)
     let delivery_id = validate_delivery_accepted_raise(event, 4)
     match delivery_id {
-      Some(delivery_id) => {
-        let has_parent = artifact.header.parent_session is Some(_)
-        let inherited_ancestor = has_parent &&
-          event.seq < artifact.inherited_event_count
-        if !inherited_ancestor && delivery_id != artifact.header.id {
+      Some(delivery_id) =>
+        // The current generation is everything at or after the inherited cut,
+        // whether or not `parent_session` is set: an ordinary fork inherits a
+        // foreign marker without recording a parent. Source: `validation.ts:118`.
+        if event.seq >= artifact.inherited_event_count &&
+          delivery_id != artifact.header.id {
           raise Invalid(
             "current-generation delivery marker names the wrong Session",
           )
         }
-      }
       None => ()
     }
     if event.type_ == "subagent/catalog" &&
