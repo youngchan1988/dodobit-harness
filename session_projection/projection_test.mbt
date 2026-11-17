@@ -564,7 +564,7 @@ test "keeps the unit until the last registrant releases it (registry.spec.ts:467
   let first = register_unit(registry, marks_unit())
   let second = register_unit(registry, marks_unit())
   let _ = append_mark(session, ["kept"])
-  first()
+  first.dispose()
   // The regression this counts against: without last-release semantics, one
   // session ending strips the projection from every other live session,
   // because the first registrant owns the only disposer.
@@ -572,7 +572,7 @@ test "keeps the unit until the last registrant releases it (registry.spec.ts:467
     value_at(snapshot_of(registry, session).values, "test/marks"),
     marks(["kept"]),
   )
-  second()
+  second.dispose()
   assert_eq(sorted_keys(snapshot_of(registry, session).values).length(), 0)
 }
 
@@ -609,9 +609,9 @@ test "rejects a negative stateVersion at register time (registry.spec.ts:494)" {
 test "register() disposer removes the key (with its cells) and frees it for re-registration (registry.spec.ts:500)" {
   let (_ctx, registry, store) = mount()
   let session = create_session(store)
-  let dispose = register_unit(registry, marks_unit())
+  let handle = register_unit(registry, marks_unit())
   let _ = append_mark(session, ["cached"])
-  dispose()
+  handle.dispose()
   assert_eq(sorted_keys(snapshot_of(registry, session).values).length(), 0)
   install(registry, marks_unit())
   // Fresh registration rebuilds from the log, not from a stale cell.
@@ -667,7 +667,7 @@ test "keeps a yielded registration live until the composite finishes using it (r
   // its disposers in reverse order, the reader before the registration.
   let dispose = ctx.effect(fn(scope) {
     let registration = register_unit(registry, marks_unit())
-    scope.push(registration)
+    scope.push(fn() { registration.dispose() })
     scope.push(fn() {
       observed.val = Some(state_at(registry, session, "test/marks"))
     })
@@ -1253,4 +1253,258 @@ test "restore rejects a suffix that does not continue at its baseSeq (docs/subsy
     }),
     "session projection \"test/count\" cannot restore across missing seq 3",
   )
+}
+
+// ---------------------------------------------------------------------------
+// rc.3 retained readers (`registration-reader.spec.ts`).
+//
+// The port has no Promise and no asynchronous activation window, so the
+// spec's await-before-publish / unload-before-handoff cases have no
+// counterpart (see `projection.mbt`'s header); the synchronous kernel — the
+// reader a released registration retains, the original-unit rule, and single
+// reference release — is what the cases below pin.
+
+///|
+test "retained reader folds new events after release without rejoining snapshots or notifications (registration-reader.spec.ts:35)" {
+  let (_ctx, registry, store) = mount()
+  let session = create_session(store)
+  let handle = register_unit(registry, counter_unit("test/reader", 1, 1))
+  let changed : Array[String] = []
+  let _ = registry.on_changed(fn(_changed, key, _value, _seq) {
+    changed.push(key)
+  })
+  assert_eq(handle.state_of(session), jnum(0.0))
+  let _ = append_turn_start(session, 1)
+  assert_eq(handle.state_of(session), jnum(1.0))
+  assert_eq(changed.length(), 1)
+  handle.dispose()
+  let _ = append_turn_start(session, 2)
+  // The drive no longer reaches the released unit, but the reader does.
+  assert_eq(handle.state_of(session), jnum(2.0))
+  assert_eq(changed.length(), 1)
+  assert_eq(snapshot_of(registry, session).values.length(), 0)
+  assert_eq(checkpoint_of(registry, session).length(), 0)
+  // A Session the released unit never saw folds from the full log on demand.
+  let later = create_session(store)
+  let _ = append_turn_start(later, 1)
+  assert_eq(handle.state_of(later), jnum(1.0))
+}
+
+///|
+test "keeps the original unit when the same key is registered with a new stateVersion (registration-reader.spec.ts:66)" {
+  let (_ctx, registry, store) = mount()
+  let session = create_session(store)
+  let original = register_unit(registry, counter_unit("test/reader", 1, 1))
+  assert_eq(original.state_of(session), jnum(0.0))
+  original.dispose()
+  let replacement = register_unit(registry, counter_unit("test/reader", 2, 10))
+  let _ = append_turn_start(session, 1)
+  // The old handle still reads through its own unit and its own cell; the new
+  // registration starts its cell from `init` over the full log.
+  assert_eq(original.state_of(session), jnum(1.0))
+  assert_eq(replacement.state_of(session), jnum(10.0))
+  assert_eq(
+    value_at(snapshot_of(registry, session).values, "test/reader"),
+    jnum(10.0),
+  )
+}
+
+///|
+test "reads only the selected unit without materializing unrelated registrations (registration-reader.spec.ts:84)" {
+  let (_ctx, registry, store) = mount()
+  let session = create_session(store)
+  let unrelated_inits : Ref[Int] = { val: 0, }
+  let _ = register_unit(
+    registry,
+    @session_projection.ProjectionDefinition::new(
+      "test/unrelated-reader",
+      nonnegative_int_schema,
+      fn(_header, _inherited) {
+        unrelated_inits.val = unrelated_inits.val + 1
+        jnum(0.0)
+      },
+      fn(state, _event) { state },
+      state_version=1,
+    ),
+  )
+  let handle = register_unit(registry, counter_unit("test/reader", 1, 1))
+  assert_eq(handle.state_of(session), jnum(0.0))
+  assert_eq(unrelated_inits.val, 0)
+}
+
+///|
+test "releases one reference once under double disposal and owner unload (registration-reader.spec.ts:88)" {
+  let (ctx, registry, store) = mount()
+  let session = create_session(store)
+  let retained = register_unit(registry, counter_unit("test/reader", 1, 1))
+  // The second registration rides a plugin fiber, the spec's `owner`.
+  let owner_handle : Ref[@session_projection.ProjectionHandle?] = { val: None, }
+  let plugin = @cordis.Plugin::new(
+    "retained-reader-owner",
+    fn(inner, _config) {
+      match
+        @session_projection.SessionProjectionRegistry::from_context(
+          inner, unwrap_projections,
+        ) {
+        Some(scoped) =>
+          owner_handle.val = Some(
+            register_unit(scoped, counter_unit("test/reader", 1, 1)),
+          )
+        None => abort("the mounted plugin must resolve the registry")
+      }
+    },
+    inject=@cordis.Inject::Names([
+      @session_projection.session_projections_service,
+    ]),
+  )
+  let fiber = expect_fiber(ctx.registry().plugin(ctx, plugin))
+  let handle = match owner_handle.val {
+    Some(handle) => handle
+    None => abort("the owner must retain its handle")
+  }
+  let _ = append_turn_start(session, 1)
+  fiber.dispose()
+  handle.dispose()
+  handle.dispose()
+  // One of the two references is still held by `retained`.
+  assert_eq(
+    value_at(snapshot_of(registry, session).values, "test/reader"),
+    jnum(1.0),
+  )
+  assert_eq(handle.state_of(session), jnum(1.0))
+  retained.dispose()
+  assert_eq(snapshot_of(registry, session).values.length(), 0)
+}
+
+// ---------------------------------------------------------------------------
+// rc.3 Session-summary key set (`summary.spec.ts`).
+
+///|
+test "derives the summary set from the registered units and their marks (summary.spec.ts:80)" {
+  let (_ctx, registry, _store) = mount()
+  let _ = register_unit(registry, counter_unit("test/reader", 1, 1))
+  let _ = register_unit(registry, summary_excluded_unit())
+  let keys = registry.summary_keys()
+  assert_eq(sorted_strings(keys), ["test/reader"])
+  assert_false(keys.contains("test/summary-excluded"))
+  // The set is stable while the key table is unchanged.
+  assert_true(physical_equal(registry.summary_keys(), keys))
+}
+
+///|
+test "refuses a second registration of one key with a different summary membership (summary.spec.ts:97)" {
+  let (_ctx, registry, _store) = mount()
+  let _ = register_unit(registry, counter_unit("test/reader", 1, 1))
+  assert_eq(
+    rejection(fn() raise @session_projection.ProjectionError {
+      let _ = registry.register({
+        ..counter_unit("test/reader", 1, 1),
+        wire: Some(
+          @session_projection.ProjectionWire::new(
+            nonnegative_int_schema,
+            fn(state) { state },
+            summary=false,
+          ),
+        ),
+      })
+    }),
+    "session projection key \"test/reader\" is already registered with summary=true; refusing to share it with summary=false",
+  )
+}
+
+///|
+test "rebuilds the summary set only when a registration or its disposal changes the key table (summary.spec.ts:110)" {
+  let (_ctx, registry, _store) = mount()
+  let empty = registry.summary_keys()
+  assert_eq(empty.length(), 0)
+  let handle = register_unit(registry, counter_unit("test/reader", 1, 1))
+  let registered = registry.summary_keys()
+  assert_false(physical_equal(registered, empty))
+  assert_eq(sorted_strings(registered), ["test/reader"])
+  assert_true(physical_equal(registry.summary_keys(), registered))
+  handle.dispose()
+  let disposed = registry.summary_keys()
+  assert_false(physical_equal(disposed, registered))
+  assert_eq(disposed.length(), 0)
+}
+
+///|
+test "serves a summary-shaped block through the key-taking checkpoint face (summary.spec.ts:131)" {
+  let (_ctx, registry, _store) = mount()
+  let _ = register_unit(registry, marks_unit())
+  let _ = register_unit(registry, summary_excluded_unit())
+  let rows = checkpoint([
+    ("test/marks", row(1, 3, marks(["kept"]))),
+    ("test/summary-excluded", row(1, 4, jnum(7.0))),
+  ])
+  let summary = view_checkpoint_keys_of(registry, rows, registry.summary_keys())
+  assert_eq(sorted_keys(summary), ["test/marks"])
+  assert_eq(value_at(summary, "test/marks"), marks(["kept"]))
+  // Without the key subset the complete face still serves the marked key.
+  let complete = view_checkpoint_of(registry, rows)
+  assert_eq(sorted_keys(complete), ["test/marks", "test/summary-excluded"])
+  assert_eq(value_at(complete, "test/summary-excluded"), jnum(7.0))
+}
+
+///|
+test "serves cached summary cells through the key-taking cached face (summary.spec.ts:149)" {
+  let (_ctx, registry, store) = mount()
+  let _ = register_unit(registry, marks_unit())
+  let _ = register_unit(registry, summary_excluded_unit())
+  let session = create_session(store)
+  let _ = append_turn_start(session, 1)
+  let summary = cached_snapshot_keys_of(
+    registry,
+    session,
+    registry.summary_keys(),
+  )
+  assert_eq(
+    value_at(
+      match summary {
+        Some(snapshot) => snapshot.values
+        None => abort("the kept cell is materialized, so the cut exists")
+      },
+      "test/marks",
+    ),
+    marks([]),
+  )
+  let complete = match cached_snapshot_of(registry, session) {
+    Some(snapshot) => snapshot.values
+    None => abort("both cells are materialized")
+  }
+  assert_eq(sorted_keys(complete), ["test/marks", "test/summary-excluded"])
+  assert_eq(value_at(complete, "test/summary-excluded"), jnum(1.0))
+}
+
+///|
+test "reports an empty summary set while the complete face still serves the marked units (summary.spec.ts:165)" {
+  let (_ctx, registry, store) = mount()
+  let _ = register_unit(registry, summary_excluded_unit())
+  let session = create_session(store)
+  let _ = append_turn_start(session, 1)
+  assert_eq(registry.summary_keys().length(), 0)
+  // A key selection that matches nothing yields no cut, while the complete
+  // face still serves the excluded unit.
+  assert_true(
+    cached_snapshot_keys_of(registry, session, registry.summary_keys()) is None,
+  )
+  let complete = match cached_snapshot_of(registry, session) {
+    Some(snapshot) => snapshot.values
+    None => abort("the excluded cell is materialized")
+  }
+  assert_eq(sorted_keys(complete), ["test/summary-excluded"])
+  assert_eq(value_at(complete, "test/summary-excluded"), jnum(1.0))
+}
+
+///|
+test "the deprecated keyed read still materializes every unit (compatibility.spec.ts:129)" {
+  let (_ctx, registry, store) = mount()
+  let session = create_session(store)
+  let _ = register_unit(registry, marks_unit())
+  let _ = register_unit(registry, count_unit())
+  let _ = append_turn_start(session, 1)
+  // The registry-level read folds the selected key and every other unit, and
+  // produces no wire view for the host-only one.
+  assert_eq(state_at(registry, session, "test/marks"), Json::null())
+  assert_eq(state_at(registry, session, "test/count"), jnum(1.0))
 }

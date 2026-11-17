@@ -300,7 +300,7 @@ pub fn[V] WorkingDirectoryService::install(
     ) {
     Ok(dispose) => dispose
     Err(error) => {
-      dispose_projection()
+      dispose_projection.dispose()
       return Err(error)
     }
   }
@@ -366,7 +366,7 @@ pub fn[V] WorkingDirectoryService::install(
   Ok(fn() {
     let _ = dispose_guard()
     let _ = dispose_context()
-    dispose_projection()
+    dispose_projection.dispose()
     ()
   })
 }

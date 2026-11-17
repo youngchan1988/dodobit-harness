@@ -489,7 +489,7 @@ pub fn[V] install_time_context(
   )
   Ok(fn() {
     let _ = dispose_listener()
-    dispose_projection()
+    dispose_projection.dispose()
     ()
   })
 }

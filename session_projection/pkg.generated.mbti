@@ -40,6 +40,12 @@ pub(all) struct ProjectionDefinition {
 }
 pub fn ProjectionDefinition::new(String, (Json) -> Result[Unit, String], (@session.SessionHeader, @util.BrandedNumber[@session.SessionLogOffsetTag]) -> Json, (Json, @session.SessionEvent) -> Json, wire? : ProjectionWire, state_version~ : Int) -> Self
 
+pub struct ProjectionHandle {
+  // private fields
+}
+pub fn ProjectionHandle::dispose(Self) -> Unit
+pub fn ProjectionHandle::state_of(Self, @session.Session) -> Json raise ProjectionError
+
 pub(all) struct ProjectionRestore {
   snapshot : ProjectionSnapshot
   checkpoint : Map[String, ProjectionCheckpointRow]
@@ -55,8 +61,9 @@ pub fn ProjectionSnapshot::new(@session.SessionSeqCursor, Map[String, Json]) -> 
 pub(all) struct ProjectionWire {
   view_schema : (Json) -> Result[Unit, String]
   view : (Json) -> Json
+  summary : Bool
 }
-pub fn ProjectionWire::new((Json) -> Result[Unit, String], (Json) -> Json) -> Self
+pub fn ProjectionWire::new((Json) -> Result[Unit, String], (Json) -> Json, summary? : Bool) -> Self
 
 pub struct SessionProjectionRegistry[V] {
   // private fields
@@ -68,12 +75,13 @@ pub fn[V] SessionProjectionRegistry::from_context(@cordis.Context[V], (V) -> Sel
 pub fn[V] SessionProjectionRegistry::hydrate(Self[V], @session.Session, Map[String, ProjectionCheckpointRow], Array[@session.SessionEvent], @util.BrandedNumber[@session.SessionLogOffsetTag]) -> ProjectionSnapshot raise ProjectionError
 pub fn[V] SessionProjectionRegistry::new(@cordis.Context[V], @session.SessionStore) -> Self[V]
 pub fn[V] SessionProjectionRegistry::on_changed(Self[V], (@session.Session, String, Json, @util.BrandedNumber[@session.SessionSeqTag]) -> Unit) -> () -> Unit
-pub fn[V] SessionProjectionRegistry::register(Self[V], ProjectionDefinition) -> (() -> Unit) raise ProjectionError
+pub fn[V] SessionProjectionRegistry::register(Self[V], ProjectionDefinition) -> ProjectionHandle raise ProjectionError
 pub fn[V] SessionProjectionRegistry::register_service(Self[V], (Self[V]) -> V) -> Result[() -> Unit, @cordis.RegistryError]
 pub fn[V] SessionProjectionRegistry::restore(Self[V], Map[String, ProjectionCheckpointRow], Array[@session.SessionEvent], @util.BrandedNumber[@session.SessionLogOffsetTag], @session.SessionHeader, @util.BrandedNumber[@session.SessionLogOffsetTag]) -> ProjectionRestore raise ProjectionError
 pub fn[V] SessionProjectionRegistry::restore_floor(Self[V], Map[String, ProjectionCheckpointRow]) -> @util.BrandedNumber[@session.SessionLogOffsetTag]?
 pub fn[V] SessionProjectionRegistry::snapshot(Self[V], @session.Session, keys? : Array[String]) -> ProjectionSnapshot raise ProjectionError
 pub fn[V] SessionProjectionRegistry::state_of(Self[V], @session.Session, String) -> Json? raise ProjectionError
+pub fn[V] SessionProjectionRegistry::summary_keys(Self[V]) -> Array[String]
 pub fn[V] SessionProjectionRegistry::view_checkpoint(Self[V], Map[String, ProjectionCheckpointRow], keys? : Array[String]) -> Map[String, Json] raise ProjectionError
 
 // Type aliases

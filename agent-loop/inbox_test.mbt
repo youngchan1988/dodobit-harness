@@ -132,11 +132,11 @@ fn fork_session(
 
 ///|
 /// Register the inbox projection — `ctx.sessionProjections.register(
-/// inboxProjectionDefinition)` (`inbox.spec.ts:52`). The returned disposer is
-/// the spec's `unregister`.
+/// inboxProjectionDefinition)` (`inbox.spec.ts:52`). The returned handle is
+/// what the spec's `unregister` releases.
 fn register_inbox(
   projections : @session_projection.SessionProjectionRegistry[Unit],
-) -> @cordis.Disposable {
+) -> @session_projection.ProjectionHandle {
   projections.register(@agent_loop.inbox_projection_definition()) catch {
     error => abort("inbox projection registration rejected: " + error.message())
   }
@@ -476,7 +476,7 @@ test "reads the shared projection without owning its registration (inbox.spec.ts
     inbox_state_json([pending], []),
   )
 
-  unregister()
+  unregister.dispose()
   assert_eq(
     state_of(projections, session, @agent_loop.inbox_projection_key),
     None,
