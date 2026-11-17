@@ -60,6 +60,15 @@
 // - `internal/config` / `internal/update` waterfalls (`fiber.ts:642`, `:748`)
 //   are not ported: the port's `Context` carries no event bus, so config
 //   resolution and the update hook are the direct calls below.
+// - The config accessors of `e199aa1bc7` are ported as `Fiber::raw_config` /
+//   `Fiber::set_raw_config` and the public `Fiber::resolve_config`.
+//   `effectiveConfig` is `Fiber::config`, since a MoonBit private field already
+//   needs an accessor. `resolveConfig` validates only (no waterfall hooks), and
+//   `restart` / `update` need no wrapper delegation because the registry has no
+//   wrapper layer: `PluginRegistry::plugin` returns the canonical fiber itself
+//   (`f2f563c681`).
+// - `Fiber::config` starts as the raw input at mount, so it is defined before
+//   the first activation; TS's `effectiveConfig` is `undefined` until then.
 
 ///|
 /// Lifecycle state of one plugin instance.
@@ -535,10 +544,27 @@ pub fn[V] Fiber::state(self : Fiber[V]) -> FiberState {
 }
 
 ///|
-/// The validated plugin config.
+/// The validated plugin config — the port's `effectiveConfig` (`fiber.ts:655-657`),
+/// since a private field already needs an accessor.
 /// Source: `fiber.ts:190` `config`.
 pub fn[V] Fiber::config(self : Fiber[V]) -> Config {
   self.config.val
+}
+
+///|
+/// The raw config retained for the next activation, without evaluating or
+/// validating it.
+/// Source: `fiber.ts:642-644` `get rawConfig()` (`e199aa1bc7`).
+pub fn[V] Fiber::raw_config(self : Fiber[V]) -> Config {
+  self.raw_config.val
+}
+
+///|
+/// Retain raw input for the next activation without publishing it or
+/// triggering an update.
+/// Source: `fiber.ts:648-651` `set rawConfig(config)`.
+pub fn[V] Fiber::set_raw_config(self : Fiber[V], config : Config) -> Unit {
+  self.raw_config.val = config
 }
 
 ///|
@@ -780,11 +806,13 @@ fn[V] Fiber::check_impl(self : Fiber[V], name : String) -> Unit {
 }
 
 ///|
-/// Resolve and validate the raw config for this activation.
-/// Source: `fiber.ts:641-644` `_resolveConfig` — TS first runs the
-/// `internal/config` waterfall, which the port does not have, then applies the
-/// runtime's schema.
-fn[V] Fiber::resolve_config(
+/// Evaluate and validate a candidate config without publishing it.
+/// Source: `fiber.ts:653-668` `resolveConfig` (`e199aa1bc7`) — TS first runs
+/// the `internal/config` waterfall, which the port does not have, then applies
+/// the runtime's schema. Nothing is published, the raw input is not replaced
+/// and the running config is untouched; a rejected candidate reports
+/// `ConfigIssues`.
+pub fn[V] Fiber::resolve_config(
   self : Fiber[V],
   config : Config,
 ) -> Result[Config, FiberError] {

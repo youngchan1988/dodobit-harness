@@ -303,7 +303,7 @@ test "update rejects an invalid config and leaves the running plugin alone (fibe
 }
 
 ///|
-test "update validates the new config and restarts the plugin (fiber.ts:736-753)" {
+test "update validates the new config and restarts the plugin (fiber.ts:736-753, f2f563c681)" {
   let ctx : @cordis.Context[FiberService] = @cordis.Context::new()
   let accepted : Array[String] = []
   let plugin = @cordis.Plugin::new(
@@ -324,6 +324,81 @@ test "update validates the new config and restarts the plugin (fiber.ts:736-753)
   assert_eq(accepted, ["unset", "m1"])
   assert_eq(fiber.state(), @cordis.FiberState::Active)
   assert_eq(fiber.config().get("model"), Some("m1"))
+  // `update` publishes both the raw and the effective config of the one
+  // canonical fiber; the port has no registry wrapper to delegate through.
+  assert_eq(fiber.raw_config().get("model"), Some("m1"))
+  assert_eq(fiber.config().get("model"), Some("m1"))
+}
+
+///|
+test "resolve_config validates a candidate without publishing it (fiber.ts:653-668, e199aa1bc7)" {
+  let ctx : @cordis.Context[FiberService] = @cordis.Context::new()
+  let ran : Array[String] = []
+  let plugin = @cordis.Plugin::new(
+    "configurable",
+    fn(_ctx, config) {
+      match config.get("model") {
+        Some(model) => ran.push(model)
+        None => ran.push("unset")
+      }
+    },
+    validate=fn(config) {
+      match config.get("model") {
+        Some(_) => Ok(config)
+        None => Err(["model is required"])
+      }
+    },
+  )
+  let initial = @cordis.Config::of([("model", "m0")])
+  let fiber = mount_with(ctx, plugin, initial)
+  assert_eq(fiber.raw_config(), initial)
+  assert_eq(fiber.config(), initial)
+  // A valid candidate resolves but is not published, and the plugin is not
+  // re-run: raw and effective config stay the running values.
+  let candidate = @cordis.Config::of([("model", "m1")])
+  assert_eq(fiber.resolve_config(candidate), Ok(candidate))
+  assert_eq(fiber.raw_config(), initial)
+  assert_eq(fiber.config(), initial)
+  assert_eq(ran, ["m0"])
+  // An invalid candidate reports the schema issues and changes nothing.
+  assert_eq(
+    fiber.resolve_config(@cordis.Config::of([("other", "x")])),
+    Err(@cordis.FiberError::ConfigIssues(["model is required"])),
+  )
+  assert_eq(fiber.state(), @cordis.FiberState::Active)
+  assert_eq(fiber.raw_config(), initial)
+  assert_eq(fiber.config(), initial)
+  assert_eq(ran, ["m0"])
+}
+
+///|
+test "setting raw config retains input without publishing or reloading (fiber.ts:642-651)" {
+  let ctx : @cordis.Context[FiberService] = @cordis.Context::new()
+  let ran : Array[String] = []
+  let plugin = @cordis.Plugin::new(
+    "configurable",
+    fn(_ctx, config) {
+      match config.get("model") {
+        Some(model) => ran.push(model)
+        None => ran.push("unset")
+      }
+    },
+    validate=fn(config) { Ok(config) },
+  )
+  let initial = @cordis.Config::of([("model", "m0")])
+  let fiber = mount_with(ctx, plugin, initial)
+  let pending = @cordis.Config::of([("model", "m1")])
+  fiber.set_raw_config(pending)
+  // The raw input is retained, but the running plugin and its effective
+  // config are untouched until the next activation.
+  assert_eq(fiber.raw_config(), pending)
+  assert_eq(fiber.config(), initial)
+  assert_eq(ran, ["m0"])
+  assert_eq(fiber.state(), @cordis.FiberState::Active)
+  // Restarting resolves the retained raw input.
+  assert_eq(fiber.restart(), Ok(()))
+  assert_eq(fiber.config(), pending)
+  assert_eq(ran, ["m0", "m1"])
 }
 
 ///|
@@ -645,12 +720,16 @@ test "update on a waiting fiber re-resolves dependencies instead of restarting (
   let fiber = mount(ctx, plugin)
   assert_eq(fiber.state(), @cordis.FiberState::Pending)
   assert_eq(fiber.update(@cordis.Config::of([("model", "m1")])), Ok(()))
-  // Nothing loaded and nothing failed: the new config is stored for whichever
-  // activation comes next.
+  // Nothing loaded and nothing failed: the new config is retained as raw input
+  // for whichever activation comes next, while the effective config is not yet
+  // resolved (fiber.ts:762-773).
   assert_eq(fiber.state(), @cordis.FiberState::Pending)
+  assert_eq(fiber.raw_config().get("model"), Some("m1"))
+  assert_true(fiber.config().get("model") is None)
   assert_eq(seen, [])
   let _ = ctx.provide("timer", Timer(1))
   assert_eq(fiber.state(), @cordis.FiberState::Active)
+  assert_eq(fiber.config().get("model"), Some("m1"))
   assert_eq(seen, ["m1"])
 }
 

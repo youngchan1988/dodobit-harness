@@ -17,7 +17,11 @@ pub fn deep_equal_json(Json, Json) -> Bool
 
 pub fn is_absolute_path(String) -> Bool
 
+pub fn is_absolute_workspace_path(String) -> Bool
+
 pub fn is_json_value(Json) -> Bool
+
+pub fn resolve_workspace_path(String?, String) -> String
 
 pub fn snapshot_json_value(Json) -> Json?
 

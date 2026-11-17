@@ -88,7 +88,10 @@ pub fn[V] Fiber::effect(Self[V], (EffectScope) -> Unit) -> Result[() -> Unit, Fi
 pub fn[V] Fiber::error(Self[V]) -> FiberError?
 pub fn[V] Fiber::inject(Self[V]) -> Inject
 pub fn[V] Fiber::name(Self[V]) -> String
+pub fn[V] Fiber::raw_config(Self[V]) -> Config
+pub fn[V] Fiber::resolve_config(Self[V], Config) -> Result[Config, FiberError]
 pub fn[V] Fiber::restart(Self[V]) -> Result[Unit, FiberError]
+pub fn[V] Fiber::set_raw_config(Self[V], Config) -> Unit
 pub fn[V] Fiber::state(Self[V]) -> FiberState
 pub fn[V] Fiber::uid(Self[V]) -> Int?
 pub fn[V] Fiber::update(Self[V], Config) -> Result[Unit, FiberError]
