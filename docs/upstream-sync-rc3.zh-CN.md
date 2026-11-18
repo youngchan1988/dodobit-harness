@@ -112,3 +112,24 @@
   阶段 3 只改 system-prompt，阶段 7 再做消费侧适配。
 - 阶段 4/6/7 都引用 `turn-boundary` 投影，注意不要在多个阶段重复定义。
 </content>
+
+## 执行结果（2026-11-18 完成）
+
+8 个阶段全部完成并各自提交（未 push）：
+
+| 阶段 | commit | 内容 | 测试 |
+| --- | --- | --- | --- |
+| 1 | `bcf4946` | cordis 配置访问 + canonical Fiber；workspace-path 判定 | 1528/1528 |
+| 2 | `ba4fa76` | session store-owned 写入生命周期；独立 fork；v4 关系判定 | 1534/1534 |
+| 3 | `877fb5d` | system-prompt 拆分 presentation/assembly，工具声明归 provider | 1534/1534 |
+| 4 | `34cfaab` | session-projection 注册句柄、retained reader、summary 键集 | 1546/1546 |
+| 5 | `1e473ef` | tools 条件工具逐步准入；PTC schema 迁移核对 | 1553/1553 |
+| 6 | `5382595` | agent 模型选择归属 `AgentModel` 与 `modelSelection` 持久投影 | 1561/1561 |
+| 7 | `a5babe8` | agent-loop 统一初始化、条件工具接线、series-start 前缀保留 | 1565/1565 |
+| 8 | `13a35dd` | 集成收尾：零新增警告、偏差总表更新 | check 0 错误 / 706 警告（基线 709） |
+
+最终校验口径：`moon check --target wasm-gc` 0 错误；`moon test --target wasm-gc` 1565/1565；
+裸 `moon check`/`moon test` 仍因 `abi/host.mbt` 的 27 个既有 wasm FFI stub 错误失败（同步前已存在，未改动 abi）。
+`moon info` 在裸目标同样受这 27 个错误阻断，`.mbti` 由各阶段在 wasm-gc 校验下人工核对后提交。
+
+本轮新增偏差已汇总进 `docs/porting-deviations.zh-CN.md` 第五节（8 条）。
