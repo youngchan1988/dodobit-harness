@@ -757,7 +757,9 @@ fn[V] ReactLoopAgent::pre_step(
   // Every exit below either hands the set to the step (which disposes it after
   // `step/end`) or closes it here: a rejected or failed preparation opens no
   // step to own it. Source: `agent.ts:286-310`.
-  let prepared : PreparedStep = try {
+  // Any raise before the step takes ownership closes admission here.
+  errdefer tool_set.dispose()
+  let prepared : PreparedStep = {
     let assembly = match
       self.deps.system_prompt.assemble(
         context=@agent.assemble_context_for(
@@ -813,11 +815,6 @@ fn[V] ReactLoopAgent::pre_step(
           selection,
           tool_set,
         })
-    }
-  } catch {
-    error => {
-      tool_set.dispose()
-      raise error
     }
   }
   if prepared is StepReject {

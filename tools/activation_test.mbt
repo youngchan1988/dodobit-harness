@@ -30,7 +30,7 @@ fn conditional_tool(calls : Ref[Int]) -> @tools.ToolDefinition raise Error {
     present_result: None,
     finalize_content: None,
     project_content: None,
-    execute: fn(_args, _exec) -> Json raise Error {
+    execute: fn(_args, _exec) -> Json {
       calls.val = calls.val + 1
       Json::string("done")
     },
@@ -237,7 +237,7 @@ test "reports condition failures without treating them as disabled tools (activa
   let _ = expect_ok(
     runtime.register(
       conditional_tool(calls),
-      options=@tools.ToolRegistrationOptions::new(when=fn(_context) {
+      options=@tools.ToolRegistrationOptions::new(when=fn(_context) raise {
         raise Failure("credential storage unavailable")
       }),
     ),

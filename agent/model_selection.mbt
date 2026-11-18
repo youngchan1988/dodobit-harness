@@ -63,6 +63,12 @@ pub(all) struct ModelSelectionProjectionState {
 } derive(Eq, Debug)
 
 ///|
+/// Keep the derived comparisons off the type's public method surface.
+pub extend ModelSelectionProjectionState with Eq::{not_equal, equal}
+
+pub extend ModelSelectionProjectionState with @debug.Debug::{to_repr}
+
+///|
 /// Agent-owned access to the model choice for future steps.
 /// Source: `runtime-types.ts:56-74` `Model`.
 pub struct Model {

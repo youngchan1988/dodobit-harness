@@ -330,7 +330,7 @@ test "reports condition failures without admitting a partial request (tool-updat
   let _ = loop_ok(
     harness.tools.register(
       definition,
-      options=@tools.ToolRegistrationOptions::new(when=fn(_context) {
+      options=@tools.ToolRegistrationOptions::new(when=fn(_context) raise {
         raise Failure("credential storage unavailable")
       }),
     ),
