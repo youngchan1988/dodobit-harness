@@ -50,15 +50,16 @@ test "owns the inbox projection until AgentLoop unloads (scope-lifecycle.spec.ts
   let harness = loop_harness()
   let agent = loop_create(harness, "projection-owned", options=mock_options())
   let session = agent.session()
-  assert_true(
-    harness.projections.state_of(session, @agent_loop.inbox_projection_key)
-    is Some(_),
-  )
+  let carries_inbox = fn() {
+    let snapshot = harness.projections.snapshot(session) catch {
+      @session_projection.Rejected(message) =>
+        abort("snapshot rejected: " + message)
+    }
+    snapshot.values.get(@agent_loop.inbox_projection_key) is Some(_)
+  }
+  assert_true(carries_inbox())
   harness.ctx.dispose()
-  assert_true(
-    harness.projections.state_of(session, @agent_loop.inbox_projection_key)
-    is None,
-  )
+  assert_false(carries_inbox())
 }
 
 ///|
@@ -159,17 +160,25 @@ test "an AgentLoop unload retires every live programmatic agent (scope-lifecycle
 }
 
 ///|
-/// Source: `scope-lifecycle.spec.ts:363` — "keeps both objects unpublished until
-/// async setup completes, then announces in order". A synchronous setup runs
-/// before the announcement, so what it registers is visible to the first
-/// creation listener.
-test "setup runs before the creation announcement (scope-lifecycle.spec.ts:363)" {
+/// Source: `resume.spec.ts:656` — "resume announces the Session before setup
+/// and the composed Agent afterward" (`bf4ab8be26`). Setup therefore runs with
+/// the store-owned write gate open, while the Agent is still unpublished.
+test "announces the Session before setup and the agent after (resume.spec.ts:656)" {
   let harness = loop_harness()
   let order : Array[String] = []
+  let session_id = loop_agent_id("setup-order")
+  let session_live : Ref[Bool] = { val: false, }
+  let agent_published : Ref[Bool] = { val: false, }
+  let append_refusal : Ref[String?] = { val: None, }
+  let _ = harness.sessions.on_created(fn(session) {
+    if session.id() == session_id {
+      order.push("session/created")
+    }
+  })
   let _ = harness.agents.on_serial(
     fn(_agent, event) {
       match event {
-        @agent.Created(_) => order.push("announce")
+        @agent.Created(_) => order.push("agent/created")
         @agent.TurnStopping(_, _) => ()
       }
       Ok(())
@@ -177,16 +186,35 @@ test "setup runs before the creation announcement (scope-lifecycle.spec.ts:363)"
     harness.ctx,
   )
   let _ = harness.agents.create(@agent.CreateAgentOptions::{
-    session_id: loop_agent_id("setup-first"),
+    session_id,
     parent_agent: None,
     meta: None,
     inherited_event_count: None,
     seed: None,
     agent_options: Some(mock_options()),
-    setup: Some(fn(_ctx, _agent) {
+    setup: Some(fn(_ctx, agent) {
       order.push("setup")
-      Ok(None)
+      // The Session is announced and writable; the Agent is not published.
+      session_live.val = harness.sessions.get(session_id) is Some(_)
+      agent_published.val = harness.agents.get(session_id) is Some(_)
+      append_refusal.val = try {
+        agent.inbox().append(@session.NextStep, user_message("setup context"))
+        None
+      } catch {
+        error => Some(@llm.error_chain(error))
+      }
+      Ok(
+        Some(
+          @agent.AgentSetupCommit::new(commit=fn() {
+            order.push("commit")
+            Ok(())
+          }),
+        ),
+      )
     }),
   })
-  assert_eq(order, ["setup", "announce"])
+  assert_eq(order, ["session/created", "setup", "commit", "agent/created"])
+  assert_true(session_live.val)
+  assert_false(agent_published.val)
+  assert_eq(append_refusal.val, None)
 }

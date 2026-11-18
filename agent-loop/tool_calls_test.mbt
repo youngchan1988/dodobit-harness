@@ -121,6 +121,8 @@ struct BatchHarness {
   agents : @agent.AgentRegistry[LoopService]
   session : @session.Session
   agent : @agent.Agent[LoopService]
+  /// The scope the step's tool admission resolves for.
+  scope_key : @scope.ScopeKey
 }
 
 ///|
@@ -145,8 +147,12 @@ fn batch_harness(config? : @tools.ToolConfig) -> BatchHarness raise {
   let id = @session.session_id("tool-calls")
   let session = store.create(id~)
   let agents = @agent.AgentRegistry::new(ctx)
-  let agent = @agent.Agent::new(id~, session~, ctx~)
-  { tools, agents, session, agent, }
+  // A step's admission is resolved for the agent's scope, so the harness agent
+  // is mounted under one, as the loop always mounts its own agents.
+  let scoped = batch_ok(@scope.create_scope(ctx, @scope.ScopeKey::new()))
+  let scope_key = @scope.scope_of(scoped.ctx()).unwrap()
+  let agent = @agent.Agent::new(id~, session~, ctx=scoped.ctx())
+  { tools, agents, session, agent, scope_key, }
 }
 
 ///|
@@ -234,8 +240,20 @@ fn run_batch(
   accept : (@llm.Message) -> Unit raise,
 ) -> @agent_loop.ToolCallOutcome raise Error {
   let deps = batch_deps(harness)
+  // The step resolves its admission once; the batch dispatches through it.
+  let tool_set = batch_ok(
+    harness.tools.resolve(
+      harness.scope_key,
+      @agent.ModelSelection::{
+        provider: "mock",
+        model: "mock",
+        reasoning_effort: None,
+      },
+      signal~,
+    ),
+  )
   harness.agents.with_initiator(harness.agent, fn() raise {
-    @agent_loop.execute_tool_calls(deps, 1, 1, calls, signal, accept)
+    @agent_loop.execute_tool_calls(deps, 1, 1, calls, signal, accept, tool_set~)
   })
 }
 

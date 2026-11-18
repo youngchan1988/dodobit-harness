@@ -239,8 +239,12 @@ pub(all) struct LoopDeps[V] {
   agents : @agent.AgentRegistry[V]
   /// The system-prompt assembly service.
   system_prompt : @system_prompt.SystemPrompt[V]
-  /// The projection registry holding the inbox and turn-boundary cells.
-  projections : @session_projection.SessionProjectionRegistry[V]
+  /// Read this driver's session inbox cell through the registration the host
+  /// retained for it. Source: `agent.ts:112` `readInbox`, reached through the
+  /// `inboxProjectionHandle` `index.ts:337` keeps; carried here rather than as
+  /// a constructor argument because this port narrows host services into
+  /// `LoopDeps` (see `tool_calls.mbt`'s header for the same substitution).
+  read_inbox : () -> Json raise
   /// The store whose event feed the runtime-context projection follows.
   store : @session.SessionStore
   /// The tool registry the scheduler runs calls through.
@@ -314,6 +318,9 @@ priv struct EnteredStep {
   /// The step's captured route; every attempt of this step uses it.
   /// Source: `agent.ts:55-59` `selection`.
   selection : @agent.ModelSelection
+  /// Admission shared by this step's declarations and dispatch; the turn
+  /// disposes it after `step/end`. Source: `agent.ts:65-66` `toolSet`.
+  tool_set : @tools.ResolvedToolSet
 }
 
 ///|
@@ -389,7 +396,10 @@ pub fn[V] ReactLoopAgent::new(
 ) -> ReactLoopAgent[V] raise {
   let ids = ids.unwrap_or(message_id_source(prefix="loop"))
   let session = handle.session()
-  let last_turn = match deps.projections.state_of(session, "turnBoundary") {
+  // The Agent service owns the turn-boundary registration, so the driver reads
+  // it through that service rather than re-registering the key. Source:
+  // `agent.ts:108` `loopCtx.agents.turnBoundaryOf(session).lastTurn`.
+  let last_turn = match deps.agents.turn_boundary_of(session) {
     Some(state) => turn_boundary_last_turn(state)
     None => 0
   }
@@ -495,7 +505,7 @@ fn[V] ReactLoopAgent::set_phase(
 ///|
 /// The driver-owned inbox over this session's durable projection.
 fn[V] ReactLoopAgent::inbox(self : ReactLoopAgent[V]) -> ReactLoopInbox[V] {
-  ReactLoopInbox::new(self.deps.projections, self.dispatch, self.session())
+  ReactLoopInbox::new(self.deps.read_inbox, self.session(), self.dispatch)
 }
 
 ///|
@@ -725,59 +735,95 @@ fn[V] ReactLoopAgent::pre_step(
         "NO_ROUTE",
       )
   }
-  let assembly = match
-    self.deps.system_prompt.assemble(
-      context=@agent.assemble_context_for(
-        self.handle,
-        signal~,
-        model_selection=selection,
-      ),
-    ) {
-    Ok(assembly) => assembly
-    Err(message) => raise @llm.harness_error(message, "ASSEMBLY_FAILED")
+  // Admission for this step, resolved BEFORE assembly so the same set decides
+  // the declared schemas and every dispatch the step's batch runs. A raised
+  // condition ends preparation as a `ToolActivationError` and never as normal
+  // unavailability. Source: `agent.ts:285` `loopCtx.tools.resolve(...)`.
+  let agent_scope = match agent_scope_key(self.handle) {
+    Some(key) => key
+    None => abort("pre-step outside an agent scope")
   }
-  signal_check(signal)
-  let sections = match @system_prompt.render_context_sections(assembly) {
-    Ok(sections) => sections
-    Err(message) => raise @llm.harness_error(message, "ASSEMBLY_FAILED")
+  let tool_set = match
+    self.deps.tools.resolve(agent_scope, selection, signal~) {
+    Ok(tool_set) => tool_set
+    Err(error) =>
+      raise @llm.harness_error(
+        @tools.ToolActivationError::message(error) +
+        ": " +
+        @tools.ToolActivationError::cause(error),
+        @tools.ToolActivationError::code(error),
+      )
   }
-  let context = self.runtime_context.project(
-    @system_prompt.join_context_sections(sections),
-    sections,
-  )
-  let payload : @agent.PreStepPayload = {
-    turn,
-    step,
-    messages: claimed,
-    signal,
-    model_selection: selection,
-  }
-  let decision = match
-    self.dispatch.waterfall_pre_step(payload, fn() {
-      let admitted = match context {
-        Some(message) => {
-          let with_context = claimed.copy()
-          with_context.push(message)
-          with_context
+  // Every exit below either hands the set to the step (which disposes it after
+  // `step/end`) or closes it here: a rejected or failed preparation opens no
+  // step to own it. Source: `agent.ts:286-310`.
+  let prepared : PreparedStep = try {
+    let assembly = match
+      self.deps.system_prompt.assemble(
+        context=@agent.assemble_context_for(
+          self.handle,
+          signal~,
+          model_selection=selection,
+        ).with_tool_provider(fn() {
+          self.deps.tools.wire_schemas(scope=agent_scope, tool_set~)
+        }),
+      ) {
+      Ok(assembly) => assembly
+      Err(message) => raise @llm.harness_error(message, "ASSEMBLY_FAILED")
+    }
+    signal_check(signal)
+    let sections = match @system_prompt.render_context_sections(assembly) {
+      Ok(sections) => sections
+      Err(message) => raise @llm.harness_error(message, "ASSEMBLY_FAILED")
+    }
+    let context = self.runtime_context.project(
+      @system_prompt.join_context_sections(sections),
+      sections,
+    )
+    let payload : @agent.PreStepPayload = {
+      turn,
+      step,
+      messages: claimed,
+      signal,
+      model_selection: selection,
+    }
+    let decision = match
+      self.dispatch.waterfall_pre_step(payload, fn() {
+        let admitted = match context {
+          Some(message) => {
+            let with_context = claimed.copy()
+            with_context.push(message)
+            with_context
+          }
+          None => claimed
         }
-        None => claimed
-      }
-      @agent.Enter({ messages: admitted, starts_request_series: false, })
-    }) {
-    Ok(decision) => decision
-    Err(message) => raise @llm.harness_error(message, "PRE_STEP_FAILED")
+        @agent.Enter({ messages: admitted, starts_request_series: false, })
+      }) {
+      Ok(decision) => decision
+      Err(message) => raise @llm.harness_error(message, "PRE_STEP_FAILED")
+    }
+    signal_check(signal)
+    match decision {
+      Reject => StepReject
+      Enter(entered) =>
+        StepEnter({
+          messages: entered.messages,
+          starts_request_series: entered.starts_request_series,
+          assembly,
+          selection,
+          tool_set,
+        })
+    }
+  } catch {
+    error => {
+      tool_set.dispose()
+      raise error
+    }
   }
-  signal_check(signal)
-  match decision {
-    Reject => StepReject
-    Enter(entered) =>
-      StepEnter({
-        messages: entered.messages,
-        starts_request_series: entered.starts_request_series,
-        assembly,
-        selection,
-      })
+  if prepared is StepReject {
+    tool_set.dispose()
   }
+  prepared
 }
 
 ///|
@@ -799,8 +845,13 @@ fn[V] ReactLoopAgent::tools_changed(
 
 ///|
 /// Turn one raised failure into the turn ending the log records.
-/// Source: `:328-335` — an `LlmError` keeps its facts, anything else flattens
-/// to `errorChain` text under the `UNKNOWN` code.
+/// Source: `:328-335` — an `LlmError` keeps its facts, a tool activation
+/// failure keeps its `TOOL_ACTIVATION_FAILED` code, anything else flattens to
+/// `errorChain` text under the `UNKNOWN` code.
+///
+/// `pre_step` raises the activation failure as a `HarnessError` carrying that
+/// code (its own suberror has no chain carrier here), so the `HarnessError` arm
+/// below is the one that preserves it.
 fn turn_end_for(error : Error) -> @session.TurnEndReason {
   match error {
     LoopLlmError::CallFailure(failure) => @session.Error(failure)
@@ -969,11 +1020,13 @@ fn[V] ReactLoopAgent::drive_turn(
       StepEnter(entered) =>
         if turn_ends is Some(_) && entered.messages.length() == 0 {
           // A later boundary that produced no input closes the turn.
+          entered.tool_set.dispose()
         } else if self.phase.val.step == 0 && entered.messages.length() == 0 {
           // A removed waking message or an enter decision rewritten to empty
           // still owns the initial turn boundary, but it spends no model call.
           // `:298-301` returns from `turn()` itself here, so this is the second
           // short-circuit, not an ending that falls through to `:345`.
+          entered.tool_set.dispose()
           return EmptyInitialDecision
         } else {
           signal_check(signal)
@@ -1031,6 +1084,9 @@ fn[V] ReactLoopAgent::drive_turn(
           }
           observing.val = false
           let _ = self.session().append(StepEnd({ turn, step, }))
+          // Admission closes once the step's tool batch has settled.
+          // Source: `agent.ts:384-387` — the `finally` around the open step.
+          entered.tool_set.dispose()
           let step_end = match stepped {
             Ok(end) => end
             Err(error) => raise error
@@ -1236,6 +1292,7 @@ fn[V] ReactLoopAgent::step(
                 context,
               ])
             },
+            tool_set=entered.tool_set,
             ids=self.ids,
           )
           ending = Some(if result.concluded { Completed } else { Continuing })

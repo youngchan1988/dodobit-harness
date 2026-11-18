@@ -59,6 +59,17 @@
 // undo. Binding the facet to the record is the `AgentLoop` service's
 // constructor work (stage 12 of this chain), which must widen the record's
 // eight function types; the delivery note records this as a known limitation.
+//
+// **The state is read through a construction-time reader.** rc.3
+// (`5ecf33aab1`) replaces the registry read with
+// `constructor(readState: () => InboxState, session, dispatch)`; the port takes
+// the same reader as `read_state : () -> Json raise`, supplied by the caller
+// from a retained `ProjectionHandle`. Two consequences follow: the reader is
+// the only way this facade observes pending input, and the old
+// "projection registration is not active" refusal is GONE — a retained handle
+// keeps folding through its original registration after release
+// (`session_projection/projection.mbt` `ProjectionHandle`), so a released key
+// still reads. What can still refuse is the fold latch below.
 
 ///|
 /// The projection key the inbox registers under. Source: `:28` `key`.
@@ -372,34 +383,30 @@ pub fn inbox_fold_failure_of(state : Json) -> String? {
 /// Driver-owned durable Inbox implementation used by ReactLoopAgent and
 /// focused provider tests. Source: `:74-243` `ReactLoopInbox`.
 pub struct ReactLoopInbox[V] {
-  priv projections : @session_projection.SessionProjectionRegistry[V]
+  /// The caller-owned reader for this session's live inbox cell.
+  priv read_state : () -> Json raise
   priv dispatch : @agent.AgentEventDispatch[V]
   priv session : @session.Session
 }
 
 ///|
-/// Bind one facade to the registry that holds the projection and the session
-/// whose durable events store pending input.
+/// Bind one facade to the reader that yields this session's inbox state, the
+/// session whose durable events store pending input, and the dispatch that
+/// publishes its lifecycle notifications.
+/// Source: `:74-81` — `constructor(readState, session, dispatch)`.
 pub fn[V] ReactLoopInbox::new(
-  projections : @session_projection.SessionProjectionRegistry[V],
-  dispatch : @agent.AgentEventDispatch[V],
+  read_state : () -> Json raise,
   session : @session.Session,
+  dispatch : @agent.AgentEventDispatch[V],
 ) -> ReactLoopInbox[V] {
-  { projections, dispatch, session, }
+  { read_state, session, dispatch, }
 }
 
 ///|
 /// Read the current durable projection state, or report why it cannot be read.
-/// Source: `:186-195` `current`.
+/// Source: `:186-195` `current`, narrowed to the reader and the fold latch.
 fn[V] ReactLoopInbox::current(self : ReactLoopInbox[V]) -> InboxFold raise {
-  let state = self.projections.state_of(self.session, inbox_projection_key)
-  let state = match state {
-    None =>
-      raise @session_projection.ProjectionError::Rejected(
-        "agent \{quoted(self.session.id().value)} cannot read inbox state: its projection registration is not active",
-      )
-    Some(state) => state
-  }
+  let state = (self.read_state)()
   match inbox_fold_failure(state) {
     Some(failure) =>
       raise @session_projection.ProjectionError::Rejected(

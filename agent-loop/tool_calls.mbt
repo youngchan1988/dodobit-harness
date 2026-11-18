@@ -56,6 +56,13 @@
 // that a raising `execute` propagates to the turn boundary unchanged, which
 // `agent.mbt`'s error containment covers.
 //
+// **The step's admission is an argument, not a scheduler field.** rc.3 hands
+// `tools.execute` the step's `toolSet` together with the calls
+// (`agent.ts:583-586`, `9d0c97b9d2`); the port's scheduler takes it as
+// `tool_set` and threads it to `execution_mode` and `execute`, so the same set
+// that decided the step's declarations also decides classification and
+// dispatch. A tool the set withheld answers `UNKNOWN_TOOL` on both.
+//
 // **`ctx` is resolved into its two services by the caller.** `:68` and
 // `:131` reach `ctx.agents` and `ctx.tools` through Cordis's service proxies.
 // The port's `Context[V]` needs a host-supplied narrowing resolver at each
@@ -155,9 +162,13 @@ fn[V] agent_scope_key(agent : @agent.Agent[V]) -> @scope.ScopeKey? {
 /// - `signal` — the cooperative cancellation flag shared by the step.
 /// - `accept_context` — accepts committed result context for the next step
 ///   boundary.
+/// - `tool_set` — the owning step's admission; every call is classified and
+///   dispatched through it, so a tool the step's conditions withheld answers
+///   `UNKNOWN_TOOL` instead of running.
 /// - `ids` — message-id source for the appended result messages.
 ///
-/// Source: `:60-102` `executeToolCalls`.
+/// Source: `:60-102` `executeToolCalls` as `tools.execute({ calls, …, toolSet })`
+/// (`agent.ts:583-586`, rc.3 `9d0c97b9d2`).
 pub fn[V] execute_tool_calls(
   deps : ToolLoopDeps[V],
   turn : Int,
@@ -165,6 +176,7 @@ pub fn[V] execute_tool_calls(
   tool_calls : Array[@llm.ToolCallBlock],
   signal : @agent.CancelSignal,
   accept_context : (@llm.Message) -> Unit raise,
+  tool_set~ : @tools.ResolvedToolSet,
   ids? : MessageIdSource,
 ) -> ToolCallOutcome raise {
   let agent = deps.agents.require_initiator()
@@ -189,14 +201,14 @@ pub fn[V] execute_tool_calls(
     // Commit before classifying again so registry changes affect unstarted
     // calls. Source: `:86` — the comment on the same statement.
     let first = planned[next]
-    let mode = deps.tools.execution_mode(first.exec).kind()
+    let mode = deps.tools.execution_mode(first.exec, tool_set~).kind()
     let group = if mode == "parallel" {
       planned[next:].to_owned()
     } else {
       [first]
     }
     let outcome = run_group(
-      deps, session, ids, turn, step, group, mode, signal, accept_context,
+      deps, session, ids, turn, step, group, mode, signal, accept_context, tool_set,
     )
     next = next + outcome.consumed
     concluded = concluded || outcome.concluded
@@ -228,6 +240,7 @@ fn[V] run_group(
   mode : String,
   signal : @agent.CancelSignal,
   accept_context : (@llm.Message) -> Unit raise,
+  tool_set : @tools.ResolvedToolSet,
 ) -> GroupOutcome raise {
   let mut started = 0
   let mut committed = 0
@@ -240,12 +253,12 @@ fn[V] run_group(
     // previous call committed can turn the rest of the pool into a barrier.
     if index > 0 &&
       mode == "parallel" &&
-      deps.tools.execution_mode(call.exec).kind() != "parallel" {
+      deps.tools.execution_mode(call.exec, tool_set~).kind() != "parallel" {
       break
     }
     let call_seq = append_tool_call(session, turn, step, call.block)
     started = started + 1
-    let result = deps.tools.execute(call.exec)
+    let result = deps.tools.execute(call.exec, tool_set~)
     append_tool_result(session, ids, turn, step, call.block, result, call_seq)
     for context in result.additional_contexts().unwrap_or([]) {
       accept_context(context)

@@ -27,6 +27,8 @@ pub fn assert_agent_options(@agent.AgentOptions) -> Result[Unit, String]
 
 pub fn check_loop_request(@session.Session, LoopRequest) -> Result[Unit, String] raise
 
+pub fn clear_live_attempt() -> Unit
+
 pub let cleared_runtime_context : String
 
 pub let configured_agent_identities_key : String
@@ -41,7 +43,7 @@ pub fn content_blocks_to_json_list(Array[@llm.ContentBlock]) -> Array[Json]
 
 pub let default_max_parallel_tool_calls : Int
 
-pub fn[V] execute_tool_calls(ToolLoopDeps[V], Int, Int, Array[@llm.ToolCallBlock], @agent.CancelSignal, (@llm.Message) -> Unit raise, ids? : () -> @util.Branded[@llm.MessageIdTag]) -> ToolCallOutcome raise
+pub fn[V] execute_tool_calls(ToolLoopDeps[V], Int, Int, Array[@llm.ToolCallBlock], @agent.CancelSignal, (@llm.Message) -> Unit raise, tool_set~ : @tools.ResolvedToolSet, ids? : () -> @util.Branded[@llm.MessageIdTag]) -> ToolCallOutcome raise
 
 pub fn file_attachment_from_json(Json) -> @llm.FileAttachmentRef?
 
@@ -61,6 +63,10 @@ pub let inbox_state_version : Int
 
 pub fn is_runtime_context_message(@llm.Message) -> Bool
 
+pub fn live_attempt_fed() -> Int
+
+pub fn live_attempt_push(@llm.StreamChunk) -> Bool
+
 pub fn message_from_json(Json) -> @llm.Message?
 
 pub fn message_id_source(prefix? : String) -> () -> @util.Branded[@llm.MessageIdTag]
@@ -74,6 +80,8 @@ pub fn message_to_json(@llm.Message) -> Json
 pub fn messages_from_json(Array[Json]) -> Array[@llm.Message]?
 
 pub fn messages_to_json(Array[@llm.Message]) -> Array[Json]
+
+pub fn register_live_attempt(AssistantStreamAttempt) -> Unit
 
 pub fn request_proposal(@session.EpochHeader) -> @llm.LlmCallConfig
 
@@ -178,6 +186,7 @@ pub fn AssistantStreamAttempt::push(Self, @llm.StreamChunk) -> Unit
 pub fn AssistantStreamAttempt::replay_state(Self) -> @llm.ReplayEnvelope?
 pub fn AssistantStreamAttempt::settle(Self, @agent.CommittedEventType, () -> @util.BrandedNumber[@session.SessionSeqTag] raise) -> Unit raise
 pub fn AssistantStreamAttempt::start(Self) -> Unit
+pub fn AssistantStreamAttempt::started(Self) -> Bool
 pub fn AssistantStreamAttempt::step(Self) -> Int
 pub fn AssistantStreamAttempt::stream(Self) -> Array[@llm.AssistantStreamRecord]
 pub fn AssistantStreamAttempt::turn(Self) -> Int
@@ -220,7 +229,7 @@ pub(all) struct LoopDeps[V] {
   llm : LlmSeam
   agents : @agent.AgentRegistry[V]
   system_prompt : @system-prompt.SystemPrompt[V]
-  projections : @session_projection.SessionProjectionRegistry[V]
+  read_inbox : () -> Json raise
   store : @session.SessionStore
   tools : @tools.ToolRuntime[V]
   max_parallel_tool_calls : Int
@@ -243,7 +252,8 @@ pub struct PreparedAgent[V] {
   agent : @agent.Agent[V]
   machine : ReactLoopAgent[V]
   run_maintenance : ((@agent.CancelSignal) -> Unit raise) -> Unit raise
-  publish : (@agent.SessionStartSource) -> @agent.AgentHandle[V] raise
+  publish_session : () -> Unit raise
+  publish_agent : (@agent.SessionStartSource) -> @agent.AgentHandle[V] raise
   dispose : () -> Unit
 }
 
@@ -279,7 +289,7 @@ pub fn[V] ReactLoopInbox::append(Self[V], @session.InboxTarget, @llm.Message) ->
 pub fn[V] ReactLoopInbox::claim(Self[V], @session.InboxTarget, Int) -> Array[@llm.Message] raise
 pub fn[V] ReactLoopInbox::clear(Self[V]) -> Unit raise
 pub fn[V] ReactLoopInbox::has_pending(Self[V]) -> Bool raise
-pub fn[V] ReactLoopInbox::new(@session_projection.SessionProjectionRegistry[V], @agent.AgentEventDispatch[V], @session.Session) -> Self[V]
+pub fn[V] ReactLoopInbox::new(() -> Json raise, @session.Session, @agent.AgentEventDispatch[V]) -> Self[V]
 pub fn[V] ReactLoopInbox::next_step(Self[V]) -> Array[@llm.Message] raise
 pub fn[V] ReactLoopInbox::next_turn(Self[V]) -> Array[@llm.Message] raise
 pub fn[V] ReactLoopInbox::prepend(Self[V], @session.InboxTarget, @llm.Message) -> Unit raise

@@ -507,10 +507,113 @@ test "config-driven resumeSessionId continues a persisted session (config-sessio
     persistence=backend.backend(),
   )
   assert_true(harness.agents.get(id) is Some(_))
-  // The resumed session carries the stored prefix plus the seed-end marker.
+  // The resumed session carries the stored prefix, the seed-end marker, and the
+  // configured route its setup recorded (`index.ts:373`).
   assert_eq(event_types(loop_session_value(harness, id)), [
-    "turn/start", "turn/end", "session/end-seed",
+    "turn/start", "turn/end", "session/end-seed", "model/selection",
   ])
+  assert_eq(
+    harness.agents.get(id).unwrap().model().current(),
+    Some(@agent.ModelSelection::{
+      provider: "mock",
+      model: "mock",
+      reasoning_effort: None,
+    }),
+  )
+  // The setup suffix is stored exactly once through the write handle, which the
+  // seam has no live listener for (`loop.mbt` file header).
+  assert_eq(backend.events(id.value).map(fn(event) { event.event_type() }), [
+    "turn/start", "turn/end", "session/end-seed", "model/selection",
+  ])
+}
+
+///|
+/// Source: `index.ts:373-382` `applyConfiguredRoute` — a configured route with
+/// no effort inherits the effort an earlier selection on the same route
+/// carried, so resuming does not silently drop it.
+test "a configured resume inherits the effort of the same route's earlier selection (index.ts:373)" {
+  let backend = FakePersistence::new()
+  let id = loop_agent_id("cfg-effort")
+  let scratch = @session.SessionStore::new()
+  let stored = scratch.create(id~)
+  let _ = stored.append(@session.TurnStart({ turn: 1, }))
+  let _ = stored.append(
+    @session.TurnEnd({ turn: 1, reason: @session.Completed, }),
+  )
+  let _ = stored.append(
+    @session.Extension(
+      "model/selection",
+      @agent.model_selection_to_json({
+        provider: "mock",
+        model: "mock",
+        reasoning_effort: Some(@llm.reasoning_effort_id("high")),
+      }),
+    ),
+  )
+  backend.seed(
+    id,
+    stored.header,
+    @session.session_log_offset(0).unwrap(),
+    stored.snapshot_events(),
+  )
+  let harness = loop_harness(
+    config={
+      max_parallel_tool_calls: None,
+      agents: [
+        @agent_loop.ConfiguredAgent::new(
+          id="cfg",
+          resume_session_id=id,
+          options=mock_options(),
+        ),
+      ],
+    },
+    persistence=backend.backend(),
+  )
+  assert_eq(
+    harness.agents.get(id).unwrap().model().current(),
+    Some(@agent.ModelSelection::{
+      provider: "mock",
+      model: "mock",
+      reasoning_effort: Some(@llm.reasoning_effort_id("high")),
+    }),
+  )
+}
+
+///|
+/// Source: `resume.spec.ts:303` — "stores setup events exactly once after
+/// Session creation completes". Setup appends through the live event feed the
+/// announcement opened, and the loop stores that suffix once.
+test "stores setup events exactly once after Session creation completes (resume.spec.ts:303)" {
+  let backend = FakePersistence::new()
+  let harness = loop_harness(persistence=backend.backend())
+  let session_id = loop_agent_id("setup-event-feed")
+  let pending = user_message("setup context")
+  let setup_refusal : Ref[String?] = { val: None, }
+  let handle = harness.agents.create(@agent.CreateAgentOptions::{
+    session_id,
+    parent_agent: None,
+    meta: None,
+    inherited_event_count: None,
+    seed: None,
+    agent_options: Some(mock_options()),
+    setup: Some(fn(_ctx, agent) {
+      setup_refusal.val = try {
+        agent.inbox().append(@session.NextStep, pending)
+        None
+      } catch {
+        error => Some(@llm.error_chain(error))
+      }
+      Ok(None)
+    }),
+  })
+  assert_eq(setup_refusal.val, None)
+  assert_eq(handle.agent().inbox().next_step(), [pending])
+  let live = loop_session_value(harness, session_id)
+  assert_eq(event_types(live), ["agent/inbox/spliced"])
+  assert_eq(
+    backend.events(session_id.value).map(fn(event) { event.event_type() }),
+    ["agent/inbox/spliced"],
+  )
 }
 
 ///|

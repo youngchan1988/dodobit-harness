@@ -156,9 +156,13 @@ priv struct SystemNode {
 /// commit. The first prompt, even empty, reserves surface node 0.
 /// A capable continuing series appends changed nonempty text after the
 /// cached history. An incapable route, broken series, or cleared prompt instead
-/// normalizes the first system node and empties later active nodes. Dormant
-/// empty tails do not supply effective text or require repeated replacements.
-/// Source: `:60-106` `SystemPromptProjection`.
+/// normalizes the first system node and empties later active nodes. A series
+/// start whose latest surviving node already holds the rendering emits nothing:
+/// moving the same text to node 0 would change the request prefix without
+/// changing the prompt, so the provider prefix cache would be lost for nothing.
+/// Dormant empty tails do not supply effective text or require repeated
+/// replacements.
+/// Source: `:60-106` `SystemPromptProjection` (`2676c67f32`).
 pub struct SystemPromptProjection {
   priv session : @session.Session
   priv ids : MessageIdSource
@@ -277,7 +281,9 @@ pub fn SystemPromptProjection::project(
       latest = node
     }
   }
-  if !input.in_history || input.starts_series || rendered.length() == 0 {
+  if !input.in_history ||
+    rendered.length() == 0 ||
+    (input.starts_series && latest.text != Some(rendered)) {
     let updates : Array[SystemPromptCommit] = []
     for index = 1; index < nodes.length(); index = index + 1 {
       let node = nodes[index]

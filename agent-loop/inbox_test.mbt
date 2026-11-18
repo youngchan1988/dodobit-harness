@@ -63,23 +63,26 @@ struct InboxHarness {
   agents : @agent.AgentRegistry[Unit]
   session : @session.Session
   inbox : @agent_loop.ReactLoopInbox[Unit]
+  /// The retained inbox registration the facade reads through.
+  handle : @session_projection.ProjectionHandle
 }
 
 ///|
-/// The spec's `new ReactLoopInbox(ctx.sessionProjections, session, dispatch)`
-/// (`inbox.spec.ts:55`): one facade over an existing session, with the registry
-/// holding the projection and the notification registry supplied by the caller.
+/// The spec's `new ReactLoopInbox(() => projection.stateOf(session), session,
+/// dispatch)` (`inbox.spec.ts:55`): one facade over an existing session, reading
+/// through the caller's retained registration and publishing through the
+/// caller's notification registry.
 fn inbox_for(
   ctx : @cordis.Context[Unit],
   agents : @agent.AgentRegistry[Unit],
-  projections : @session_projection.SessionProjectionRegistry[Unit],
+  handle : @session_projection.ProjectionHandle,
   session : @session.Session,
 ) -> @agent_loop.ReactLoopInbox[Unit] {
   let agent = @agent.Agent::new(id=session.id(), session~, ctx~)
   @agent_loop.ReactLoopInbox::new(
-    projections,
-    @agent.agent_events(agents, agent),
+    fn() raise { handle.state_of(session) },
     session,
+    @agent.agent_events(agents, agent),
   )
 }
 
@@ -91,11 +94,11 @@ fn inbox_agent(id : String) -> InboxHarness {
   let projections = @session_projection.SessionProjectionRegistry::new(
     ctx, store,
   )
-  let _ = register_inbox(projections)
+  let handle = register_inbox(projections)
   let session = inbox_create_session(store, id)
   let agents = @agent.AgentRegistry::new(ctx)
-  let inbox = inbox_for(ctx, agents, projections, session)
-  { ctx, store, projections, agents, session, inbox, }
+  let inbox = inbox_for(ctx, agents, handle, session)
+  { ctx, store, projections, agents, session, inbox, handle, }
 }
 
 // ---------------------------------------------------------------------------
@@ -351,17 +354,18 @@ fn replace_refusal(
 // ---------------------------------------------------------------------------
 
 ///|
-/// One unit's host state — `ctx.sessionProjections.stateOf(session, key)`
-/// (`inbox.spec.ts:110`), whose absent case is the port's `None`.
-fn state_of(
+/// One unit's value in a consistent cut, or `None` once the registration is
+/// released (`inbox.spec.ts:104`).
+fn snapshot_state(
   projections : @session_projection.SessionProjectionRegistry[Unit],
   session : @session.Session,
   key : String,
 ) -> Json? {
-  projections.state_of(session, key) catch {
+  let snapshot = projections.snapshot(session) catch {
     @session_projection.Rejected(message) =>
-      abort("state read rejected: " + message)
+      abort("snapshot rejected: " + message)
   }
+  snapshot.values.get(key)
 }
 
 ///|
@@ -380,6 +384,20 @@ fn snapshot_inbox(
     Some(value) => value
     None => abort("the snapshot carries no inbox value")
   }
+}
+
+///|
+/// Whether one consistent cut still carries the inbox unit — the released key
+/// leaves the snapshot (`inbox.spec.ts:99`).
+fn snapshot_carries_inbox(
+  projections : @session_projection.SessionProjectionRegistry[Unit],
+  session : @session.Session,
+) -> Bool {
+  let snapshot = projections.snapshot(session) catch {
+    @session_projection.Rejected(message) =>
+      abort("snapshot rejected: " + message)
+  }
+  snapshot.values.get(@agent_loop.inbox_projection_key) is Some(_)
 }
 
 ///|
@@ -424,7 +442,9 @@ fn fold_failure_of(
   projections : @session_projection.SessionProjectionRegistry[Unit],
   session : @session.Session,
 ) -> String? {
-  let state = state_of(projections, session, @agent_loop.inbox_projection_key)
+  let state = snapshot_state(
+    projections, session, @agent_loop.inbox_projection_key,
+  )
   let state = match state {
     Some(state) => state
     None => abort("the inbox projection is not registered")
@@ -444,15 +464,16 @@ fn quoted(value : String) -> String {
 // ---------------------------------------------------------------------------
 
 ///|
-/// Source: `inbox.spec.ts:83` — "reads the shared projection without owning its
-/// registration".
-test "reads the shared projection without owning its registration (inbox.spec.ts:83)" {
+/// Source: `inbox.spec.ts:85` — "retains inbox reads after the shared
+/// registration is released". A released key leaves the registry's snapshots,
+/// but both facades keep folding through the registration they were built with.
+test "retains inbox reads after the shared registration is released (inbox.spec.ts:85)" {
   let ctx : @cordis.Context[Unit] = @cordis.Context::new()
   let store = @session.SessionStore::new()
   let projections = @session_projection.SessionProjectionRegistry::new(
     ctx, store,
   )
-  let unregister = register_inbox(projections)
+  let handle = register_inbox(projections)
   let session = inbox_create_session(store, "inbox-projection")
   let pending = user_message("pending")
   let _ = append_splice(
@@ -460,14 +481,8 @@ test "reads the shared projection without owning its registration (inbox.spec.ts
     splice_data(@session.NextTurn, 0, None, [pending], false),
   )
   let agents = @agent.AgentRegistry::new(ctx)
-  let agent = @agent.Agent::new(
-    id=@session.session_id("inbox-projection"),
-    session~,
-    ctx~,
-  )
-  let dispatch = @agent.agent_events(agents, agent)
-  let first = @agent_loop.ReactLoopInbox::new(projections, dispatch, session)
-  let second = @agent_loop.ReactLoopInbox::new(projections, dispatch, session)
+  let first = inbox_for(ctx, agents, handle, session)
+  let second = inbox_for(ctx, agents, handle, session)
 
   assert_eq(next_turn_of(first), [pending])
   assert_eq(next_turn_of(second), [pending])
@@ -476,15 +491,11 @@ test "reads the shared projection without owning its registration (inbox.spec.ts
     inbox_state_json([pending], []),
   )
 
-  unregister.dispose()
-  assert_eq(
-    state_of(projections, session, @agent_loop.inbox_projection_key),
-    None,
-  )
-  assert_eq(
-    next_turn_refusal(first),
-    "agent \"inbox-projection\" cannot read inbox state: its projection registration is not active",
-  )
+  handle.dispose()
+  assert_false(snapshot_carries_inbox(projections, session))
+  assert_eq(next_turn_of(first), [pending])
+  clear_of(first)
+  assert_eq(next_turn_of(second), [])
 }
 
 ///|
@@ -512,9 +523,9 @@ fn reconstruct_persisted(
   let projections = @session_projection.SessionProjectionRegistry::new(
     ctx, store,
   )
-  let _ = register_inbox(projections)
+  let handle = register_inbox(projections)
   let agents = @agent.AgentRegistry::new(ctx)
-  let inbox = inbox_for(ctx, agents, projections, session)
+  let inbox = inbox_for(ctx, agents, handle, session)
   { projections, session, refusal: next_turn_refusal(inbox), }
 }
 
@@ -573,12 +584,7 @@ test "projects inherited inbox events in a forked session (inbox.spec.ts:139)" {
   let inherited = user_message("parent pending")
   append_of(parent.inbox, @session.NextTurn, inherited)
   let child = fork_session(parent.store, parent.session, "inbox-fork-child")
-  let child_inbox = inbox_for(
-    parent.ctx,
-    parent.agents,
-    parent.projections,
-    child,
-  )
+  let child_inbox = inbox_for(parent.ctx, parent.agents, parent.handle, child)
 
   assert_eq(
     child.inherited_event_count.value,
@@ -615,7 +621,7 @@ test "updates the projection cell before session observers run (inbox.spec.ts:16
       event.data is @session.AgentInboxSpliced(_) {
       observed.val = Some(
         state_list(
-          state_of(
+          snapshot_state(
             harness.projections,
             harness.session,
             @agent_loop.inbox_projection_key,
