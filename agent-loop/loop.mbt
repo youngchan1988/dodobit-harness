@@ -107,239 +107,31 @@ pub fn agent_loop_inactive_state(state : @cordis.FiberState) -> Bool {
 // ---------------------------------------------------------------------------
 
 ///|
-/// One optional sequence coordinate as JSON `null` or a non-negative integer.
-/// Source: `:46-47` — `zod.number().int().nonnegative().transform(SessionSeq).nullable()`.
-fn turn_boundary_seq_json(seq : @session.SessionSeq?) -> Json {
-  match seq {
-    Some(value) => Json::number(value.value.to_double())
-    None => Json::null()
-  }
-}
-
-///|
-/// One optional step boundary as JSON `null` or `{ kind, seq }`.
-/// Source: `:48-51`.
-fn turn_boundary_boundary_json(boundary : @agent.StepBoundary?) -> Json {
-  match boundary {
-    Some(boundary) =>
-      Json::object({
-        "kind": Json::string(
-          match boundary.kind {
-            @agent.BoundaryStart => "start"
-            @agent.BoundaryEnd => "end"
-          },
-        ),
-        "seq": Json::number(boundary.seq.value.to_double()),
-      })
-    None => Json::null()
-  }
-}
-
-///|
-/// Admit one persisted non-negative integer as a sequence coordinate.
-fn turn_boundary_seq_of(value : Int) -> @session.SessionSeq? {
-  match @session.session_seq(value) {
-    Ok(seq) => Some(seq)
-    Err(_) => None
-  }
-}
-
-///|
-/// Read one optional sequence coordinate back out of a cell.
-fn turn_boundary_read_seq(
-  fields : Map[String, Json],
-  name : String,
-) -> @session.SessionSeq? {
-  match fields.get(name) {
-    Some(Number(value, ..)) => turn_boundary_seq_of(value.to_int())
-    _ => None
-  }
-}
-
-///|
-/// Read one optional step boundary back out of a cell.
-fn turn_boundary_read_boundary(
-  fields : Map[String, Json],
-  name : String,
-) -> @agent.StepBoundary? {
-  match fields.get(name) {
-    Some(Object(inner)) => {
-      let kind = match inner.get("kind") {
-        Some(String(kind)) => kind
-        _ => return None
-      }
-      let seq = match inner.get("seq") {
-        Some(Number(value, ..)) => value.to_int()
-        _ => return None
-      }
-      let kind = match kind {
-        "start" => @agent.BoundaryStart
-        "end" => @agent.BoundaryEnd
-        _ => return None
-      }
-      match turn_boundary_seq_of(seq) {
-        Some(seq) => Some({ kind, seq, })
-        None => None
-      }
-    }
-    _ => None
-  }
-}
-
-///|
-/// Serialize one turn-boundary cell.
-/// Source: `:60-65` `init`.
-fn turn_boundary_state(
-  open_turn_start_seq : @session.SessionSeq?,
-  last_step_start_seq : @session.SessionSeq?,
-  last_step_boundary : @agent.StepBoundary?,
-  last_turn : Int,
-) -> Json {
-  Json::object({
-    "openTurnStartSeq": turn_boundary_seq_json(open_turn_start_seq),
-    "lastStepStartSeq": turn_boundary_seq_json(last_step_start_seq),
-    "lastStepBoundary": turn_boundary_boundary_json(last_step_boundary),
-    "lastTurn": Json::number(last_turn.to_double()),
-  })
-}
-
-///|
-/// Whether one JSON value is a non-negative integer.
-fn turn_boundary_is_count(value : Json) -> Bool {
-  match value {
-    Number(raw, ..) => raw >= 0.0 && raw.to_int().to_double() == raw
-    _ => false
-  }
-}
-
-///|
-/// Accept one persisted turn-boundary cell.
-/// Source: `:45-53` — the `stateSchema` of the same definition.
+/// Accept one persisted turn-boundary cell. The definition moved to the agent
+/// package in rc.3 (`agent/turn_boundary.mbt`); this forwards so the loop's
+/// existing callers and tests keep one name.
 pub fn validate_turn_boundary_state(value : Json) -> Result[Unit, String] {
-  let fields = match value {
-    Object(fields) => fields
-    _ => return Err("turnBoundary state must be an object")
-  }
-  let nullable_seq = fn(name : String) -> Result[Unit, String] {
-    match fields.get(name) {
-      None | Some(Null) => Ok(())
-      Some(found) =>
-        if turn_boundary_is_count(found) {
-          Ok(())
-        } else {
-          Err(
-            "turnBoundary." + name + " must be a non-negative integer or null",
-          )
-        }
-    }
-  }
-  match nullable_seq("openTurnStartSeq") {
-    Err(message) => return Err(message)
-    Ok(_) => ()
-  }
-  match nullable_seq("lastStepStartSeq") {
-    Err(message) => return Err(message)
-    Ok(_) => ()
-  }
-  match fields.get("lastTurn") {
-    Some(found) =>
-      if turn_boundary_is_count(found) {
-        ()
-      } else {
-        return Err("turnBoundary.lastTurn must be a non-negative integer")
-      }
-    None => return Err("turnBoundary.lastTurn must be a non-negative integer")
-  }
-  match fields.get("lastStepBoundary") {
-    None | Some(Null) => Ok(())
-    Some(Object(inner)) =>
-      match inner.get("kind") {
-        Some(String(kind)) =>
-          if kind == "start" || kind == "end" {
-            Ok(())
-          } else {
-            Err(
-              "turnBoundary.lastStepBoundary.kind must be \"start\" or \"end\"",
-            )
-          }
-        _ =>
-          Err("turnBoundary.lastStepBoundary.kind must be \"start\" or \"end\"")
-      }
-    Some(_) => Err("turnBoundary.lastStepBoundary must be an object or null")
-  }
+  @agent.validate_turn_boundary_state(value)
 }
 
 ///|
-/// Fold one session event into a turn-boundary cell.
-/// Source: `:66-93` — the `apply` switch, arm for arm. The default arm returns
-/// the state unchanged, which is why every unmatched event type is a no-op.
+/// Fold one session event into a turn-boundary cell. See
+/// `agent/turn_boundary.mbt` for the owner and source.
 pub fn apply_turn_boundary(state : Json, event : @session.SessionEvent) -> Json {
-  let fields = match state {
-    Object(fields) => fields
-    _ => return state
-  }
-  let open_turn_start_seq = turn_boundary_read_seq(fields, "openTurnStartSeq")
-  let last_step_start_seq = turn_boundary_read_seq(fields, "lastStepStartSeq")
-  let last_step_boundary = turn_boundary_read_boundary(
-    fields, "lastStepBoundary",
-  )
-  let last_turn = turn_boundary_last_turn(state)
-  match event.data {
-    TurnStart(data) =>
-      turn_boundary_state(
-        Some(event.seq),
-        last_step_start_seq,
-        last_step_boundary,
-        data.turn,
-      )
-    TurnEnd(_) =>
-      turn_boundary_state(
-        None,
-        last_step_start_seq,
-        last_step_boundary,
-        last_turn,
-      )
-    StepStart(_) =>
-      turn_boundary_state(
-        open_turn_start_seq,
-        Some(event.seq),
-        Some({ kind: @agent.BoundaryStart, seq: event.seq, }),
-        last_turn,
-      )
-    StepEnd(_) =>
-      turn_boundary_state(
-        open_turn_start_seq,
-        last_step_start_seq,
-        Some({ kind: @agent.BoundaryEnd, seq: event.seq, }),
-        last_turn,
-      )
-    _ => state
-  }
+  @agent.apply_turn_boundary(state, event)
 }
 
 ///|
-/// The turn-boundary cell's initial value.
-/// Source: `:60-65` — the definition's `init`.
+/// The turn-boundary cell's initial value. See `agent/turn_boundary.mbt`.
 pub fn turn_boundary_initial_state() -> Json {
-  turn_boundary_state(None, None, None, 0)
+  @agent.turn_boundary_initial_state()
 }
 
 ///|
-/// Host projection of agent turn and step boundaries.
-/// Source: `:56-94` `turnBoundaryProjectionDefinition` (stateVersion 2).
+/// Host projection of agent turn and step boundaries (stateVersion 2). See
+/// `agent/turn_boundary.mbt` for the moved definition.
 pub fn turn_boundary_projection_definition() -> @session_projection.ProjectionDefinition {
-  @session_projection.ProjectionDefinition::new(
-    "turnBoundary",
-    validate_turn_boundary_state,
-    fn(_header, _inherited) { turn_boundary_initial_state() },
-    fn(state, event) { apply_turn_boundary(state, event) },
-    wire=@session_projection.ProjectionWire::new(validate_turn_boundary_state, fn(
-      value,
-    ) {
-      value
-    }),
-    state_version=2,
-  )
+  @agent.turn_boundary_projection_definition()
 }
 
 // ---------------------------------------------------------------------------
@@ -845,6 +637,10 @@ pub struct AgentLoop[V] {
   /// Source: `:246`, `:468-477`.
   priv config_start_failed : Array[ConfigStartFailedListener]
   priv next_listener_id : Ref[Int]
+  /// The retained `modelSelection` registration; each created agent's
+  /// `AgentModel` reads through it. Source: `index.ts:334` in rc.3 (the loop
+  /// registers the definition and passes the reader to `AgentModel`).
+  priv model_selection_projection : @session_projection.ProjectionHandle
 }
 
 ///|
@@ -885,6 +681,9 @@ pub fn[V] AgentLoop::new(
   let _registered_inbox = deps.projections.register(
     inbox_projection_definition(),
   )
+  let model_selection_projection = deps.projections.register(
+    @agent.model_selection_projection_definition(),
+  )
   let pending : Array[String] = []
   let service : AgentLoop[V] = {
     ctx,
@@ -896,6 +695,7 @@ pub fn[V] AgentLoop::new(
     pending_warnings: pending,
     config_start_failed: [],
     next_listener_id: { val: 0, },
+    model_selection_projection,
   }
   let _ = ctx.effect(fn(scope) {
     scope.push(fn() { service.ownership.dispose() })
@@ -909,11 +709,20 @@ pub fn[V] AgentLoop::new(
   // dropped it when working directories became session-level facts, so the
   // Session directory never reaches a prompt variable
   // (`loop.spec.ts:548`).
+  // The captured step selection wins; the agent options are the fallback until
+  // a step supplies one. Source: `index.ts:337-338`.
   let _ = service.deps.system_prompt.variable("provider", fn(context) {
-    service.prompt_field(context, fn(agent) { agent.options().provider })
+    match @agent.model_selection_of_context(context) {
+      Some(selection) => Some(selection.provider)
+      None =>
+        service.prompt_field(context, fn(agent) { agent.options().provider })
+    }
   })
   let _ = service.deps.system_prompt.variable("model", fn(context) {
-    service.prompt_field(context, fn(agent) { agent.options().model })
+    match @agent.model_selection_of_context(context) {
+      Some(selection) => Some(selection.model)
+      None => service.prompt_field(context, fn(agent) { agent.options().model })
+    }
   })
   service.start_configured_agents()
   service
@@ -1851,11 +1660,19 @@ fn[V] AgentLoop::prepare(
   let driver_cell : Ref[@agent.AgentDriver] = {
     val: @agent.AgentDriver::unattached(),
   }
+  // The agent's durable model choice reads this session's `modelSelection`
+  // cell through the loop's retained registration.
+  let read_model = fn() {
+    self.model_selection_projection.state_of(session) catch {
+      _ => @agent.model_selection_initial_state()
+    }
+  }
   let agent = @agent.Agent::new(
     id~,
     session~,
     ctx=scope.ctx(),
     options~,
+    model=@agent.agent_model(read_model, session, options),
     inbox=forwarding_inbox(inbox_cell),
     driver=forwarding_driver(driver_cell),
   )

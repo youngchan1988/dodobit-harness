@@ -513,6 +513,7 @@ test "a carrier keyed to another agent is a dispatch bug, not a silent miss (sco
       step: 1,
       messages: [],
       signal: @agent.CancelSignal::new(),
+      model_selection: test_model_selection(),
     },
     fn() {
       @agent.Enter(@agent.EnterStep::{

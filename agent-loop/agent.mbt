@@ -311,6 +311,9 @@ priv struct EnteredStep {
   messages : Array[@llm.Message]
   starts_request_series : Bool
   assembly : @system_prompt.PromptAssembly
+  /// The step's captured route; every attempt of this step uses it.
+  /// Source: `agent.ts:55-59` `selection`.
+  selection : @agent.ModelSelection
 }
 
 ///|
@@ -468,29 +471,10 @@ fn surface_generation(session : @session.Session) -> Int {
 
 ///|
 /// The `lastTurn` field of one serialized turn-boundary cell.
-/// Source: `:108` — the `TurnBoundaryProjection.lastTurn` the loop reads.
-///
-/// The cell is `Json` (`session_projection/types.mbt`); the turn-boundary
-/// unit's own serializer names the field, and neither spelling is pinned by
-/// this stage, so both are read.
+/// Source: `agent.ts:108` — the `TurnBoundaryProjection.lastTurn` the loop
+/// reads. The definition moved to `agent/turn_boundary.mbt` in rc.3.
 pub fn turn_boundary_last_turn(state : Json) -> Int {
-  match state {
-    Object(fields) => {
-      let raw = match fields.get("last_turn") {
-        Some(value) => value
-        None =>
-          match fields.get("lastTurn") {
-            Some(value) => value
-            None => return 0
-          }
-      }
-      match raw {
-        Number(last, ..) => last.to_int()
-        _ => 0
-      }
-    }
-    _ => 0
-  }
+  @agent.turn_boundary_last_turn(state)
 }
 
 ///|
@@ -731,9 +715,23 @@ fn[V] ReactLoopAgent::pre_step(
   let signal = self.phase.val.abort
   let claimed = self.inbox().claim(target, turn)
   signal_check(signal)
+  // The step fixes its route once; retries reuse the captured selection.
+  // Source: `agent.ts:273-279`.
+  let selection = match self.handle.model().current() {
+    Some(selection) => selection
+    None =>
+      raise @llm.harness_error(
+        "agent \"\{self.session().id().value}\" has no provider/model: set AgentOptions.provider and AgentOptions.model or record a model selection",
+        "NO_ROUTE",
+      )
+  }
   let assembly = match
     self.deps.system_prompt.assemble(
-      context=@agent.assemble_context_for(self.handle, signal~),
+      context=@agent.assemble_context_for(
+        self.handle,
+        signal~,
+        model_selection=selection,
+      ),
     ) {
     Ok(assembly) => assembly
     Err(message) => raise @llm.harness_error(message, "ASSEMBLY_FAILED")
@@ -752,6 +750,7 @@ fn[V] ReactLoopAgent::pre_step(
     step,
     messages: claimed,
     signal,
+    model_selection: selection,
   }
   let decision = match
     self.dispatch.waterfall_pre_step(payload, fn() {
@@ -776,6 +775,7 @@ fn[V] ReactLoopAgent::pre_step(
         messages: entered.messages,
         starts_request_series: entered.starts_request_series,
         assembly,
+        selection,
       })
   }
 }
@@ -1089,7 +1089,7 @@ fn[V] ReactLoopAgent::step(
   let mut first_attempt = true
   let mut ending : StepEnd? = None
   while ending is None {
-    let prepared = self.prepare_request(turn, step, signal)
+    let prepared = self.prepare_request(turn, step, entered.selection, signal)
     // `:396-399` — re-read the accepted runtime facts before admitting this
     // attempt. Contexts the assembly waterfall contributed keep their accepted
     // values; current suppression removes optional ones and a required
@@ -1097,7 +1097,11 @@ fn[V] ReactLoopAgent::step(
     // the context again instead of trusting the first attempt's claim.
     let refreshed = self.deps.system_prompt.refresh_context(
       entered.assembly,
-      context=@agent.assemble_context_for(self.handle, signal~),
+      context=@agent.assemble_context_for(
+        self.handle,
+        signal~,
+        model_selection=entered.selection,
+      ),
     )
     let sections = match @system_prompt.render_context_sections(refreshed) {
       Ok(sections) => sections
@@ -1459,49 +1463,30 @@ fn[V] ReactLoopAgent::prepare_request(
   self : ReactLoopAgent[V],
   turn : Int,
   step : Int,
+  selection : @agent.ModelSelection,
   signal : @agent.CancelSignal,
 ) -> PreparedRequest raise {
   let session = self.session()
-  // A loop instance starts from its declared route, restoring only an explicit
-  // effort owned by that exact model. Later steps re-resolve marked defaults.
-  let persisted_header = session.request_header()
+  // The step's captured selection owns the route and effort; persisted
+  // controls supply only per-request knobs. Source: `agent.ts:502-523`.
   let options = self.handle.options()
-  let provider = options.provider.unwrap_or("")
-  let model = options.model.unwrap_or("")
-  let persisted_reasoning_effort = match persisted_header {
-    None => None
-    Some(header) => {
-      let config = header.config
-      if config.provider == provider && config.model == model {
-        match header.adapter_defaults {
-          Some(defaults) =>
-            if defaults.reasoning_effort {
-              None
-            } else {
-              config.reasoning_effort
-            }
-          None => config.reasoning_effort
-        }
-      } else {
-        None
-      }
-    }
-  }
-  let reasoning_effort = match options.reasoning_effort {
-    Some(effort) => Some(effort)
-    None => persisted_reasoning_effort
-  }
   let declared : @llm.LlmCallConfig = {
-    provider,
-    model,
-    reasoning_effort,
+    provider: selection.provider,
+    model: selection.model,
+    reasoning_effort: selection.reasoning_effort,
     temperature: None,
     max_tokens: options.max_tokens,
     stop: None,
   }
   let seed_config : @llm.LlmCallConfig = if self.request_header_logged {
-    match persisted_header {
-      Some(header) => request_proposal(header)
+    match session.request_header() {
+      Some(header) =>
+        {
+          ..request_proposal(header),
+          provider: selection.provider,
+          model: selection.model,
+          reasoning_effort: selection.reasoning_effort,
+        }
       None => declared
     }
   } else {
@@ -1515,10 +1500,29 @@ fn[V] ReactLoopAgent::prepare_request(
     Err(message) => raise @llm.harness_error(message, "REQUEST_FAILED")
   }
   signal_check(signal)
-  if proposed.provider == "" || proposed.model == "" {
+  if proposed.provider != selection.provider ||
+    proposed.model != selection.model {
     raise @llm.harness_error(
-      "agent \"\{self.session().id().value}\" has no provider/model: set AgentOptions.provider and AgentOptions.model or supply both via the agent/request waterfall",
-      "NO_ROUTE",
+      "agent \"\{session.id().value}\": agent/request proposed \"\{proposed.provider}/\{proposed.model}\" after step preparation fixed \"\{selection.provider}/\{selection.model}\"; use agent.model.select() before step preparation",
+      "REQUEST_ROUTE",
+    )
+  }
+  if proposed.reasoning_effort != selection.reasoning_effort {
+    let proposed_effort = match proposed.reasoning_effort {
+      Some(effort) => effort.value
+      None => "adapter default"
+    }
+    let fixed_effort = match selection.reasoning_effort {
+      Some(effort) => effort.value
+      None => "adapter default"
+    }
+    raise @llm.harness_error(
+      "agent \"\{session.id().value}\": agent/request proposed reasoning effort \"" +
+      proposed_effort +
+      "\" after step preparation fixed \"" +
+      fixed_effort +
+      "\"; use agent.model.select() before step preparation",
+      "REQUEST_ROUTE",
     )
   }
   // `agent.ts:604` names no `configure`: the loop prepares the proposed config

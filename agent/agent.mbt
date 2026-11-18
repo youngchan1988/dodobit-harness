@@ -10,9 +10,9 @@
 // **`Agent` is one struct with the merged members as fields.** TS's `Agent` is
 // an interface `types.ts:13` reopens from `runtime-types.ts:163`, and each
 // construction site is a structural object literal (`agent.spec.ts:20-38`).
-// A MoonBit struct is closed, so the identity, the live session, the inbox
-// capability, the agent-scoped context, the status cell, and the driver record
-// are all declared here.
+// A MoonBit struct is closed, so the identity, the live session, the model and
+// inbox capabilities, the agent-scoped context, the status cell, and the driver
+// record are all declared here.
 //
 // **`status` is a cell, not a plain field.** TS re-reads `agent.status` after
 // every `agent/status` transition. A ported field would be a snapshot, so the
@@ -68,6 +68,9 @@ pub struct Agent[V] {
   options : AgentOptions
   /// The live session this agent drives; its log is the durable source of truth.
   session : @session.Session
+  /// Agent-owned access to durable model selection for future steps.
+  /// Source: `runtime-types.ts:163-243` — the merged `readonly model: Model`.
+  model : Model
   /// Agent-owned access to durable pending work.
   inbox : Inbox
   /// Agent-scoped context; its contributions are agent-local, unwind on
@@ -85,11 +88,16 @@ pub struct Agent[V] {
 /// site spells out. The identity is *not* validated here: `AgentRegistry::enter`
 /// is the authoritative collision boundary and the id/session agreement it
 /// checks (`index.ts:457-460`) is checked there, once.
+///
+/// `model` defaults to `Model::none()` — no recorded selection and no durable
+/// writes — for tests and construction sites that own no projection reader.
+/// The loop builds the real projection-backed model (`AgentLoop::create_agent`).
 pub fn[V] Agent::new(
   id~ : @session.SessionId,
   session~ : @session.Session,
   ctx~ : @cordis.Context[V],
   options? : AgentOptions = AgentOptions::none(),
+  model? : Model = Model::none(),
   inbox? : Inbox = Inbox::empty(),
   driver? : AgentDriver = AgentDriver::unattached(),
 ) -> Agent[V] {
@@ -98,6 +106,7 @@ pub fn[V] Agent::new(
     id,
     options,
     session,
+    model,
     inbox,
     ctx,
     status: { val: Idle, },
@@ -129,6 +138,12 @@ pub fn[V] Agent::options(self : Agent[V]) -> AgentOptions {
 /// This agent's live session.
 pub fn[V] Agent::session(self : Agent[V]) -> @session.Session {
   self.session
+}
+
+///|
+/// This agent's durable model selection. Source: `runtime-types.ts` `Model`.
+pub fn[V] Agent::model(self : Agent[V]) -> Model {
+  self.model
 }
 
 ///|

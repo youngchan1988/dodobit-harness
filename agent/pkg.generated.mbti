@@ -7,6 +7,7 @@ import {
   "username/dodobit-harness/llm",
   "username/dodobit-harness/scope",
   "username/dodobit-harness/session",
+  "username/dodobit-harness/session_projection",
   "username/dodobit-harness/system-prompt",
   "username/dodobit-harness/util",
 }
@@ -20,9 +21,15 @@ pub let agent_id_field : String
 
 pub let agent_identity_field : String
 
+pub fn agent_model(() -> Json, @session.Session, AgentOptions) -> Model
+
 pub let agent_service : String
 
-pub fn[V] assemble_context_for(Agent[V], signal? : CancelSignal) -> @system-prompt.AssembleContext
+pub fn apply_model_selection_state(Json, @session.SessionEvent) -> Json
+
+pub fn apply_turn_boundary(Json, @session.SessionEvent) -> Json
+
+pub fn[V] assemble_context_for(Agent[V], signal? : CancelSignal, model_selection? : ModelSelection) -> @system-prompt.AssembleContext
 
 pub fn[V] emit_agent_event(AgentRegistry[V], Agent[V], AgentNotification) -> Unit
 
@@ -32,7 +39,35 @@ pub fn fold_consumed_work(Array[@session.SessionEvent]) -> ConsumedWork
 
 pub fn inbox_target_label(@session.InboxTarget) -> String
 
-pub fn[V] install_model_selection(AgentRegistry[V], @system-prompt.SystemPrompt[V], @cordis.Context[V], ModelSelectionRef) -> () -> Unit
+pub fn[V] install_model_selection(AgentRegistry[V], @cordis.Context[V]) -> () -> Bool
+
+pub let model_selection_field : String
+
+pub fn model_selection_initial_state() -> Json
+
+pub fn model_selection_of_context(@system-prompt.AssembleContext) -> ModelSelection?
+
+pub fn model_selection_of_json(Json) -> ModelSelection?
+
+pub fn model_selection_projection_definition() -> @session_projection.ProjectionDefinition
+
+pub fn model_selection_state_of(Json) -> ModelSelectionProjectionState
+
+pub fn model_selection_to_json(ModelSelection) -> Json
+
+pub fn model_selection_wire_view(Json) -> Json
+
+pub fn turn_boundary_initial_state() -> Json
+
+pub fn turn_boundary_last_turn(Json) -> Int
+
+pub fn turn_boundary_projection_definition() -> @session_projection.ProjectionDefinition
+
+pub fn validate_model_selection_state(Json) -> Result[Unit, String]
+
+pub fn validate_model_selection_view(Json) -> Result[Unit, String]
+
+pub fn validate_turn_boundary_state(Json) -> Result[Unit, String]
 
 // Errors
 pub(all) suberror AgentRegistryError {
@@ -55,6 +90,7 @@ pub struct Agent[V] {
   id : @util.Branded[@session.SessionIdTag]
   options : AgentOptions
   session : @session.Session
+  model : Model
   inbox : Inbox
   ctx : @cordis.Context[V]
   // private fields
@@ -64,7 +100,8 @@ pub fn[V] Agent::driver(Self[V]) -> AgentDriver
 pub fn[V] Agent::id(Self[V]) -> @util.Branded[@session.SessionIdTag]
 pub fn[V] Agent::identity(Self[V]) -> Int
 pub fn[V] Agent::inbox(Self[V]) -> Inbox
-pub fn[V] Agent::new(id~ : @util.Branded[@session.SessionIdTag], session~ : @session.Session, ctx~ : @cordis.Context[V], options? : AgentOptions, inbox? : Inbox, driver? : AgentDriver) -> Self[V]
+pub fn[V] Agent::model(Self[V]) -> Model
+pub fn[V] Agent::new(id~ : @util.Branded[@session.SessionIdTag], session~ : @session.Session, ctx~ : @cordis.Context[V], options? : AgentOptions, model? : Model, inbox? : Inbox, driver? : AgentDriver) -> Self[V]
 pub fn[V] Agent::options(Self[V]) -> AgentOptions
 pub fn[V] Agent::session(Self[V]) -> @session.Session
 pub fn[V] Agent::set_status(Self[V], AgentStatus) -> Unit
@@ -144,6 +181,7 @@ pub fn[V] AgentRegistry::current_initiator(Self[V]) -> Agent[V]? raise AgentRegi
 pub fn[V] AgentRegistry::enter(Self[V], Agent[V], Agent[V]?) -> (() -> Unit) raise AgentRegistryError
 pub fn[V] AgentRegistry::from_context(@cordis.Context[V], (V) -> Self[V]?) -> Self[V]?
 pub fn[V] AgentRegistry::get(Self[V], @util.Branded[@session.SessionIdTag]) -> Agent[V]?
+pub fn[V] AgentRegistry::install_turn_boundary(Self[V], @session_projection.SessionProjectionRegistry[V]) -> @session_projection.ProjectionHandle raise @session_projection.ProjectionError
 pub fn[V] AgentRegistry::is_owned_by(Self[V], @util.Branded[@session.SessionIdTag], Agent[V]) -> Bool
 pub fn[V] AgentRegistry::list(Self[V]) -> Array[Agent[V]]
 pub fn[V] AgentRegistry::new(@cordis.Context[V]) -> Self[V]
@@ -159,6 +197,7 @@ pub fn[V] AgentRegistry::resume_agent(Self[V], ResumeAgentOptions[V]) -> AgentHa
 pub fn[V] AgentRegistry::roots(Self[V]) -> Array[Agent[V]]
 pub fn[V] AgentRegistry::set_factory(Self[V], AgentFactory[V]) -> (() -> Unit) raise AgentRegistryError
 pub fn[V] AgentRegistry::set_warning_sink(Self[V], (String) -> Unit) -> Unit
+pub fn[V] AgentRegistry::turn_boundary_of(Self[V], @session.Session) -> Json? raise @session_projection.ProjectionError
 pub fn[V, T] AgentRegistry::with_initiator(Self[V], Agent[V], () -> T raise) -> T raise
 pub fn[V, T] AgentRegistry::without_initiator(Self[V], () -> T raise) -> T raise
 
@@ -269,17 +308,24 @@ pub(all) enum InitiatorState {
   Disposed
 } derive(Eq, @debug.Debug)
 
+pub struct Model {
+  current_fn : () -> ModelSelection?
+  select_fn : (ModelSelection) -> Unit raise
+}
+pub fn Model::current(Self) -> ModelSelection?
+pub fn Model::none() -> Self
+pub fn Model::select(Self, ModelSelection) -> Unit raise
+
 pub(all) struct ModelSelection {
   provider : String
   model : String
   reasoning_effort : @util.Branded[@llm.ReasoningEffortIdTag]?
 } derive(Eq, @debug.Debug)
 
-pub(all) struct ModelSelectionRef {
-  mut current : ModelSelection?
-  mut assembled : ModelSelection?
-}
-pub fn ModelSelectionRef::new() -> Self
+pub(all) struct ModelSelectionProjectionState {
+  last_used : ModelSelection?
+  pending : ModelSelection?
+} derive(Eq, @debug.Debug)
 
 pub(all) enum PreStepDecision {
   Reject
@@ -291,6 +337,7 @@ pub(all) struct PreStepPayload {
   step : Int
   messages : Array[@llm.Message]
   signal : CancelSignal
+  model_selection : ModelSelection
 }
 
 pub(all) enum RequestErrorAction {

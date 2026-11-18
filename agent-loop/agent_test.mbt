@@ -292,7 +292,15 @@ fn driver_harness(
     }
   }
   let agents = @agent.AgentRegistry::new(ctx)
-  let agent = @agent.Agent::new(id~, session~, ctx~, options?)
+  let options = options.unwrap_or(@agent.AgentOptions::none())
+  // The driver captures its route from the agent's model; with no recorded
+  // selection the options are the fallback.
+  let model = @agent.agent_model(
+    fn() { @agent.model_selection_initial_state() },
+    session,
+    options,
+  )
+  let agent = @agent.Agent::new(id~, session~, ctx~, options~, model~)
   let llm = ScriptedLlm::new()
   let notes : Array[@agent.AgentNotification] = []
   let _ = agents.on_notification(
@@ -461,6 +469,25 @@ test "fails the turn when the agent declares no route (agent.ts:536)" {
   assert_eq(harness.llm.seen().length(), 0)
   match turn_end_reason(harness.session) {
     Some(@session.Error(failure)) => assert_eq(failure.code, "NO_ROUTE")
+    reason => {
+      let _ = reason
+      abort("expected an error turn ending")
+    }
+  }
+}
+
+///|
+/// Source: `agent.ts:625-633` — an `agent/request` listener may not move the
+/// route the step preparation fixed.
+test "rejects an agent/request route change after step preparation (agent.ts:625)" {
+  let harness = driver_harness(options=mock_options())
+  let _ = harness.agents.on_request(
+    fn(_agent, _payload, next) { { ..next(), provider: "other", } },
+    harness.agent.ctx(),
+  )
+  followup(harness, "go")
+  match turn_end_reason(harness.session) {
+    Some(@session.Error(failure)) => assert_eq(failure.code, "REQUEST_ROUTE")
     reason => {
       let _ = reason
       abort("expected an error turn ending")

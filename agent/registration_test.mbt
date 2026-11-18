@@ -141,6 +141,7 @@ test "the pre-step waterfall composes prepend, short-circuit, and disposal (even
       step: 1,
       messages: [],
       signal: @agent.CancelSignal::new(),
+      model_selection: test_model_selection(),
     },
     fn() {
       order.push("default")
@@ -162,6 +163,7 @@ test "the pre-step waterfall composes prepend, short-circuit, and disposal (even
       step: 1,
       messages: [],
       signal: @agent.CancelSignal::new(),
+      model_selection: test_model_selection(),
     },
     fn() {
       order.push("default")

@@ -112,6 +112,13 @@ fn mismatched_agent(
 }
 
 ///|
+/// One arbitrary route a pre-step payload carries when the test does not care
+/// which model is selected.
+fn test_model_selection() -> @agent.ModelSelection {
+  { provider: "test", model: "test", reasoning_effort: None, }
+}
+
+///|
 /// One identified user message carrying `text`.
 /// Source: `consumed-work.spec.ts:8-10` `message(text)`.
 fn user_message(text : String) -> @llm.Message {

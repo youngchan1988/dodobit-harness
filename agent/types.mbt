@@ -266,11 +266,13 @@ pub(all) struct StepBoundary {
 ///|
 /// Turn and step boundaries folded from one agent session log.
 ///
-/// Reader contract: the key is registered by `dsh-agent-loop` and absent
-/// otherwise. Without agent-loop no turn events exist, so readers treat an
-/// absent key as "no open turn / no boundaries" — capability absence, not a
-/// corrupt state. A reader whose behavior has no safe fallback for that absence
-/// (the step-open decision, for example) may fail loud instead.
+/// Reader contract: rc.3's agent package owns the definition and the registry
+/// exposes the install point (`AgentRegistry::install_turn_boundary`), but the
+/// host must call it — the port's constructors never register. An un-installed
+/// registry reports the key absent, and without agent-loop no turn events exist,
+/// so readers treat an absent key as "no open turn / no boundaries" — capability
+/// absence, not a corrupt state. A reader whose behavior has no safe fallback
+/// for that absence (the step-open decision, for example) may fail loud instead.
 /// Source: `types.ts:69-78` `TurnBoundaryProjection`.
 pub(all) struct TurnBoundaryProjection {
   /// Seq of the open turn's `turn/start`, or `None` between turns.

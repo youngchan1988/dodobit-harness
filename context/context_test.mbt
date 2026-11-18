@@ -72,7 +72,17 @@ fn run_pre_step(
   }
   @agent.agent_events(fixture.agents, agent)
   .waterfall_pre_step(
-    { turn, step, messages: [], signal: @agent.CancelSignal::new(), },
+    {
+      turn,
+      step,
+      messages: [],
+      signal: @agent.CancelSignal::new(),
+      model_selection: {
+        provider: "test",
+        model: "test",
+        reasoning_effort: None,
+      },
+    },
     fn() { @agent.Enter({ messages: [], starts_request_series: true, }) },
   )
   .unwrap_or(@agent.Reject)

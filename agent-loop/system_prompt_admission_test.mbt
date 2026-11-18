@@ -294,7 +294,6 @@ struct AdmissionHarness {
   host : LoopHarness
   prompt : @system_prompt.SystemPrompt[AgentLoopHost]
   agent : @agent.Agent[AgentLoopHost]
-  selection : @agent.ModelSelectionRef
   controller : AdmissionController
 }
 
@@ -325,21 +324,14 @@ fn admission_harness() -> AdmissionHarness raise {
       ),
     ),
   )
-  let selection = @agent.ModelSelectionRef::new()
-  selection.current = Some(admission_selection("capable"))
   let agent = loop_create(
     host,
     "admission",
     options=admission_options("capable"),
   )
-  let _ = @agent.install_model_selection(
-    host.agents,
-    prompt,
-    agent.ctx(),
-    selection,
-  )
+  let _ = @agent.install_model_selection(host.agents, agent.ctx())
   controller.active.val = Some(agent)
-  { host, prompt, agent, selection, controller, }
+  { host, prompt, agent, controller, }
 }
 
 ///|
@@ -378,8 +370,11 @@ fn AdmissionHarness::send(self : AdmissionHarness, text : String) -> Unit raise 
 
 ///|
 /// Switch the provider the next step's assembly captures.
-fn AdmissionHarness::select(self : AdmissionHarness, provider : String) -> Unit {
-  self.selection.current = Some(admission_selection(provider))
+fn AdmissionHarness::select(
+  self : AdmissionHarness,
+  provider : String,
+) -> Unit raise {
+  self.agent.model().select(admission_selection(provider))
 }
 
 ///|
@@ -1135,9 +1130,11 @@ test "keeps generic config changes and concurrent selection on the same prepared
   h.send("first")
   h.set_prompt("prompt two")
   let _ = h.host.agents.on_request(
-    fn(_agent, _payload, next) {
+    fn(agent, _payload, next) {
       let config = next()
-      h.selection.current = Some(admission_selection("plain"))
+      let _ = agent.model().select(admission_selection("plain")) catch {
+          _ => ()
+        }
       { ..config, temperature: Some(0.5), max_tokens: Some(100), }
     },
     h.host.ctx,
@@ -1225,6 +1222,10 @@ test "normalizes restored history under the resumed instance route (system-promp
     "plain",
     admission_seed_of(h.agent.session()),
   )
+  // The resumed instance declares its route durably, matching upstream
+  // `spec.ts:421-425`'s setup (the port's setup runs before the session write
+  // gate opens, so the test records it immediately after creation).
+  resumed.model().select(admission_selection("plain"))
   h.send_on(resumed, "resume")
   h.plain_requests()[0].expect_plain("prompt two")
   match admission_last_header(resumed.session()) {
@@ -1501,13 +1502,7 @@ fn admission_assembly_harness(id : String) -> AdmissionHarness raise {
   let prompt = loop_prompt(host)
   let agent = loop_create(host, id, options=admission_options("plain"))
   controller.active.val = Some(agent)
-  {
-    host,
-    prompt,
-    agent,
-    selection: @agent.ModelSelectionRef::new(),
-    controller,
-  }
+  { host, prompt, agent, controller, }
 }
 
 ///|
