@@ -14,15 +14,21 @@
 // ## `tests/resume.spec.ts` (45 declaration sites: 44 `it(` plus `:940`'s
 // `it.skipIf`, one case with a platform guard)
 //
-// **Ported (6).** `:136` "createAgent uses the caller-supplied sessionId" →
-// `persistence_test.mbt`; `:565` "createAgent works without meta (no cwd)";
-// `:574` "resume of a session with no cwd carries an undefined cwd header";
-// `:592` "agent/created fires 'startup' … 'resume'"; `:972` "resume reloads a
-// persisted session: history + turn numbering continue, no duplicate seqs";
-// `:1009` "resume rejects when session persistence is not configured" →
-// `persistence_test.mbt`'s `index.ts:859` case.
+// **Ported (9).** `:136` "createAgent uses the caller-supplied sessionId" →
+// `persistence_test.mbt`; `:303` "stores setup events exactly once after Session
+// creation completes" → `persistence_test.mbt` (the rc.3 order is what makes the
+// append legal); `:565` "createAgent works without meta (no cwd)"; `:574`
+// "resume of a session with no cwd carries an undefined cwd header"; `:592`
+// "agent/created fires 'startup' … 'resume'"; `:614` "resume awaits setup while
+// unpublished, then publishes a fully composed world in order" and `:656`
+// "resume announces the Session before setup and the composed Agent afterward"
+// → the same `scope_lifecycle_test.mbt` case (one synchronous order asserted
+// through the setup hook); `:972` "resume reloads a persisted session:
+// history + turn numbering continue, no duplicate seqs"; `:1009` "resume rejects
+// when session persistence is not configured" → `persistence_test.mbt`'s
+// `index.ts:859` case.
 //
-// **Not ported (39), by reason.**
+// **Not ported (38), by reason.**
 //
 // (a) *The unported package decides the outcome (21).* `:117` "normalizes a
 // non-`Error` resume publication failure for rollback and releases the write
@@ -86,9 +92,7 @@
 // of these carries a signal; each needs a window in which a *live* unload lands
 // on an operation the port completes before returning.
 //
-// (d) *No representable landing (2).* `:614` "resume awaits setup while
-// unpublished, then publishes a fully composed world in order" — the ordering is
-// asserted through a promise chain the port does not have; `:1300` "suppresses a
+// (d) *No representable landing (1).* `:1300` "suppresses a
 // configured-resume failure that lands after teardown" — the report is
 // suppressed because the deferral outlives disposal, and a synchronous
 // configured startup has already settled by then.
@@ -287,12 +291,13 @@ test "the constructor registers the inbox and turn-boundary units (index.ts:416)
   let harness = loop_harness()
   let _ = loop_create(harness, "projected", options=mock_options())
   let session = loop_session(harness, "projected")
-  assert_true(
-    harness.projections.state_of(session, @agent_loop.inbox_projection_key)
-    is Some(_),
-  )
+  let snapshot = harness.projections.snapshot(session) catch {
+    @session_projection.Rejected(message) =>
+      abort("snapshot rejected: " + message)
+  }
+  assert_true(snapshot.values.get(@agent_loop.inbox_projection_key) is Some(_))
   assert_eq(
-    harness.projections.state_of(session, "turnBoundary"),
+    snapshot.values.get("turnBoundary"),
     Some(
       Json::object({
         "openTurnStartSeq": Json::null(),

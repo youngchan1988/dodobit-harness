@@ -107,7 +107,8 @@ test "a compiled restriction snapshots the caller's name lists (index.ts:1095)" 
 test "a layer is empty only when tools, filters, guards and the declared mode are all absent (index.ts:734)" {
   let layer = ToolLayer::new(None)
   assert_true(@scope.ScopeLayer::is_empty(layer))
-  let dispose = match layer.tools.insert("x", wb_tool("x")) {
+  let dispose = match
+    layer.tools.insert("x", { definition: wb_tool("x"), when: None, id: 0, }) {
     Ok(dispose) => dispose
     Err(_) => abort("a fresh layer admits a name")
   }

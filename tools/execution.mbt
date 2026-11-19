@@ -80,6 +80,25 @@
 // reachable of the output contract is the schema check, which is what
 // `createSuccessResult` enforces.
 //
+// **0.2.1-rc.3 `tool_set` is a parameter, not an input field.** Upstream adds
+// `ToolExecutionInput.toolSet` (`contracts.ts:189`, `9d0c97b9d2`) so every
+// pipeline stage reads it off the execution. The port's input is constructed
+// by many call sites and tests, so `execute` / `execution_mode` take an optional
+// `tool_set` and the prepared execution's record carries it to the three
+// re-resolution sites (dispatch, wrapper normalization, post-execute
+// replacement). Semantics are upstream's: with a set, `view` decides; without
+// one, a conditional registration is unavailable and the call takes the
+// historical dispatch-stage `UNKNOWN_TOOL` path.
+//
+// **Cancelled admitted calls are not settled here.** Upstream's shared pipeline
+// settles a step-cancelled, never-dispatched call through the cancellation
+// channel and applies its `finalizeContent` (`47b6867566`). The port's
+// cancellation channel is `agent-loop/tool_calls.mbt`'s synthetic
+// abort-before-dispatch result, written without ever calling `execute`, so a
+// finalizer cannot run there without duplicating `finishScheduledExecution`
+// outside the pipeline. The activation cases that observe that settlement —
+// `activation.spec.ts:93` and `:104` — are not expressible and are not faked.
+//
 // # Spec cases this stage deletes, enumerated
 //
 // The stage's delivery contract is that deleted cases are listed one by one
@@ -767,6 +786,10 @@ priv struct ExecutionRecord {
   /// The content transform snapshotted when the call started.
   /// Source: `index.ts:812` `contentFinalizers`.
   finalizer : ContentFinalizer?
+  /// The step admission this call was prepared under, so every later
+  /// re-resolution of the owning definition reads the same set.
+  /// Source: `contracts.ts:189` `ToolExecutionInput.toolSet`.
+  tool_set : ResolvedToolSet?
   /// The execution-prepared content projection snapshotted when the call
   /// started and run once on the normalized outcome entering post-execute.
   /// Source: `index.ts:833` `contentProjectors` (added upstream in 0.2.1);
@@ -1335,8 +1358,9 @@ pub fn[V] ToolRuntime::set_warning_sink(
 pub fn[V] ToolRuntime::execute(
   self : ToolRuntime[V],
   input : ToolExecutionInput,
+  tool_set? : ResolvedToolSet,
 ) -> ToolExecutionResult {
-  let prepared = self.prepare_execution(input)
+  let prepared = self.prepare_execution(input, tool_set?)
   match prepared {
     Final(step, result) => self.finish_scheduled_execution(step, result)
     Post(step, result) => {
@@ -1409,6 +1433,7 @@ fn project_entering_post(
 fn[V] ToolRuntime::create_execution(
   self : ToolRuntime[V],
   input : ToolExecutionInput,
+  tool_set? : ResolvedToolSet,
 ) -> Preparation {
   let token = self.mint_token()
   let call_id = input.call_id
@@ -1420,7 +1445,7 @@ fn[V] ToolRuntime::create_execution(
   let agent = input.agent
   let parent = input.parent
   let nested = parent is Some(_)
-  let visible = self.get(name, scope?=agent)
+  let visible = self.get(name, scope?=agent, tool_set?)
   let collapsed = visible is Some(_) &&
     self.collapses(name, scope?=agent, nested)
   // The finalizer is captured BEFORE argument materialization, so a definition
@@ -1456,6 +1481,7 @@ fn[V] ToolRuntime::create_execution(
   let record : ExecutionRecord = {
     finalizer,
     projector,
+    tool_set,
     deferred_contexts: [],
     concludes_turn: false,
   }
@@ -1505,8 +1531,9 @@ fn visible_finalizer(visible : ToolDefinition?) -> ContentFinalizer? {
 fn[V] ToolRuntime::prepare_execution(
   self : ToolRuntime[V],
   input : ToolExecutionInput,
+  tool_set? : ResolvedToolSet,
 ) -> Preparation {
-  let created = self.create_execution(input)
+  let created = self.create_execution(input, tool_set?)
   let step = match created {
     Dispatch(step) => step
     Post(_, _) => return created
@@ -1699,7 +1726,12 @@ fn[V] ToolRuntime::dispatch_tool_body(
   let execution = step.execution
   let nested = execution.parent is Some(_)
   let tool = match
-    self.resolve_execution(execution.name, scope?=execution.agent, nested) {
+    self.resolve_execution(
+      execution.name,
+      scope?=execution.agent,
+      nested,
+      tool_set?=step.record.tool_set,
+    ) {
     Some(tool) => tool
     None => return tool_error_result(ToolNotFoundError(execution.name, None))
   }
@@ -1736,7 +1768,12 @@ fn[V] ToolRuntime::normalize_dispatch_result(
     Success(success) => {
       let nested = execution.parent is Some(_)
       let tool = match
-        self.resolve_execution(execution.name, scope?=execution.agent, nested) {
+        self.resolve_execution(
+          execution.name,
+          scope?=execution.agent,
+          nested,
+          tool_set?=step.record.tool_set,
+        ) {
         Some(tool) => tool
         None =>
           return tool_error_result(ToolNotFoundError(execution.name, None))
@@ -1884,6 +1921,7 @@ fn[V] ToolRuntime::post_execute_stage(
                 execution.name,
                 scope?=execution.agent,
                 nested,
+                tool_set?=step.record.tool_set,
               ) {
               Some(tool) => tool
               // The owning tool can be disposed by an earlier listener in this

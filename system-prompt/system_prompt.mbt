@@ -273,7 +273,7 @@ pub fn[V] SystemPrompt::from_context(
 pub fn[V] SystemPrompt::on_assemble(
   self : SystemPrompt[V],
   owner : @cordis.Context[V],
-  listener : (PromptAssembly, AssembleContext, () -> PromptAssembly) -> PromptAssembly,
+  listener : (PromptPresentation, AssembleContext, () -> PromptPresentation) -> PromptPresentation,
   prepend? : Bool = false,
   global? : Bool = false,
 ) -> () -> Bool {
@@ -473,11 +473,13 @@ pub fn[V] SystemPrompt::refresh_context(
 
 ///|
 /// Assemble global and scoped providers, detach tool parameters, apply
-/// canonical ordering, then run the assembly waterfall. Scoped sections and
-/// variables shadow globals. The returned waterfall value is authoritative
-/// except that an effective complete section is restored afterwards as the
-/// sole prompt section.
-/// Source: `index.ts:602-689` `assemble`.
+/// canonical ordering, then run the presentation waterfall. Scoped sections
+/// and variables shadow globals. The waterfall's text is authoritative except
+/// that an effective complete section is restored afterwards as the sole
+/// prompt section; tool declarations stay provider-owned and are attached to
+/// the final assembly in their canonical order regardless of what the
+/// waterfall returned.
+/// Source: `index.ts:602-698` `assemble`.
 pub fn[V] SystemPrompt::assemble(
   self : SystemPrompt[V],
   context? : AssembleContext,
@@ -618,17 +620,20 @@ pub fn[V] SystemPrompt::assemble(
     Ok(tools) => tools
     Err(message) => return Err(message)
   }
-  let assembly : PromptAssembly = { sections, contexts, tools, variables, }
+  let presentation : PromptPresentation = { sections, contexts, variables, }
   let carrier = @scope.scope_target(
     Some(fn(ctx) { self.service.filter(ctx) }),
     scope,
   )
-  let transformed = match self.waterfall.dispatch(carrier, assembly, context) {
+  let transformed = match
+    self.waterfall.dispatch(carrier, presentation, context) {
     Ok(transformed) => transformed
     Err(message) => return Err(message)
   }
+  // Tool declarations never enter the waterfall, so they are attached after it
+  // rather than taken from the listener's return value.
   if complete_section is None && !runtime_context_suppressed {
-    return Ok(transformed)
+    return Ok(PromptAssembly::from_presentation(transformed, tools))
   }
   // Suppression also prunes optional contexts the waterfall itself added;
   // required registrations survive.
@@ -654,7 +659,7 @@ pub fn[V] SystemPrompt::assemble(
     } else {
       transformed.contexts
     },
-    tools: transformed.tools,
+    tools,
     variables: transformed.variables,
   })
 }

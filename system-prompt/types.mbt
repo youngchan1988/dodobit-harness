@@ -38,6 +38,17 @@
 // reserved-name rejection, and the unknown-name rejection all throw in TS; the
 // port keeps the message and returns it, as the scope store does for its own
 // diagnostics.
+//
+// **Interface extension becomes two records.** TS declares `PromptAssembly
+// extends PromptPresentation` (`index.ts:125-137`), so the waterfall listener
+// receives the narrower presentation while `assemble` returns the wider
+// assembly. MoonBit has no interface inheritance, so `PromptPresentation`
+// repeats the section, context, and variable fields and `PromptAssembly` adds
+// `tools`. The waterfall payload is the separate `PromptPresentation` value:
+// a listener cannot read or contribute tool declarations because that type has
+// no such field — the "tool declarations remain provider-owned" contract is
+// enforced by the type rather than by a runtime absence check.
+// `PromptAssembly::from_presentation` is the TS `{ ...transformed, tools }`.
 
 ///|
 /// Merge-extensible context for one prompt assembly.
@@ -49,20 +60,28 @@ pub(all) struct AssembleContext {
   /// The port's extension slot — see the file header. Keys are the TS
   /// interface's added fields (`agent`, and whatever a test smuggles through).
   fields : Map[String, Json]
+  /// Step-owned tool declarations, when the caller resolved this step's tool
+  /// set. Upstream adds `toolSet?: ResolvedToolSet` to `AssembleContext` by
+  /// module augmentation (`index.ts:19-24`, `9d0c97b9d2`); the port cannot
+  /// augment a struct across packages, so the caller supplies the already
+  /// filtered provider result as a thunk instead. The tool registry's provider
+  /// prefers it over re-resolving the scope, so admission decided before
+  /// assembly governs this step's declared schemas.
+  tool_provider : (() -> ToolProviderResult)?
 }
 
 ///|
 /// A bare assembly context: no scope, no extension fields.
 /// Source: `index.ts:614` — `assemble(context: AssembleContext = {})`.
 pub fn AssembleContext::none() -> AssembleContext {
-  { scope: None, fields: Map([]), }
+  { scope: None, fields: Map([]), tool_provider: None, }
 }
 
 ///|
 /// An assembly context addressing one scope.
 /// Source: `index.ts:614` — `assemble({ scope })`.
 pub fn AssembleContext::for_scope(scope : @scope.ScopeKey) -> AssembleContext {
-  { scope: Some(scope), fields: Map([]), }
+  { scope: Some(scope), fields: Map([]), tool_provider: None, }
 }
 
 ///|
@@ -79,7 +98,17 @@ pub fn AssembleContext::with_field(
     fields[entry.0] = entry.1
   }
   fields[name] = value
-  { scope: self.scope, fields, }
+  { scope: self.scope, fields, tool_provider: self.tool_provider, }
+}
+
+///|
+/// This context with the step's tool declarations supplied by its caller.
+/// Source: `index.ts:19-24` — the augmented `toolSet` field.
+pub fn AssembleContext::with_tool_provider(
+  self : AssembleContext,
+  provider : () -> ToolProviderResult,
+) -> AssembleContext {
+  { scope: self.scope, fields: self.fields, tool_provider: Some(provider), }
 }
 
 ///|
@@ -269,14 +298,13 @@ pub fn ToolProviderResult::new(
 }
 
 ///|
-/// One assembled model input, in canonical order and still uninterpolated.
-/// Source: `index.ts:124-129` `PromptAssembly`. TS keeps this merge-extensible
-/// for the same reason `AssembleContext` is; the fields a waterfall listener
-/// adds are the ones already here, so no extension slot is needed.
-pub(all) struct PromptAssembly {
+/// Prompt text contributions the assembly waterfall may transform. Sections and
+/// contexts remain uninterpolated until rendered; tool declarations are owned by
+/// their providers.
+/// Source: `index.ts:125-130` `PromptPresentation`.
+pub(all) struct PromptPresentation {
   sections : Array[AssembledSection]
   contexts : Array[AssembledContext]
-  tools : Array[@llm.ToolSchema]
   /// Registered variables. `Some(value)` is the value for this assembly;
   /// `None` is "registered, but no value here", which rendering a reference to
   /// it then rejects. An absent key is an unregistered name.
@@ -284,10 +312,39 @@ pub(all) struct PromptAssembly {
 }
 
 ///|
-/// Build an empty assembly.
-/// Source: `index.ts:373` — the shape a short-circuiting listener returns.
-pub fn PromptAssembly::empty() -> PromptAssembly {
-  { sections: [], contexts: [], tools: [], variables: Map([]), }
+/// Build an empty presentation.
+/// Source: `agent-loop/tests/loop.spec.ts:628` — the shape a short-circuiting
+/// listener returns.
+pub fn PromptPresentation::empty() -> PromptPresentation {
+  { sections: [], contexts: [], variables: Map([]), }
+}
+
+///|
+/// Completed model input: the presentation plus provider-owned tool
+/// declarations in canonical order.
+/// Source: `index.ts:132-137` `PromptAssembly`. The providers contribute the
+/// fields declared here, so no extension slot is needed.
+pub(all) struct PromptAssembly {
+  sections : Array[AssembledSection]
+  contexts : Array[AssembledContext]
+  tools : Array[@llm.ToolSchema]
+  /// Registered variables, as described on `PromptPresentation::variables`.
+  variables : Map[String, String?]
+}
+
+///|
+/// Attach provider-ordered tool declarations to a transformed presentation.
+/// Source: `index.ts:686` — `{ ...transformed, tools }`.
+pub fn PromptAssembly::from_presentation(
+  presentation : PromptPresentation,
+  tools : Array[@llm.ToolSchema],
+) -> PromptAssembly {
+  {
+    sections: presentation.sections,
+    contexts: presentation.contexts,
+    tools,
+    variables: presentation.variables,
+  }
 }
 
 ///|

@@ -199,6 +199,11 @@ pub struct AgentRegistry[V] {
   /// The open initiator boundaries, outermost first; an inner `None` is an
   /// explicit clearing boundary that hides the outer value.
   priv initiator_stack : Array[Agent[V]?]
+  /// The `turnBoundary` registration this registry was asked to install, or
+  /// `None` until the host does. Source: `index.ts` `Service.init` registering
+  /// `turnBoundaryProjectionDefinition` (`a9c006f9c3`); the port keeps the
+  /// constructor non-registering and exposes the install point instead.
+  priv mut turn_boundary : @session_projection.ProjectionHandle?
 }
 
 ///|
@@ -218,6 +223,7 @@ pub fn[V] AgentRegistry::new(ctx : @cordis.Context[V]) -> AgentRegistry[V] {
     request_error: AgentWaterfall::new(),
     initiator_state: Active,
     initiator_stack: [],
+    turn_boundary: None,
   }
   // The initiator scope's teardown, owned by the registering context — the port
   // of the `ctx.effect` composite at `index.ts:276-279` plus the
@@ -257,6 +263,38 @@ pub fn[V] AgentRegistry::from_context(
 ) -> AgentRegistry[V]? {
   match ctx.get(agent_service) {
     Some(value) => unwrap(value)
+    None => None
+  }
+}
+
+///|
+/// Register the `turnBoundary` projection and retain its handle. The host calls
+/// this explicitly — the port's constructors never register services — and the
+/// registration rides the projection registry's own context effects, so it
+/// unwinds with the host's lifecycle. Re-installing replaces the retained
+/// handle; the previous registration is not disposed here, matching a
+/// re-registration at the same key.
+/// Source: `packages/core/agent/src/projection.ts` plus rc.3's owning registry
+/// (`a9c006f9c3`, `AgentRegistry` registering the definition in `Service.init`).
+pub fn[V] AgentRegistry::install_turn_boundary(
+  self : AgentRegistry[V],
+  projections : @session_projection.SessionProjectionRegistry[V],
+) -> @session_projection.ProjectionHandle raise @session_projection.ProjectionError {
+  let handle = projections.register(turn_boundary_projection_definition())
+  self.turn_boundary = Some(handle)
+  handle
+}
+
+///|
+/// Read one session's turn-boundary cell through the installed handle, or
+/// `None` when the host never installed the projection — the port's
+/// `turnBoundaryOf(session)` capability absence.
+pub fn[V] AgentRegistry::turn_boundary_of(
+  self : AgentRegistry[V],
+  session : @session.Session,
+) -> Json? raise @session_projection.ProjectionError {
+  match self.turn_boundary {
+    Some(handle) => Some(handle.state_of(session))
     None => None
   }
 }
@@ -321,6 +359,11 @@ pub fn[V] AgentRegistry::on_pre_step(
 ///|
 /// Register an `agent/request` listener.
 /// Source: `ctx.on('agent/request', listener)`.
+///
+/// Deprecated in rc.3 (`runtime-types.ts:337`): the step's fixed selection may
+/// not be changed here — a listener that moves provider/model/reasoning effort
+/// makes the request fail. Use `agent.model().select()` before step
+/// preparation. The capability is retained for existing listeners.
 pub fn[V] AgentRegistry::on_request(
   self : AgentRegistry[V],
   listener : (Agent[V], RequestPayload, () -> @llm.LlmCallConfig) -> @llm.LlmCallConfig,

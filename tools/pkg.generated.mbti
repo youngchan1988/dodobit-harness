@@ -3,6 +3,7 @@ package "username/dodobit-harness/tools"
 
 import {
   "moonbitlang/core/debug",
+  "username/dodobit-harness/agent",
   "username/dodobit-harness/cordis",
   "username/dodobit-harness/llm",
   "username/dodobit-harness/scope",
@@ -83,6 +84,8 @@ pub fn pre_decision_deny(String, info? : ToolErrorInfo) -> PreToolDecision
 
 pub let pre_execute_event : String
 
+pub fn project_tool_schema(ToolDefinition, Bool) -> @llm.ToolSchema
+
 pub let ptc_dispatch_log_event : String
 
 pub fn ptc_dispatch_seam((Json, ToolRunContext) -> Json raise) -> PtcDispatchSeam
@@ -140,6 +143,10 @@ pub fn search_paths_result_view(title? : String, paths~ : Array[String], truncat
 pub fn terminal_call_view(String, description? : String, cwd? : String) -> TerminalCallView
 
 pub fn terminal_result_view(title? : String, output? : String, exit_code? : Int, signal? : String) -> TerminalResultView
+
+pub fn tool_activation_context(agent~ : @scope.ScopeKey, model_selection~ : @agent.ModelSelection, signal~ : @agent.CancelSignal) -> ToolActivationContext
+
+pub fn tool_activation_error(String, String) -> ToolActivationError
 
 pub fn tool_args_error(Array[String]) -> ToolArgsError
 
@@ -199,6 +206,15 @@ pub(all) suberror JsonSchemaError {
 pub fn JsonSchemaError::code(Self) -> String
 pub fn JsonSchemaError::message(Self) -> String
 pub fn JsonSchemaError::violations(Self) -> Array[String]
+
+pub(all) suberror ToolActivationError {
+  ToolActivationError(String, String)
+}
+pub fn ToolActivationError::cause(Self) -> String
+pub fn ToolActivationError::code(Self) -> String
+pub fn ToolActivationError::message(Self) -> String
+pub fn ToolActivationError::name(Self) -> String
+pub fn ToolActivationError::tool_name(Self) -> String
 
 pub(all) suberror ToolArgsError {
   ToolArgsError(Array[String])
@@ -424,6 +440,12 @@ pub(all) struct ReadResultView {
   content : Array[@llm.ContentBlock]?
 } derive(Eq, @debug.Debug)
 
+pub struct ResolvedToolSet {
+  // private fields
+}
+pub fn ResolvedToolSet::dispose(Self) -> Unit
+pub fn ResolvedToolSet::view(Self, scope? : @scope.ScopeKey) -> Map[String, ToolDefinition]
+
 pub struct ResultBus[V] {
   // private fields
 }
@@ -478,6 +500,12 @@ pub(all) struct TerminalResultView {
   exit_code : Int?
   signal : String?
 } derive(Eq, @debug.Debug)
+
+pub(all) struct ToolActivationContext {
+  agent : @scope.ScopeKey
+  model_selection : @agent.ModelSelection
+  signal : @agent.CancelSignal
+}
 
 pub(all) enum ToolCallKind {
   Read
@@ -620,6 +648,11 @@ pub(all) enum ToolPresentationMode {
 } derive(Eq, @debug.Debug)
 pub fn ToolPresentationMode::name(Self) -> String
 
+pub(all) struct ToolRegistrationOptions {
+  when : ((ToolActivationContext) -> Bool raise)?
+}
+pub fn ToolRegistrationOptions::new(when? : (ToolActivationContext) -> Bool raise) -> Self
+
 pub(all) struct ToolRestriction {
   allow : Array[String]?
   deny : Array[String]?
@@ -662,10 +695,11 @@ pub fn[V] ToolRuntime::accessor(Self[V]) -> @cordis.Context[V]
 pub fn[V] ToolRuntime::at(Self[V], @cordis.Context[V]) -> Self[V]
 pub fn[V] ToolRuntime::collapse_section(Self[V]) -> @system-prompt.PromptSection
 pub fn[V] ToolRuntime::collapses(Self[V], String, scope? : @scope.ScopeKey, Bool) -> Bool
-pub fn[V] ToolRuntime::execute(Self[V], ToolExecutionInput) -> ToolExecutionResult
-pub fn[V] ToolRuntime::execution_mode(Self[V], ToolExecutionInput) -> ToolExecutionMode
+pub fn[V] ToolRuntime::definitions(Self[V], scope? : @scope.ScopeKey, tool_set? : ResolvedToolSet) -> Array[ToolDefinition]
+pub fn[V] ToolRuntime::execute(Self[V], ToolExecutionInput, tool_set? : ResolvedToolSet) -> ToolExecutionResult
+pub fn[V] ToolRuntime::execution_mode(Self[V], ToolExecutionInput, tool_set? : ResolvedToolSet) -> ToolExecutionMode
 pub fn[V] ToolRuntime::from_context(@cordis.Context[V], (V) -> Self[V]?) -> Self[V]?
-pub fn[V] ToolRuntime::get(Self[V], String, scope? : @scope.ScopeKey) -> ToolDefinition?
+pub fn[V] ToolRuntime::get(Self[V], String, scope? : @scope.ScopeKey, tool_set? : ResolvedToolSet) -> ToolDefinition?
 pub fn[V] ToolRuntime::guard_reason(Self[V], ToolExecution) -> String?
 pub fn[V] ToolRuntime::install_ptc_dispatch(Self[V], PtcDispatchSeam) -> Unit
 pub fn[V] ToolRuntime::mint_token(Self[V]) -> @util.Branded[ToolExecutionTokenTag]
@@ -674,7 +708,7 @@ pub fn[V] ToolRuntime::mount_ptc_runtime(Self[V], PtcRuntimeSeam?) -> Unit
 pub fn[V] ToolRuntime::new(@cordis.Context[V], (@cordis.Context[V]) -> @system-prompt.SystemPrompt[V]?, approval_of? : (@cordis.Context[V]) -> ApprovalService?, config? : ToolConfig) -> Result[Self[V], String]
 pub fn[V] ToolRuntime::on_change(Self[V], () -> Result[Unit, String]) -> () -> Unit
 pub fn[V] ToolRuntime::present_as(Self[V], ToolPresentationMode) -> Result[() -> Unit, String]
-pub fn[V] ToolRuntime::register(Self[V], ToolDefinition) -> Result[() -> Unit, String]
+pub fn[V] ToolRuntime::register(Self[V], ToolDefinition, options? : ToolRegistrationOptions) -> Result[() -> Unit, String]
 pub fn[V] ToolRuntime::register_execute(Self[V], (ToolRunContext, () -> ToolExecutionResult raise) -> ToolExecutionResult raise, prepend? : Bool, global? : Bool) -> () -> Bool
 pub fn[V] ToolRuntime::register_guard(Self[V], (ToolExecution) -> String?) -> Result[() -> Unit, String]
 pub fn[V] ToolRuntime::register_post_execute(Self[V], ((ToolExecution, ToolExecutionResult), () -> PostToolDecision raise) -> PostToolDecision raise, prepend? : Bool, global? : Bool) -> () -> Bool
@@ -682,13 +716,14 @@ pub fn[V] ToolRuntime::register_pre_execute(Self[V], (ToolExecution, () -> PreTo
 pub fn[V] ToolRuntime::register_result(Self[V], (ToolExecution, ToolExecutionResult) -> Unit raise, prepend? : Bool, global? : Bool) -> () -> Bool
 pub fn[V] ToolRuntime::register_service(Self[V], (Self[V]) -> V) -> Result[() -> Unit, @cordis.RegistryError]
 pub fn[V] ToolRuntime::require_ptc_runtime(Self[V], ToolPresentationMode) -> Result[PtcRuntimeSeam, String]
-pub fn[V] ToolRuntime::resolve_execution(Self[V], String, scope? : @scope.ScopeKey, Bool) -> ToolDefinition?
+pub fn[V] ToolRuntime::resolve(Self[V], @scope.ScopeKey, @agent.ModelSelection, signal? : @agent.CancelSignal) -> Result[ResolvedToolSet, ToolActivationError]
+pub fn[V] ToolRuntime::resolve_execution(Self[V], String, scope? : @scope.ScopeKey, Bool, tool_set? : ResolvedToolSet) -> ToolDefinition?
 pub fn[V] ToolRuntime::restrict(Self[V], ToolRestriction) -> Result[() -> Unit, String]
-pub fn[V] ToolRuntime::schemas(Self[V], scope? : @scope.ScopeKey) -> Array[@llm.ToolSchema]
-pub fn[V] ToolRuntime::sdk_schemas(Self[V], scope? : @scope.ScopeKey) -> Array[ToolSdkSchema]
+pub fn[V] ToolRuntime::schemas(Self[V], scope? : @scope.ScopeKey, tool_set? : ResolvedToolSet) -> Array[@llm.ToolSchema]
+pub fn[V] ToolRuntime::sdk_schemas(Self[V], scope? : @scope.ScopeKey, tool_set? : ResolvedToolSet) -> Array[ToolSdkSchema]
 pub fn[V] ToolRuntime::sdk_section(Self[V]) -> @system-prompt.PromptSection
 pub fn[V] ToolRuntime::set_warning_sink(Self[V], (String) -> Unit) -> Unit
-pub fn[V] ToolRuntime::wire_schemas(Self[V], scope? : @scope.ScopeKey) -> @system-prompt.ToolProviderResult
+pub fn[V] ToolRuntime::wire_schemas(Self[V], scope? : @scope.ScopeKey, tool_set? : ResolvedToolSet) -> @system-prompt.ToolProviderResult
 
 pub(all) struct ToolSdkSchema {
   name : String
@@ -743,6 +778,8 @@ pub type PostExecuteWaterfall[V] = ToolWaterfall[V, (ToolExecution, ToolExecutio
 pub type PreExecuteWaterfall[V] = ToolWaterfall[V, ToolExecution, PreToolDecision]
 
 pub type SdkRenderer = (Array[ToolSdkSchema], PtcProgramFormat) -> String
+
+pub type ToolActivationCondition = (ToolActivationContext) -> Bool raise
 
 pub type ToolExecutionToken = @util.Branded[ToolExecutionTokenTag]
 

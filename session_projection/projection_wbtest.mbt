@@ -92,3 +92,30 @@ test "the stateVersion rejection matches the TS message (index.ts:270)" {
     "session projection \"test/marks\" stateVersion must be a non-negative integer, got -1",
   )
 }
+
+///|
+/// The registry-level keyed read is deprecated but still works, and reports
+/// each key once per registry — the port's stand-in for
+/// `ctx.logger.warn` (see `projection.mbt`'s header).
+/// Source: `index.ts:306-320` `stateOf`; `compatibility.spec.ts:110-126`.
+test "records one deprecation per key for registry-level reads (compatibility.spec.ts:110)" {
+  let ctx : @cordis.Context[Unit] = @cordis.Context::new()
+  let store = @session.SessionStore::new()
+  let registry = SessionProjectionRegistry::new(ctx, store)
+  let session = store.create() catch {
+    @session.SessionError::Rejected(message) => abort(message)
+    @session.SessionError::SessionForkError(message, _) => abort(message)
+  }
+  let read = fn(key) {
+    let _ = registry.state_of(session, key) catch {
+      Rejected(message) => abort(message)
+    }
+  }
+  // Two reads of one key report once; another key reports once more.
+  read("test/legacy")
+  read("test/legacy")
+  read("test/missing-legacy")
+  assert_eq(registry.state.deprecated_state_of_keys, [
+    "test/legacy", "test/missing-legacy",
+  ])
+}

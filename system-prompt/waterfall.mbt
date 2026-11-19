@@ -30,13 +30,23 @@
 // gets its own two-method type. The event name and its deliberately unfiltered
 // delivery are what stay from the TS declaration.
 //
-// **Sync-first.** `next` is a plain thunk returning the downstream assembly
-// where TS returns `Promise<PromptAssembly>`; the ported waterfall in
+// **Sync-first.** `next` is a plain thunk returning the downstream presentation
+// where TS returns `Promise<PromptPresentation>`; the ported waterfall in
 // `cordis/events.mbt:328` makes the same substitution.
+//
+// **The payload is `PromptPresentation`, not `PromptAssembly`.** TS narrowed the
+// waterfall's type so listeners transform text only; tool declarations stay
+// provider-owned and are attached after the waterfall (`index.ts:673`, `:686`).
+// `PromptPresentation` has no `tools` field, so the narrowing is structural.
 
 ///|
 /// The `system-prompt/assemble` event name.
 /// Source: `index.ts:31`.
+/// Presentation waterfall over assembled sections, contexts, and variables.
+/// Scoped listeners receive only that scope's presentations. The returned text
+/// is authoritative; tool declarations remain provider-owned. A registered
+/// complete section is restored after this waterfall, so listeners cannot add
+/// to or replace that scope's system prompt.
 pub let assemble_event : String = "system-prompt/assemble"
 
 ///|
@@ -72,7 +82,7 @@ priv struct AssemblyHook[V] {
   id : Int
   owner : @cordis.Context[V]
   global : Bool
-  callback : (PromptAssembly, AssembleContext, () -> PromptAssembly) -> PromptAssembly
+  callback : (PromptPresentation, AssembleContext, () -> PromptPresentation) -> PromptPresentation
 }
 
 ///|
@@ -98,7 +108,7 @@ pub fn[V] AssemblyWaterfall::new() -> AssemblyWaterfall[V] {
 /// registration and reports whether it was still live.
 pub fn[V] AssemblyWaterfall::on(
   self : AssemblyWaterfall[V],
-  listener : (PromptAssembly, AssembleContext, () -> PromptAssembly) -> PromptAssembly,
+  listener : (PromptPresentation, AssembleContext, () -> PromptPresentation) -> PromptPresentation,
   owner : @cordis.Context[V],
   prepend? : Bool = false,
   global? : Bool = false,
@@ -163,9 +173,9 @@ fn[V] admits(
 pub fn[V] AssemblyWaterfall::dispatch(
   self : AssemblyWaterfall[V],
   carrier : @scope.ScopeCarrier[V],
-  assembly : PromptAssembly,
+  assembly : PromptPresentation,
   context : AssembleContext,
-) -> Result[PromptAssembly, String] {
+) -> Result[PromptPresentation, String] {
   match
     @scope.check_scoped_dispatch(
       assemble_event,
@@ -183,8 +193,8 @@ pub fn[V] AssemblyWaterfall::dispatch(
   }
   let mut index = 0
   // `cell` holds `chain` so the closure can pass itself as the listeners' next.
-  let cell : Array[() -> PromptAssembly] = []
-  let chain = fn() -> PromptAssembly {
+  let cell : Array[() -> PromptPresentation] = []
+  let chain = fn() -> PromptPresentation {
     let current = index
     index = current + 1
     match hooks.get(current) {

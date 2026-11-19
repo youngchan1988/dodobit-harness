@@ -194,6 +194,19 @@ fn section_names(assembly : @system_prompt.PromptAssembly) -> Array[String] {
 }
 
 ///|
+/// The section names of a waterfall presentation, in order — the listener-side
+/// counterpart of `section_names`, since the two records are distinct types.
+fn presentation_section_names(
+  assembly : @system_prompt.PromptPresentation,
+) -> Array[String] {
+  let names : Array[String] = []
+  for section in assembly.sections {
+    names.push(section.name)
+  }
+  names
+}
+
+///|
 /// The names of an assembly's tools, in order.
 /// Source: `tool-order.spec.ts:16-18` `names`.
 fn tool_names(assembly : @system_prompt.PromptAssembly) -> Array[String] {

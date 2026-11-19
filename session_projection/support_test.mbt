@@ -420,6 +420,60 @@ fn cut_unit() -> @session_projection.ProjectionDefinition {
 }
 
 ///|
+/// A client-visible counter: `state` is the event count multiplied by `step`.
+/// The retained-reader cases need two units over one key with different fold
+/// semantics, so the spec's `apply: state => state + 10` replacement
+/// (`registration-reader.spec.ts:76`) has a place to live.
+fn counter_unit(
+  key : String,
+  state_version : Int,
+  step : Int,
+) -> @session_projection.ProjectionDefinition {
+  @session_projection.ProjectionDefinition::new(
+    key,
+    nonnegative_int_schema,
+    fn(_header, _inherited) { jnum(0.0) },
+    fn(state, _event) {
+      jnum((as_int(state, "a counter state") + step).to_double())
+    },
+    wire=@session_projection.ProjectionWire::new(nonnegative_int_schema, fn(
+      state,
+    ) {
+      state
+    }),
+    state_version~,
+  )
+}
+
+///|
+/// A client-visible counter whose owner keeps it out of Session summaries —
+/// the spec's `excludedUnit` (`summary.spec.ts:45-54`).
+fn summary_excluded_unit() -> @session_projection.ProjectionDefinition {
+  @session_projection.ProjectionDefinition::new(
+    "test/summary-excluded",
+    nonnegative_int_schema,
+    fn(_header, _inherited) { jnum(0.0) },
+    fn(state, _event) {
+      jnum((as_int(state, "a summary-excluded state") + 1).to_double())
+    },
+    wire=@session_projection.ProjectionWire::new(
+      nonnegative_int_schema,
+      fn(state) { state },
+      summary=false,
+    ),
+    state_version=1,
+  )
+}
+
+///|
+/// The sorted copy of a key list, without mutating it.
+fn sorted_strings(keys : Array[String]) -> Array[String] {
+  let copy = keys.copy()
+  copy.sort()
+  copy
+}
+
+///|
 /// The one service value a mounted test context carries.
 enum TestService {
   Projections(@session_projection.SessionProjectionRegistry[TestService])
@@ -718,11 +772,11 @@ fn hydrate_of(
 }
 
 ///|
-/// One registered unit, or an abort.
+/// One registered unit's retained reader, or an abort.
 fn register_unit(
   registry : @session_projection.SessionProjectionRegistry[TestService],
   definition : @session_projection.ProjectionDefinition,
-) -> @cordis.Disposable {
+) -> @session_projection.ProjectionHandle {
   registry.register(definition) catch {
     @session_projection.Rejected(message) =>
       abort("registration rejected: \{message}")

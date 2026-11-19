@@ -408,6 +408,9 @@ pub(all) struct PreStepPayload {
   messages : Array[@llm.Message]
   /// The current turn's cancellation signal.
   signal : CancelSignal
+  /// Captured step selection, retained across retries; omitted effort uses
+  /// adapter defaults. Source: `runtime-types.ts:320` `payload.modelSelection`.
+  model_selection : ModelSelection
 }
 
 ///|

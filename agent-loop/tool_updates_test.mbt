@@ -235,3 +235,116 @@ test "sends deferred declarations and recorded update blocks on an in-history ro
     None => abort("expected a logged request header")
   }
 }
+
+// ---------------------------------------------------------------------------
+// Step-time tool activation (`tool-updates.spec.ts:120-260`, rc.3 `9d0c97b9d2`)
+//
+// The suite's `describe('step-time tool activation')` pins the agent-loop half
+// of conditional admission: the step's captured selection drives `when`, the
+// resolved set decides declarations and dispatch, and a raised condition ends
+// the turn with `TOOL_ACTIVATION_FAILED`. Two of its cases have no subject in
+// the synchronous port and are recorded here rather than dropped silently: the
+// async-condition cancellation case (`:162`) needs a condition that can still
+// be in flight, and "closes the step tool set after a rejected proposal"
+// (`:225`) reads `context.toolSet.view(agent)` inside a prompt section, which
+// the port cannot expose because `AssembleContext` carries the already-filtered
+// provider result instead of the set (`system-prompt/types.mbt`). The set's
+// closure is structural here: it is private to the step and disposed at every
+// exit of `pre_step` / `drive_turn`.
+// ---------------------------------------------------------------------------
+
+///|
+/// `tool-updates.spec.ts:122`: the condition sees the step's captured model
+/// selection, so a tool enabled for one model is neither declared nor callable
+/// under another. The historical name then answers `UNKNOWN_TOOL`.
+test "uses the step model selection for conditions and rejects a historical name after removal (tool-updates.spec.ts:122)" {
+  let harness = loop_harness()
+  let agent = loop_create(harness, "activation-model", options=mock_options())
+  let selected : Array[String] = []
+  let calls : Ref[Int] = { val: 0, }
+  let definition = content_tool("conditional", true, fn(_arguments) {
+    calls.val = calls.val + 1
+    [@llm.Text({ text: "done", })]
+  })
+  let _ = loop_ok(
+    harness.tools.register(
+      definition,
+      options=@tools.ToolRegistrationOptions::new(when=fn(context) {
+        selected.push(context.model_selection.model)
+        context.model_selection.model == "enabled"
+      }),
+    ),
+  )
+  let select = fn(model : String) {
+    agent.model().select({ provider: "mock", model, reasoning_effort: None, }) catch {
+      _ => abort("the live agent must accept a model selection")
+    }
+  }
+  select("enabled")
+  harness.llm.push(tool_response("allowed", "conditional", "{}"))
+  harness.llm.push(text_response("done"))
+  loop_followup(harness, agent, "enabled")
+  select("disabled")
+  harness.llm.push(tool_response("removed", "conditional", "{}"))
+  harness.llm.push(text_response("done"))
+  loop_followup(harness, agent, "try the historical name")
+
+  // One step resolution per step: the tool-call step and the text step of each
+  // turn, each carrying that step's captured selection.
+  assert_eq(selected, ["enabled", "enabled", "disabled", "disabled"])
+  assert_eq(calls.val, 1)
+  assert_eq(harness.llm.seen().map(fn(request) { request.model }), selected)
+  // The withheld tool left the declaration set, which logs a removal.
+  let developers = developer_events(agent.session())
+  match developers[developers.length() - 1].data {
+    @session.DeveloperMessage(data) =>
+      assert_eq(tool_change_names(data.message), ["-conditional"])
+    _ => abort("the last developer event must be the tool-change message")
+  }
+  let mut result_code : String? = None
+  for event in agent.session().snapshot_events() {
+    match event.data {
+      @session.ToolResult(data) =>
+        if result_call_id(data) == "removed" {
+          result_code = match data.error {
+            Some(error) => Some(error.code)
+            None => None
+          }
+        }
+      _ => ()
+    }
+  }
+  assert_eq(result_code, Some("UNKNOWN_TOOL"))
+}
+
+///|
+/// `tool-updates.spec.ts:204`: a raised condition fails step preparation
+/// instead of removing the tool. Nothing about the step is admitted — no
+/// request reaches the runtime — and the turn ends with the activation code.
+test "reports condition failures without admitting a partial request (tool-updates.spec.ts:204)" {
+  let harness = loop_harness()
+  let agent = loop_create(harness, "activation-failure", options=mock_options())
+  let definition = content_tool("conditional", true, fn(_arguments) {
+    [@llm.Text({ text: "unused", })]
+  })
+  let _ = loop_ok(
+    harness.tools.register(
+      definition,
+      options=@tools.ToolRegistrationOptions::new(when=fn(_context) raise {
+        raise Failure("credential storage unavailable")
+      }),
+    ),
+  )
+  loop_followup(harness, agent, "inspect")
+
+  assert_eq(harness.llm.seen().length(), 0)
+  let types = event_types(agent.session())
+  for forbidden in ["request/header", "system/message", "user/message"] {
+    assert_false(types.contains(forbidden))
+  }
+  match turn_end_reason(agent.session()) {
+    Some(@session.Error(failure)) =>
+      assert_eq(failure.code, "TOOL_ACTIVATION_FAILED")
+    _ => abort("the turn must end with the activation failure")
+  }
+}

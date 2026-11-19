@@ -67,6 +67,41 @@
 // the port cannot clone what JSON cannot carry and the unit contract forbids
 // it. For every state a conforming unit produces the two are identical.
 
+// **`register` returns a `ProjectionHandle`, not an awaitable.** rc.3's
+// `5ecf33aab1` makes `register` an async acquisition that resolves to a
+// `ProjectionHandle<S>` and doubles as the legacy disposer
+// (`index.ts:280-345`): callers must await it before publishing consumers,
+// an owner unload before the handoff rejects the registration, and an ignored
+// rejection is reported asynchronously. This port has no Promise, no async
+// activation window, and a synchronous registration whose rejections already
+// raise (above), so the port returns the ready handle directly. The three
+// async-only cases therefore have no counterpart and are not faked: there is
+// no "await before publish" window to close, no "unload before return"
+// rejection, and no unhandled-rejection log. What the handle itself carries
+// ports exactly: `state_of` reads through the ORIGINAL unit even after
+// release (a released registration's cells stay reachable through the handle,
+// so it keeps folding new events on demand), and `dispose` releases one
+// reference through the same idempotent effect disposer the owner fiber runs,
+// so a double `dispose`, or `dispose` after the owner unloaded, decrements
+// nothing further. Callers that held the old `Disposable` return value call
+// `handle.dispose()`.
+//
+// **The deprecation warning is a `println`.** TS logs
+// `sessionProjections.stateOf(...) is deprecated ...` through `ctx.logger.warn`,
+// once per key per registry. The port's cordis layer has no logger service
+// (`cordis/context.mbt` header), so the warning goes to standard output, once
+// per key per registry, keeping the message text and the once-per-key
+// deduplication. The registry-level `state_of` stays because host readers that
+// predate handles still call it.
+//
+// **Summary keys are an `Array[String]` cache, not a `ReadonlySet`.** TS
+// derives a `Set` and hands it to the key-taking read faces as-is
+// (`ProjectionKeySelection`, `index.ts:138-156`, `:503-520`). The port's key
+// selection is already `Array[String]?` (see `snapshot`), so `summary_keys`
+// returns a cached array: the same array reference until a registration or a
+// release changes the key table, rebuilt on the next read after that. The
+// stability contract upstream states for a held set holds for a held array.
+
 ///|
 /// One registration's per-session cells.
 ///
@@ -128,12 +163,25 @@ priv struct ProjectionState {
   mut listeners : Array[ListenerEntry]
   /// The next listener registration id.
   mut next_listener : Int
+  /// Stable summary key array; `None` means "rebuild from registrations".
+  /// Dropped whenever a registration or a final release changes the key table.
+  /// Source: `index.ts:249` `summaryKeySet`.
+  mut summary_keys : Array[String]?
+  /// Keys whose deprecated registry-level read has already been reported.
+  /// Source: `index.ts:251` `deprecatedStateOfKeys`.
+  deprecated_state_of_keys : Array[String]
 }
 
 ///|
 /// Install an empty registry state.
 fn ProjectionState::new() -> ProjectionState {
-  { registrations: Map([]), listeners: [], next_listener: 0, }
+  {
+    registrations: Map([]),
+    listeners: [],
+    next_listener: 0,
+    summary_keys: None,
+    deprecated_state_of_keys: [],
+  }
 }
 
 ///|
@@ -485,64 +533,120 @@ pub fn[V] SessionProjectionRegistry::from_context(
 }
 
 ///|
-/// Register one domain's unit.
-/// Source: `index.ts:233-293` `register`. The registration is an effect on the
-/// calling context's owner: disposing the owner (or calling the returned
-/// disposer) removes the key — and the unit's cached cells — from subsequent
-/// drives and snapshots.
+/// One effect-owned registration with a reader retained independently of
+/// registration.
 ///
-/// 0.2.1-rc.2 returns the Cordis effect's own disposer from `register`
-/// (`index.ts:292-293`, `return dispose`, replacing the `() => void dispose()`
-/// wrapper) so a caller yielding it into a composite effect keeps one live
-/// disposer the effect can adopt. The port already returns the exact
-/// `Context::effect` disposer — it never wrapped it — so the change converges
-/// the port and upstream; the case that guards the lifetime is
-/// `projection_test.mbt` "keeps a yielded registration live until the composite
-/// finishes using it".
+/// The handle holds the `Registration` it acquired, not the key: after the
+/// registration leaves the live table (by `dispose` or by the owner fiber
+/// unloading) the handle still folds its ORIGINAL unit over new events on
+/// demand. A later registration of the same key — even at a new stateVersion —
+/// builds its own registration and does not affect this reader.
+/// Source: `index.ts:47-61` `ProjectionHandle`.
+pub struct ProjectionHandle {
+  priv registration : Registration
+  priv dispose : @cordis.Disposable
+}
+
+///|
+/// Read the unit's current state through this handle's original registration,
+/// folding new Session events on demand. Only this unit's cell is materialized;
+/// the other registered units are left untouched. The returned value is live;
+/// do not mutate it.
+/// Source: `index.ts:300-305` — `handle.stateOf` calling `cellFor(registration, …)`.
+pub fn ProjectionHandle::state_of(
+  self : ProjectionHandle,
+  session : @session.Session,
+) -> Json raise ProjectionError {
+  cell_for(self.registration, session).state
+}
+
+///|
+/// Release this registration from drives, snapshots, and checkpoints without
+/// invalidating the reader. Releases one reference; the unit leaves the live
+/// table when the last reference is released. Calling it again — or after the
+/// owner fiber unloaded — is a no-op, because it runs the same idempotent
+/// effect disposer the owner runs.
+/// Source: `index.ts:292-295` — `handle.dispose` awaiting the effect disposer.
+pub fn ProjectionHandle::dispose(self : ProjectionHandle) -> Unit {
+  (self.dispose)()
+}
+
+///|
+/// The summary membership of a wire block as a registration message spells it:
+/// `undefined` for a host-only unit, `true` / `false` otherwise.
+/// Source: `index.ts:283-285` — `String(existing.def.wire?.summary)`.
+fn wire_summary_text(wire : ProjectionWire?) -> String {
+  match wire {
+    None => "undefined"
+    Some(wire) => if wire.summary { "true" } else { "false" }
+  }
+}
+
+///|
+/// Register one domain's unit and return its retained reader.
+/// Source: `index.ts:280-345` `register` / `acquire`. The registration is an
+/// effect on the calling context's owner: disposing the owner, or calling the
+/// returned handle's `dispose`, releases one reference; the final release
+/// removes the key — and the unit's cached cells — from subsequent drives,
+/// snapshots, and checkpoints. A retained handle keeps reading through its
+/// original unit afterwards (see `ProjectionHandle`).
 ///
-/// The two rejections run before the effect is installed; see the file header.
+/// The three rejections run before the effect is installed; see the file
+/// header. A rejected registration installs nothing and returns no handle.
 pub fn[V] SessionProjectionRegistry::register(
   self : SessionProjectionRegistry[V],
   definition : ProjectionDefinition,
-) -> @cordis.Disposable raise ProjectionError {
+) -> ProjectionHandle raise ProjectionError {
   if definition.state_version < 0 {
     raise Rejected(
       "session projection \{quoted(definition.key)} stateVersion must be a non-negative integer, got \{definition.state_version}",
     )
   }
   match self.state.registrations.get(definition.key) {
-    Some(existing) =>
+    Some(existing) => {
       if existing.def.state_version != definition.state_version {
         raise Rejected(
           "session projection key \{quoted(definition.key)} is already registered at stateVersion \{existing.def.state_version}; refusing to share it with stateVersion \{definition.state_version}",
         )
       }
+      if wire_summary_text(existing.def.wire) !=
+        wire_summary_text(definition.wire) {
+        raise Rejected(
+          "session projection key \{quoted(definition.key)} is already registered with summary=\{wire_summary_text(existing.def.wire)}; refusing to share it with summary=\{wire_summary_text(definition.wire)}",
+        )
+      }
+    }
     None => ()
   }
   let state = self.state
   let key = definition.key
-  self.accessor.effect(fn(scope) {
-    match state.registrations.get(key) {
-      None =>
-        state.registrations.set(key, {
-          def: definition,
-          cells: Map([]),
-          refs: 1,
-        })
-      Some(existing) => existing.refs = existing.refs + 1
+  // The effect body runs immediately and cannot raise, so the reference is
+  // acquired before the effect installs and the disposer captures it directly.
+  let registration = match state.registrations.get(key) {
+    None => {
+      let created : Registration = { def: definition, cells: Map([]), refs: 1, }
+      state.registrations.set(key, created)
+      // A new key changes the summary key table.
+      state.summary_keys = None
+      created
     }
+    Some(existing) => {
+      existing.refs = existing.refs + 1
+      existing
+    }
+  }
+  let dispose = self.accessor.effect(fn(scope) {
     scope.push(fn() {
-      match state.registrations.get(key) {
-        None => ()
-        Some(live) => {
-          live.refs = live.refs - 1
-          if live.refs == 0 {
-            state.registrations.remove(key)
-          }
-        }
+      // The captured registration, not a key lookup: a handle that outlives
+      // its registration must release the reference it actually acquired.
+      registration.refs = registration.refs - 1
+      if registration.refs == 0 {
+        state.registrations.remove(key)
+        state.summary_keys = None
       }
     })
   })
+  { registration, dispose, }
 }
 
 ///|
@@ -563,15 +667,27 @@ pub fn[V] SessionProjectionRegistry::on_changed(
 }
 
 ///|
-/// Read one unit's current host state after materializing every registered unit
-/// at the Session cursor. Unrelated wire views are not produced. The returned
-/// value is live; callers must not mutate it.
-/// Source: `index.ts:319-327` `stateOf`.
+/// Read a registered unit's current state after materializing every registered
+/// unit at the Session cursor. Unrelated wire views are not produced. The
+/// returned value is live; callers must not mutate it. A released key has no
+/// value. The first read of each key logs one deprecation warning per registry.
+///
+/// Prefer `ProjectionHandle::state_of` from a registration you hold: it
+/// materializes only the unit being read and survives release.
+/// Source: `index.ts:306-320` `stateOf` — kept for callers from before
+/// retained handles, with the same deprecation text.
 pub fn[V] SessionProjectionRegistry::state_of(
   self : SessionProjectionRegistry[V],
   session : @session.Session,
   key : String,
 ) -> Json? raise ProjectionError {
+  if !self.state.deprecated_state_of_keys.contains(key) {
+    self.state.deprecated_state_of_keys.push(key)
+    // The port has no `ctx.logger.warn`; see the file header.
+    println(
+      "sessionProjections.stateOf(session, \{quoted(key)}) is deprecated; read handle.stateOf(session) from an awaited registration, or use the owning domain service",
+    )
+  }
   match self.state.registrations.get(key) {
     None => None
     Some(registration) => {
@@ -644,6 +760,33 @@ pub fn[V] SessionProjectionRegistry::cached_snapshot(
   match as_of_seq {
     None => None
     Some(as_of_seq) => Some(ProjectionSnapshot::new(as_of_seq, values))
+  }
+}
+
+///|
+/// The keys a Session summary carries: every registered client-visible key
+/// whose unit does not declare `summary: false`. The returned array is stable —
+/// the same reference on every call — until a registration or its final
+/// release changes the key table, so a consumer may hold it across rows. Pass
+/// it to a key-taking read face such as `cached_snapshot(session, keys~)` or
+/// `view_checkpoint(rows, keys~)`; do not mutate it.
+/// Source: `index.ts:503-520` `summaryKeys` / `deriveSummaryKeys`.
+pub fn[V] SessionProjectionRegistry::summary_keys(
+  self : SessionProjectionRegistry[V],
+) -> Array[String] {
+  match self.state.summary_keys {
+    Some(keys) => keys
+    None => {
+      let keys : Array[String] = []
+      for _, registration in self.state.registrations {
+        match registration.def.wire {
+          Some(wire) => if wire.summary { keys.push(registration.def.key) }
+          None => ()
+        }
+      }
+      self.state.summary_keys = Some(keys)
+      keys
+    }
   }
 }
 

@@ -22,6 +22,20 @@
 // state type for one key, which the registration-time `stateVersion` check now
 // carries alone.
 //
+// **The host state table is gone upstream too, and the port never had one.**
+// rc.3's `ff731c72de` deleted `SessionProjectionStateMap` (the host fold-state
+// table) from `types.ts` and replaced the remaining type mechanics with the
+// summary-only family: `SessionProjectionSummaryExcluded` (a type-only mark), and
+// the derived `SessionProjectionViewValue` / `SessionProjectionViewValues` /
+// `SessionProjectionSummaryExcludedKey` / `SessionProjectionSummaryValues`
+// aliases. All of those are type-level: the mark never exists at runtime; the
+// one runtime fact is the `summary: false` a unit declares on its wire block
+// (see `ProjectionWire` below and `SessionProjectionRegistry::summary_keys`),
+// and the summary key set is derived from that field. The port's deviation
+// recorded above (both tables dropped, keys are plain strings, state is JSON)
+// therefore now matches what TS retains as a single client-view table; nothing
+// beyond the `summary` field needs porting.
+//
 // **State is `@util.JsonValue`, not a type parameter.** TS keeps the live state
 // as the unit's own `S` and only serializes at the checkpoint boundary. The
 // unit contract already says `state` MUST be plain JSON (`index.ts:45-46`, the
@@ -72,6 +86,12 @@ pub(all) struct ProjectionWire {
   /// compares them with `json_identity`; an object-valued view MUST reuse its
   /// reference to suppress publication across internal-only state changes.
   view : (Json) -> Json
+  /// Whether a Session summary carries this unit; omitted means `true`.
+  /// A unit declares `false` to keep its value out of summary reads; the
+  /// summary key set (`summary_keys`) skips exactly those keys. Sharing a key
+  /// across registrations with different marks is refused at registration.
+  /// Source: `index.ts:104-111` — the `wire.summary` field, `@default true`.
+  summary : Bool
 }
 
 ///|
@@ -79,8 +99,9 @@ pub(all) struct ProjectionWire {
 pub fn ProjectionWire::new(
   view_schema : (Json) -> Result[Unit, String],
   view : (Json) -> Json,
+  summary? : Bool = true,
 ) -> ProjectionWire {
-  { view_schema, view, }
+  { view_schema, view, summary, }
 }
 
 ///|

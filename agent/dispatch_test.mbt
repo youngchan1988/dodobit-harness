@@ -159,7 +159,13 @@ test "the three waterfall members dispatch under their declared names (runtime-t
     "agent/pre-step",
     match
       events.waterfall_pre_step(
-        @agent.PreStepPayload::{ turn: 1, step: 1, messages: [], signal, },
+        @agent.PreStepPayload::{
+          turn: 1,
+          step: 1,
+          messages: [],
+          signal,
+          model_selection: test_model_selection(),
+        },
         fn() {
           @agent.Enter(@agent.EnterStep::{
             messages: [],

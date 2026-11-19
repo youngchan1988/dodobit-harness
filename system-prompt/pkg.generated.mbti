@@ -56,12 +56,14 @@ pub fn validate_tool_order(Array[String]?) -> Result[Array[String]?, String]
 pub(all) struct AssembleContext {
   scope : @scope.ScopeKey?
   fields : Map[String, Json]
+  tool_provider : (() -> ToolProviderResult)?
 }
 pub fn AssembleContext::field(Self, String) -> Json?
 pub fn AssembleContext::for_scope(@scope.ScopeKey) -> Self
 pub fn AssembleContext::none() -> Self
 pub fn AssembleContext::string_field(Self, String) -> String?
 pub fn AssembleContext::with_field(Self, String, Json) -> Self
+pub fn AssembleContext::with_tool_provider(Self, () -> ToolProviderResult) -> Self
 
 pub(all) struct AssembledContext {
   name : String
@@ -78,9 +80,9 @@ pub(all) struct AssembledSection {
 pub struct AssemblyWaterfall[V] {
   // private fields
 }
-pub fn[V] AssemblyWaterfall::dispatch(Self[V], @scope.ScopeCarrier[V], PromptAssembly, AssembleContext) -> Result[PromptAssembly, String]
+pub fn[V] AssemblyWaterfall::dispatch(Self[V], @scope.ScopeCarrier[V], PromptPresentation, AssembleContext) -> Result[PromptPresentation, String]
 pub fn[V] AssemblyWaterfall::new() -> Self[V]
-pub fn[V] AssemblyWaterfall::on(Self[V], (PromptAssembly, AssembleContext, () -> PromptAssembly) -> PromptAssembly, @cordis.Context[V], prepend? : Bool, global? : Bool) -> () -> Bool
+pub fn[V] AssemblyWaterfall::on(Self[V], (PromptPresentation, AssembleContext, () -> PromptPresentation) -> PromptPresentation, @cordis.Context[V], prepend? : Bool, global? : Bool) -> () -> Bool
 
 pub struct ChangeBus {
   // private fields
@@ -95,7 +97,7 @@ pub(all) struct PromptAssembly {
   tools : Array[@llm.ToolSchema]
   variables : Map[String, String?]
 }
-pub fn PromptAssembly::empty() -> Self
+pub fn PromptAssembly::from_presentation(PromptPresentation, Array[@llm.ToolSchema]) -> Self
 
 pub(all) struct PromptConfig {
   include_harness_identity : Bool
@@ -120,6 +122,13 @@ pub struct PromptLayer {
 }
 pub fn PromptLayer::new(@scope.ScopeKey?) -> Self
 pub impl @scope.ScopeLayer for PromptLayer
+
+pub(all) struct PromptPresentation {
+  sections : Array[AssembledSection]
+  contexts : Array[AssembledContext]
+  variables : Map[String, String?]
+}
+pub fn PromptPresentation::empty() -> Self
 
 pub(all) struct PromptSection {
   name : String
@@ -147,7 +156,7 @@ pub fn[V] SystemPrompt::from_context(@cordis.Context[V], (V) -> Self[V]?) -> Sel
 pub fn[V] SystemPrompt::get_context_order(Self[V], String) -> Double?
 pub fn[V] SystemPrompt::get_section_order(Self[V], String) -> Double?
 pub fn[V] SystemPrompt::new(@cordis.Context[V], config? : PromptConfig) -> Result[Self[V], String]
-pub fn[V] SystemPrompt::on_assemble(Self[V], @cordis.Context[V], (PromptAssembly, AssembleContext, () -> PromptAssembly) -> PromptAssembly, prepend? : Bool, global? : Bool) -> () -> Bool
+pub fn[V] SystemPrompt::on_assemble(Self[V], @cordis.Context[V], (PromptPresentation, AssembleContext, () -> PromptPresentation) -> PromptPresentation, prepend? : Bool, global? : Bool) -> () -> Bool
 pub fn[V] SystemPrompt::on_change(Self[V], () -> Result[Unit, String]) -> () -> Unit
 pub fn[V] SystemPrompt::refresh_context(Self[V], PromptAssembly, context? : AssembleContext) -> PromptAssembly
 pub fn[V] SystemPrompt::register(Self[V], (Self[V]) -> V) -> Result[() -> Unit, @cordis.RegistryError]

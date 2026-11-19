@@ -220,6 +220,34 @@ test "retains non-native generations of the active delivery marker" {
       Err(_) => false
     },
   )
+  // An ordinary fork records no parent: the inherited cut alone decides that a
+  // marker below it belongs to an earlier generation (`validation.ts:118`).
+  assert_true(
+    match
+      restore_released_v4_artifact(
+        {
+          header: { ..codec_v4_header(true, None), },
+          inherited_event_count: 2,
+          events: [
+            fact,
+            marker(4, "ancestor", 1),
+            {
+              type_: "session/end-seed",
+              seq: 2,
+              time: 3,
+              data: Json::object({ "inherited": Json::boolean(true) }),
+              ignorable: false,
+              surface_op: None,
+              source_event_seqs: None,
+            },
+          ],
+        },
+        known,
+      ) {
+      Ok(_) => true
+      Err(_) => false
+    },
+  )
 }
 
 ///|

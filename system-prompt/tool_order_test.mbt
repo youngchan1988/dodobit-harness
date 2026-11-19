@@ -119,20 +119,28 @@ test "keeps collection order between tools that share a name (tool-order.spec.ts
 }
 
 ///|
-test "canonicalizes BEFORE the assemble waterfall (tool-order.spec.ts:81)" {
+test "keeps ordered provider declarations outside presentation transforms (tool-order.spec.ts:81)" {
   let (ctx, prompt) = mount()
   let _ = prompt.tools(schemas_of([tool("zulu"), tool("alpha")]))
-  let seen : Ref[Array[String]?] = { val: None, }
+  let saw_sections : Ref[Int] = { val: -1, }
   let _ = prompt.on_assemble(ctx, fn(assembly, _context, next) {
-    seen.val = Some(tool_names(assembly))
-    // A listener-appended tool is NOT re-sorted — canonicalization applies to
-    // what the registry contributed, and a listener owns what it emits.
-    assembly.tools.push(tool("aardvark"))
-    next()
+    // The listener receives a `PromptPresentation`: no `tools` field exists, so
+    // it cannot observe or contribute declarations (the type is the assertion
+    // `expect(assembly).not.toHaveProperty('tools')` makes in TS).
+    saw_sections.val = assembly.sections.length()
+    let result = next()
+    result.sections.push(assembled("from-listener", "listener text"))
+    result
   })
   let assembly = expect_ok(prompt.assemble())
-  assert_eq(seen.val, Some(["alpha", "zulu"]))
-  assert_eq(tool_names(assembly), ["alpha", "zulu", "aardvark"])
+  assert_eq(saw_sections.val, 3)
+  // A listener's text transform survives; the tool list is still the
+  // provider's canonical order, with nothing appended by the waterfall.
+  assert_eq(
+    assembly.sections[assembly.sections.length() - 1].name,
+    "from-listener",
+  )
+  assert_eq(tool_names(assembly), ["alpha", "zulu"])
 }
 
 ///|

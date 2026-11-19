@@ -294,7 +294,6 @@ struct AdmissionHarness {
   host : LoopHarness
   prompt : @system_prompt.SystemPrompt[AgentLoopHost]
   agent : @agent.Agent[AgentLoopHost]
-  selection : @agent.ModelSelectionRef
   controller : AdmissionController
 }
 
@@ -325,21 +324,14 @@ fn admission_harness() -> AdmissionHarness raise {
       ),
     ),
   )
-  let selection = @agent.ModelSelectionRef::new()
-  selection.current = Some(admission_selection("capable"))
   let agent = loop_create(
     host,
     "admission",
     options=admission_options("capable"),
   )
-  let _ = @agent.install_model_selection(
-    host.agents,
-    prompt,
-    agent.ctx(),
-    selection,
-  )
+  let _ = @agent.install_model_selection(host.agents, agent.ctx())
   controller.active.val = Some(agent)
-  { host, prompt, agent, selection, controller, }
+  { host, prompt, agent, controller, }
 }
 
 ///|
@@ -378,8 +370,11 @@ fn AdmissionHarness::send(self : AdmissionHarness, text : String) -> Unit raise 
 
 ///|
 /// Switch the provider the next step's assembly captures.
-fn AdmissionHarness::select(self : AdmissionHarness, provider : String) -> Unit {
-  self.selection.current = Some(admission_selection(provider))
+fn AdmissionHarness::select(
+  self : AdmissionHarness,
+  provider : String,
+) -> Unit raise {
+  self.agent.model().select(admission_selection(provider))
 }
 
 ///|
@@ -704,12 +699,14 @@ test "consolidates when the prepared route cannot append prompts, in-history (sy
   admission_case_consolidates(@llm.InHistory)
 }
 
-// --- Group 3: rebuilds prompt and declarations at a series start (spec.ts:123) ---
+// --- Group 3: rebuilds declarations at a series start (spec.ts:123) ---
 
 ///|
 /// `spec.ts:123`: a series start — declared by a pre-step listener for
 /// `explicit`, or produced by a surface replacement for `replacement` —
-/// normalizes the prompt back to one node and rebuilds the declarations.
+/// rebuilds the declarations. An unchanged rendering keeps the surviving
+/// prompt node in place instead of re-baselining node 0, so the previous
+/// request stays a wire prefix (`2676c67f32`).
 fn admission_case_rebuilds_at_series_start(
   tool_update : @llm.ToolUpdate,
   reason : String,
@@ -737,7 +734,9 @@ fn admission_case_rebuilds_at_series_start(
   h.send("add fetch")
 
   let request = h.last_on("capable")
-  request.expect_plain("prompt two")
+  // The rendering is unchanged: the surviving node keeps its place and only
+  // the declarations are rebuilt.
+  assert_eq(request.system_texts(), ["prompt one", "prompt two"])
   match request.tool("fetch") {
     Some(tool) => assert_false(tool.defer_loading)
     None => abort("the rebuilt request must declare the tool")
@@ -781,30 +780,30 @@ fn admission_replace_first_user(session : @session.Session) -> Unit {
 }
 
 ///|
-/// Source: `spec.ts:123` — "rebuilds prompt and declarations at an explicit
-/// series start", addition-only.
-test "rebuilds prompt and declarations at an explicit series start, addition-only (system-prompt-admission.spec.ts:123)" {
+/// Source: `spec.ts:123` — "rebuilds declarations without re-baselining an unchanged prompt at an
+/// explicit series start", addition-only.
+test "rebuilds declarations without re-baselining an unchanged prompt at an explicit series start, addition-only (system-prompt-admission.spec.ts:123)" {
   admission_case_rebuilds_at_series_start(@llm.AdditionOnly, "explicit")
 }
 
 ///|
-/// Source: `spec.ts:123` — "rebuilds prompt and declarations at an explicit
-/// series start", in-history.
-test "rebuilds prompt and declarations at an explicit series start, in-history (system-prompt-admission.spec.ts:123)" {
+/// Source: `spec.ts:123` — "rebuilds declarations without re-baselining an unchanged prompt at an
+/// explicit series start", in-history.
+test "rebuilds declarations without re-baselining an unchanged prompt at an explicit series start, in-history (system-prompt-admission.spec.ts:123)" {
   admission_case_rebuilds_at_series_start(@llm.InHistory, "explicit")
 }
 
 ///|
-/// Source: `spec.ts:123` — "rebuilds prompt and declarations at a replacement
-/// series start", addition-only.
-test "rebuilds prompt and declarations at a replacement series start, addition-only (system-prompt-admission.spec.ts:123)" {
+/// Source: `spec.ts:123` — "rebuilds declarations without re-baselining an unchanged prompt at a
+/// replacement series start", addition-only.
+test "rebuilds declarations without re-baselining an unchanged prompt at a replacement series start, addition-only (system-prompt-admission.spec.ts:123)" {
   admission_case_rebuilds_at_series_start(@llm.AdditionOnly, "replacement")
 }
 
 ///|
-/// Source: `spec.ts:123` — "rebuilds prompt and declarations at a replacement
-/// series start", in-history.
-test "rebuilds prompt and declarations at a replacement series start, in-history (system-prompt-admission.spec.ts:123)" {
+/// Source: `spec.ts:123` — "rebuilds declarations without re-baselining an unchanged prompt at a
+/// replacement series start", in-history.
+test "rebuilds declarations without re-baselining an unchanged prompt at a replacement series start, in-history (system-prompt-admission.spec.ts:123)" {
   admission_case_rebuilds_at_series_start(@llm.InHistory, "replacement")
 }
 
@@ -971,18 +970,20 @@ test "clears every active prompt version on plain routes across repeated request
   admission_case_clears_prompt_versions("plain")
 }
 
-// --- Group 6: normalizes surviving prompt versions at a series start (spec.ts:217) ---
+// --- Group 6: keeps surviving prompt versions at a series start (spec.ts:217) ---
 
 ///|
-/// `spec.ts:217`: an unchanged-text prompt version survives with its text, but
-/// a series start — declared by a listener for `explicit`, or produced by a
-/// tool-set change on a route that cannot carry in-history updates for `tools`
-/// — still collapses it to the single head node.
-fn admission_case_normalizes_surviving(reason : String) -> Unit raise {
+/// `spec.ts:217`: a series start — declared by a listener for `explicit`, or
+/// produced by a tool-set change on a route that cannot carry in-history
+/// updates for `tools` — whose rendering is unchanged emits NO system event:
+/// the surviving node keeps its place, so the previous request stays a wire
+/// prefix. Only the declarations are rebuilt.
+fn admission_case_keeps_surviving(reason : String) -> Unit raise {
   let h = admission_harness()
   h.send("first")
   h.set_prompt("prompt two")
   h.send("second")
+  let system_events = admission_system_events(h.agent.session()).length()
   if reason == "explicit" {
     let _ = h.host.agents.on_pre_step(
       fn(_agent, _payload, next) {
@@ -999,31 +1000,35 @@ fn admission_case_normalizes_surviving(reason : String) -> Unit raise {
   }
   h.send("third")
   let request = h.capable_requests()[2]
-  request.expect_plain("prompt two")
+  assert_eq(request.system_texts(), ["prompt one", "prompt two"])
+  assert_eq(admission_system_events(h.agent.session()).length(), system_events)
   match admission_last_header(h.agent.session()) {
     Some(header) =>
       if reason == "explicit" {
         assert_eq(header.reason, @session.Series)
       } else {
+        // A tool-schema change starts the prompt series without a system event;
+        // the header records the declaration change, not a series flag.
         assert_eq(header.reason, @session.Change)
-        assert_true(header.starts_series)
+        assert_false(header.starts_series)
+        assert_true(request.tool("extra") is Some(_))
       }
     None => abort("the series start must log a header")
   }
 }
 
 ///|
-/// Source: `spec.ts:217` — "normalizes surviving prompt versions with unchanged
-/// text at an explicit series start".
-test "normalizes surviving prompt versions with unchanged text at an explicit series start (system-prompt-admission.spec.ts:217)" {
-  admission_case_normalizes_surviving("explicit")
+/// Source: `spec.ts:217` — "keeps surviving prompt versions with unchanged text
+/// at an explicit series start".
+test "keeps surviving prompt versions with unchanged text at an explicit series start (system-prompt-admission.spec.ts:217)" {
+  admission_case_keeps_surviving("explicit")
 }
 
 ///|
-/// Source: `spec.ts:217` — "normalizes surviving prompt versions with unchanged
-/// text at a tools series start".
-test "normalizes surviving prompt versions with unchanged text at a tools series start (system-prompt-admission.spec.ts:217)" {
-  admission_case_normalizes_surviving("tools")
+/// Source: `spec.ts:217` — "keeps surviving prompt versions with unchanged text
+/// at a tools series start".
+test "keeps surviving prompt versions with unchanged text at a tools series start (system-prompt-admission.spec.ts:217)" {
+  admission_case_keeps_surviving("tools")
 }
 
 // --- Group 8: normalizes capable history on a plain route (spec.ts:284) ---
@@ -1135,9 +1140,11 @@ test "keeps generic config changes and concurrent selection on the same prepared
   h.send("first")
   h.set_prompt("prompt two")
   let _ = h.host.agents.on_request(
-    fn(_agent, _payload, next) {
+    fn(agent, _payload, next) {
       let config = next()
-      h.selection.current = Some(admission_selection("plain"))
+      let _ = agent.model().select(admission_selection("plain")) catch {
+          _ => ()
+        }
       { ..config, temperature: Some(0.5), max_tokens: Some(100), }
     },
     h.host.ctx,
@@ -1156,8 +1163,8 @@ test "keeps generic config changes and concurrent selection on the same prepared
 
 ///|
 /// `spec.ts:334`: a capable instance resumed from the committed events keeps
-/// both prompt versions; a first-pre-step surface replacement makes that first
-/// request a series start, so only the effective version survives.
+/// both prompt versions. A first-pre-step surface replacement still starts a
+/// series, but the rendering is unchanged, so the nodes stay in place.
 fn admission_case_resumes_capable(replace : Bool) -> Unit raise {
   let h = admission_harness()
   h.send("first")
@@ -1181,14 +1188,7 @@ fn admission_case_resumes_capable(replace : Bool) -> Unit raise {
     )
   }
   h.send_on(resumed, "resume")
-  assert_eq(
-    h.capable_requests()[2].system_texts(),
-    if replace {
-      ["prompt two"]
-    } else {
-      ["prompt one", "prompt two"]
-    },
-  )
+  assert_eq(h.capable_requests()[2].system_texts(), ["prompt one", "prompt two"])
   assert_eq(admission_header_reasons(resumed.session()), [
     @session.Initial,
     @session.Resume,
@@ -1225,6 +1225,11 @@ test "normalizes restored history under the resumed instance route (system-promp
     "plain",
     admission_seed_of(h.agent.session()),
   )
+  // The resumed instance declares its route durably, matching upstream
+  // `spec.ts:421-425`'s setup. The port records it immediately after creation
+  // because `create_seeded` exposes no setup hook; setup now runs after
+  // `session/created`, so it could record the same selection.
+  resumed.model().select(admission_selection("plain"))
   h.send_on(resumed, "resume")
   h.plain_requests()[0].expect_plain("prompt two")
   match admission_last_header(resumed.session()) {
@@ -1501,13 +1506,7 @@ fn admission_assembly_harness(id : String) -> AdmissionHarness raise {
   let prompt = loop_prompt(host)
   let agent = loop_create(host, id, options=admission_options("plain"))
   controller.active.val = Some(agent)
-  {
-    host,
-    prompt,
-    agent,
-    selection: @agent.ModelSelectionRef::new(),
-    controller,
-  }
+  { host, prompt, agent, controller, }
 }
 
 ///|
@@ -1522,7 +1521,7 @@ fn admission_assembly_harness(id : String) -> AdmissionHarness raise {
 test "sends no system message when system-prompt/assemble short-circuits with an empty assembly (loop.spec.ts:632)" {
   let h = admission_assembly_harness("a-no-system")
   let _ = h.prompt.on_assemble(h.host.ctx, fn(_assembly, _context, _next) {
-    @system_prompt.PromptAssembly::empty()
+    @system_prompt.PromptPresentation::empty()
   })
   h.send("hi")
   let requests = h.plain_requests()
@@ -1548,7 +1547,7 @@ test "keeps a later nonempty prompt ahead of history after an initially empty as
     _context,
     _next,
   ) {
-    @system_prompt.PromptAssembly::empty()
+    @system_prompt.PromptPresentation::empty()
   })
   h.send("first")
   let first_requests = h.plain_requests()

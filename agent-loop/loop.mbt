@@ -18,6 +18,18 @@
 // liveness check it already performs, and every `await` is a plain call. The
 // degradations are stated at each site rather than left implied.
 //
+// **Setup runs after the Session is announced.** rc.3 (`bf4ab8be26`) merges
+// `prepare` and both publication paths into one `initializeAgent`: the Session
+// is entered and announced (`session/created`), which opens the store-owned
+// write gate, then `setup` and its synchronous `commit` run, and only then
+// does the Agent enter its registry (`agent/created`). Setup therefore appends
+// to a writable Session — which is what a configured route selection needs.
+// The port's `PreparedAgent` splits the old single `publish` into
+// `publish_session` / `publish_agent` so the same order can be expressed. One
+// consequence is the port's own: the mounted persistence backend is a seam with
+// no live-event listener (`persistence.mbt`), so the loop flushes the unstored
+// suffix again after setup to store setup's events exactly once.
+//
 // **`startupTasks` / `trackWrapper` are vacuous.** `:122-131` joins config
 // startup work and public create/resume continuations so `dispose` can await
 // them (`:142-145`). A synchronous startup job has already settled — completed
@@ -72,7 +84,11 @@
 // port's `ProjectionDefinition` carries `Json` state with an explicit validator
 // (`session_projection/types.mbt`), so the schema's job is done by
 // `validate_turn_boundary_state` and the field names are the TS wire names
-// verbatim.
+// verbatim. rc.3 (`a9c006f9c3`) moves the definition to the agent package and
+// gives the registry the registration and the reader
+// (`AgentRegistry::install_turn_boundary` / `turn_boundary_of`); the loop
+// installs it there and registers no second handle for the same key, so the
+// driver's resume anchor and the registry's view are one unit.
 //
 // **`randomUUID` is a counter.** `:429` mints a fresh combined id from
 // `node:crypto`. The port's id sources are deterministic counters
@@ -107,239 +123,31 @@ pub fn agent_loop_inactive_state(state : @cordis.FiberState) -> Bool {
 // ---------------------------------------------------------------------------
 
 ///|
-/// One optional sequence coordinate as JSON `null` or a non-negative integer.
-/// Source: `:46-47` — `zod.number().int().nonnegative().transform(SessionSeq).nullable()`.
-fn turn_boundary_seq_json(seq : @session.SessionSeq?) -> Json {
-  match seq {
-    Some(value) => Json::number(value.value.to_double())
-    None => Json::null()
-  }
-}
-
-///|
-/// One optional step boundary as JSON `null` or `{ kind, seq }`.
-/// Source: `:48-51`.
-fn turn_boundary_boundary_json(boundary : @agent.StepBoundary?) -> Json {
-  match boundary {
-    Some(boundary) =>
-      Json::object({
-        "kind": Json::string(
-          match boundary.kind {
-            @agent.BoundaryStart => "start"
-            @agent.BoundaryEnd => "end"
-          },
-        ),
-        "seq": Json::number(boundary.seq.value.to_double()),
-      })
-    None => Json::null()
-  }
-}
-
-///|
-/// Admit one persisted non-negative integer as a sequence coordinate.
-fn turn_boundary_seq_of(value : Int) -> @session.SessionSeq? {
-  match @session.session_seq(value) {
-    Ok(seq) => Some(seq)
-    Err(_) => None
-  }
-}
-
-///|
-/// Read one optional sequence coordinate back out of a cell.
-fn turn_boundary_read_seq(
-  fields : Map[String, Json],
-  name : String,
-) -> @session.SessionSeq? {
-  match fields.get(name) {
-    Some(Number(value, ..)) => turn_boundary_seq_of(value.to_int())
-    _ => None
-  }
-}
-
-///|
-/// Read one optional step boundary back out of a cell.
-fn turn_boundary_read_boundary(
-  fields : Map[String, Json],
-  name : String,
-) -> @agent.StepBoundary? {
-  match fields.get(name) {
-    Some(Object(inner)) => {
-      let kind = match inner.get("kind") {
-        Some(String(kind)) => kind
-        _ => return None
-      }
-      let seq = match inner.get("seq") {
-        Some(Number(value, ..)) => value.to_int()
-        _ => return None
-      }
-      let kind = match kind {
-        "start" => @agent.BoundaryStart
-        "end" => @agent.BoundaryEnd
-        _ => return None
-      }
-      match turn_boundary_seq_of(seq) {
-        Some(seq) => Some({ kind, seq, })
-        None => None
-      }
-    }
-    _ => None
-  }
-}
-
-///|
-/// Serialize one turn-boundary cell.
-/// Source: `:60-65` `init`.
-fn turn_boundary_state(
-  open_turn_start_seq : @session.SessionSeq?,
-  last_step_start_seq : @session.SessionSeq?,
-  last_step_boundary : @agent.StepBoundary?,
-  last_turn : Int,
-) -> Json {
-  Json::object({
-    "openTurnStartSeq": turn_boundary_seq_json(open_turn_start_seq),
-    "lastStepStartSeq": turn_boundary_seq_json(last_step_start_seq),
-    "lastStepBoundary": turn_boundary_boundary_json(last_step_boundary),
-    "lastTurn": Json::number(last_turn.to_double()),
-  })
-}
-
-///|
-/// Whether one JSON value is a non-negative integer.
-fn turn_boundary_is_count(value : Json) -> Bool {
-  match value {
-    Number(raw, ..) => raw >= 0.0 && raw.to_int().to_double() == raw
-    _ => false
-  }
-}
-
-///|
-/// Accept one persisted turn-boundary cell.
-/// Source: `:45-53` — the `stateSchema` of the same definition.
+/// Accept one persisted turn-boundary cell. The definition moved to the agent
+/// package in rc.3 (`agent/turn_boundary.mbt`); this forwards so the loop's
+/// existing callers and tests keep one name.
 pub fn validate_turn_boundary_state(value : Json) -> Result[Unit, String] {
-  let fields = match value {
-    Object(fields) => fields
-    _ => return Err("turnBoundary state must be an object")
-  }
-  let nullable_seq = fn(name : String) -> Result[Unit, String] {
-    match fields.get(name) {
-      None | Some(Null) => Ok(())
-      Some(found) =>
-        if turn_boundary_is_count(found) {
-          Ok(())
-        } else {
-          Err(
-            "turnBoundary." + name + " must be a non-negative integer or null",
-          )
-        }
-    }
-  }
-  match nullable_seq("openTurnStartSeq") {
-    Err(message) => return Err(message)
-    Ok(_) => ()
-  }
-  match nullable_seq("lastStepStartSeq") {
-    Err(message) => return Err(message)
-    Ok(_) => ()
-  }
-  match fields.get("lastTurn") {
-    Some(found) =>
-      if turn_boundary_is_count(found) {
-        ()
-      } else {
-        return Err("turnBoundary.lastTurn must be a non-negative integer")
-      }
-    None => return Err("turnBoundary.lastTurn must be a non-negative integer")
-  }
-  match fields.get("lastStepBoundary") {
-    None | Some(Null) => Ok(())
-    Some(Object(inner)) =>
-      match inner.get("kind") {
-        Some(String(kind)) =>
-          if kind == "start" || kind == "end" {
-            Ok(())
-          } else {
-            Err(
-              "turnBoundary.lastStepBoundary.kind must be \"start\" or \"end\"",
-            )
-          }
-        _ =>
-          Err("turnBoundary.lastStepBoundary.kind must be \"start\" or \"end\"")
-      }
-    Some(_) => Err("turnBoundary.lastStepBoundary must be an object or null")
-  }
+  @agent.validate_turn_boundary_state(value)
 }
 
 ///|
-/// Fold one session event into a turn-boundary cell.
-/// Source: `:66-93` — the `apply` switch, arm for arm. The default arm returns
-/// the state unchanged, which is why every unmatched event type is a no-op.
+/// Fold one session event into a turn-boundary cell. See
+/// `agent/turn_boundary.mbt` for the owner and source.
 pub fn apply_turn_boundary(state : Json, event : @session.SessionEvent) -> Json {
-  let fields = match state {
-    Object(fields) => fields
-    _ => return state
-  }
-  let open_turn_start_seq = turn_boundary_read_seq(fields, "openTurnStartSeq")
-  let last_step_start_seq = turn_boundary_read_seq(fields, "lastStepStartSeq")
-  let last_step_boundary = turn_boundary_read_boundary(
-    fields, "lastStepBoundary",
-  )
-  let last_turn = turn_boundary_last_turn(state)
-  match event.data {
-    TurnStart(data) =>
-      turn_boundary_state(
-        Some(event.seq),
-        last_step_start_seq,
-        last_step_boundary,
-        data.turn,
-      )
-    TurnEnd(_) =>
-      turn_boundary_state(
-        None,
-        last_step_start_seq,
-        last_step_boundary,
-        last_turn,
-      )
-    StepStart(_) =>
-      turn_boundary_state(
-        open_turn_start_seq,
-        Some(event.seq),
-        Some({ kind: @agent.BoundaryStart, seq: event.seq, }),
-        last_turn,
-      )
-    StepEnd(_) =>
-      turn_boundary_state(
-        open_turn_start_seq,
-        last_step_start_seq,
-        Some({ kind: @agent.BoundaryEnd, seq: event.seq, }),
-        last_turn,
-      )
-    _ => state
-  }
+  @agent.apply_turn_boundary(state, event)
 }
 
 ///|
-/// The turn-boundary cell's initial value.
-/// Source: `:60-65` — the definition's `init`.
+/// The turn-boundary cell's initial value. See `agent/turn_boundary.mbt`.
 pub fn turn_boundary_initial_state() -> Json {
-  turn_boundary_state(None, None, None, 0)
+  @agent.turn_boundary_initial_state()
 }
 
 ///|
-/// Host projection of agent turn and step boundaries.
-/// Source: `:56-94` `turnBoundaryProjectionDefinition` (stateVersion 2).
+/// Host projection of agent turn and step boundaries (stateVersion 2). See
+/// `agent/turn_boundary.mbt` for the moved definition.
 pub fn turn_boundary_projection_definition() -> @session_projection.ProjectionDefinition {
-  @session_projection.ProjectionDefinition::new(
-    "turnBoundary",
-    validate_turn_boundary_state,
-    fn(_header, _inherited) { turn_boundary_initial_state() },
-    fn(state, event) { apply_turn_boundary(state, event) },
-    wire=@session_projection.ProjectionWire::new(validate_turn_boundary_state, fn(
-      value,
-    ) {
-      value
-    }),
-    state_version=2,
-  )
+  @agent.turn_boundary_projection_definition()
 }
 
 // ---------------------------------------------------------------------------
@@ -811,8 +619,13 @@ pub struct PreparedAgent[V] {
   /// Run one job in the driver's maintenance slot.
   /// Source: `:836` — `prepared.agent.runMaintenance(...)`.
   run_maintenance : ((@agent.CancelSignal) -> Unit raise) -> Unit raise
-  /// Enter both registries and announce the creation edge.
-  publish : (@agent.SessionStartSource) -> @agent.AgentHandle[V] raise
+  /// Enter the Session in its store and announce `session/created`. Runs
+  /// BEFORE setup, so the Session accepts live events while setup executes.
+  /// Source: `index.ts:631-632`.
+  publish_session : () -> Unit raise
+  /// Enter the Agent in its registry and announce `agent/created`. Runs after
+  /// setup and its synchronous commit. Source: `index.ts:639-640`.
+  publish_agent : (@agent.SessionStartSource) -> @agent.AgentHandle[V] raise
   /// Reverse teardown: stop the machine, close the write path, unregister, and
   /// unwind the scope. Memoized and total — the collected failures are
   /// reported through the loop's warning sink, because
@@ -845,6 +658,13 @@ pub struct AgentLoop[V] {
   /// Source: `:246`, `:468-477`.
   priv config_start_failed : Array[ConfigStartFailedListener]
   priv next_listener_id : Ref[Int]
+  /// The retained `modelSelection` registration; each created agent's
+  /// `AgentModel` reads through it. Source: `index.ts:334` in rc.3 (the loop
+  /// registers the definition and passes the reader to `AgentModel`).
+  priv model_selection_projection : @session_projection.ProjectionHandle
+  /// The retained `inbox` registration every driver and inbox facade reads
+  /// through. Source: `index.ts:335` `inboxProjectionHandle`.
+  priv inbox_projection : @session_projection.ProjectionHandle
 }
 
 ///|
@@ -878,12 +698,15 @@ pub fn[V] AgentLoop::new(
     Err(message) => raise AgentLoopError::AgentLoopInvalidConfig(message)
   }
   // Register only after every config validation above has passed, so a rejected
-  // constructor leaves no projection unit behind (`:414-415`).
-  let _registered_turn_boundary = deps.projections.register(
-    turn_boundary_projection_definition(),
-  )
-  let _registered_inbox = deps.projections.register(
+  // constructor leaves no projection unit behind (`:414-415`). The agent
+  // service owns the turn-boundary unit and its reader (`a9c006f9c3`); the loop
+  // installs it there instead of registering a second handle for the same key.
+  let _ = deps.agents.install_turn_boundary(deps.projections)
+  let inbox_projection = deps.projections.register(
     inbox_projection_definition(),
+  )
+  let model_selection_projection = deps.projections.register(
+    @agent.model_selection_projection_definition(),
   )
   let pending : Array[String] = []
   let service : AgentLoop[V] = {
@@ -896,6 +719,8 @@ pub fn[V] AgentLoop::new(
     pending_warnings: pending,
     config_start_failed: [],
     next_listener_id: { val: 0, },
+    model_selection_projection,
+    inbox_projection,
   }
   let _ = ctx.effect(fn(scope) {
     scope.push(fn() { service.ownership.dispose() })
@@ -909,11 +734,20 @@ pub fn[V] AgentLoop::new(
   // dropped it when working directories became session-level facts, so the
   // Session directory never reaches a prompt variable
   // (`loop.spec.ts:548`).
+  // The captured step selection wins; the agent options are the fallback until
+  // a step supplies one. Source: `index.ts:337-338`.
   let _ = service.deps.system_prompt.variable("provider", fn(context) {
-    service.prompt_field(context, fn(agent) { agent.options().provider })
+    match @agent.model_selection_of_context(context) {
+      Some(selection) => Some(selection.provider)
+      None =>
+        service.prompt_field(context, fn(agent) { agent.options().provider })
+    }
   })
   let _ = service.deps.system_prompt.variable("model", fn(context) {
-    service.prompt_field(context, fn(agent) { agent.options().model })
+    match @agent.model_selection_of_context(context) {
+      Some(selection) => Some(selection.model)
+      None => service.prompt_field(context, fn(agent) { agent.options().model })
+    }
   })
   service.start_configured_agents()
   service
@@ -1016,6 +850,53 @@ pub fn[V] AgentLoop::configured_agents(
   self : AgentLoop[V],
 ) -> Array[ConfiguredAgent] {
   self.agents_config.copy()
+}
+
+///|
+/// Record a configured agent's route as the Session's model selection, keeping
+/// the effort a previous selection on the same route already carried.
+/// Runs from `setup` — after `session/created`, so the append is accepted.
+/// Source: `index.ts:373-382` `applyConfiguredRoute`.
+fn[V] apply_configured_route(
+  agent : @agent.Agent[V],
+  options : @agent.AgentOptions,
+) -> Unit raise {
+  let (provider, model) = match (options.provider, options.model) {
+    (Some(provider), Some(model)) => (provider, model)
+    _ => return
+  }
+  let previous = agent.model().current()
+  let reasoning_effort = match options.reasoning_effort {
+    Some(effort) => Some(effort)
+    None =>
+      match previous {
+        Some(previous) =>
+          if previous.provider == provider &&
+            previous.model == model &&
+            previous.reasoning_effort is Some(_) {
+            previous.reasoning_effort
+          } else {
+            None
+          }
+        None => None
+      }
+  }
+  agent.model().select({ provider, model, reasoning_effort, })
+}
+
+///|
+/// The `setup` a configured resume runs: record the configured route, reporting
+/// a refused append as the setup's own failure.
+fn[V] configured_route_setup(
+  options : @agent.AgentOptions,
+) -> @agent.AgentSetup[V] {
+  fn(_ctx, agent) {
+    match
+      (Ok(apply_configured_route(agent, options)) catch { error => Err(error) }) {
+      Ok(_) => Ok(None)
+      Err(error) => Err(@llm.error_chain(error))
+    }
+  }
 }
 
 ///|
@@ -1150,7 +1031,8 @@ fn[V] AgentLoop::create_meta(
   }
   let handle = initialize_agent(prepared, fn() raise {
     append_unstored_suffix(stored, session)
-    (prepared.publish)(Startup)
+    (prepared.publish_session)()
+    (prepared.publish_agent)(Startup)
   })
   preparation.dispose()
   handle.agent()
@@ -1195,7 +1077,11 @@ pub fn[V] AgentLoop::create_agent(
 
 ///|
 /// Prepare one Agent around an acquired Session, run setup, and publish it.
-/// Source: `:806-832` `setupAndPublish`.
+///
+/// rc.3 (`bf4ab8be26`) merges this into `initializeAgent`: the Session is
+/// announced before setup so setup can append to it, and the Agent enters its
+/// registry only after setup and its synchronous commit have succeeded.
+/// Source: `index.ts:626-640`.
 fn[V] AgentLoop::setup_and_publish(
   self : AgentLoop[V],
   owner_ctx : @cordis.Context[V],
@@ -1229,8 +1115,12 @@ fn[V] AgentLoop::setup_and_publish(
     }
   }
   let handle = initialize_agent(prepared, fn() raise {
-    // `setupCommit?.commit()` (`:827-828`): a returned commit validates at the
-    // exact publication point; an `Err` is the TS throw.
+    append_unstored_suffix(stored, session)
+    // The Session is announced before setup, so everything setup appends is a
+    // live event. Source: `index.ts:631-632`.
+    (prepared.publish_session)()
+    // `setupCommit?.commit()` (`index.ts:633-635`): a returned commit validates
+    // at the exact publication point; an `Err` is the TS throw.
     match setup {
       Some(setup) =>
         match setup(prepared.agent.ctx(), prepared.agent) {
@@ -1248,8 +1138,11 @@ fn[V] AgentLoop::setup_and_publish(
         }
       None => ()
     }
+    // Upstream's backend routes announced live events into the write handle as
+    // they commit; this seam has no live listener, so the loop flushes the
+    // setup suffix itself — exactly once, before the Agent is published.
     append_unstored_suffix(stored, session)
-    (prepared.publish)(source)
+    (prepared.publish_agent)(source)
   })
   preparation.dispose()
   handle
@@ -1257,8 +1150,9 @@ fn[V] AgentLoop::setup_and_publish(
 
 ///|
 /// Run the publication continuation under the driver's maintenance slot and
-/// own its rollback.
-/// Source: `:834-851` `initializeAgent`.
+/// own its rollback. The continuation publishes the Session, runs setup and its
+/// commit, and publishes the Agent, in that order (`bf4ab8be26`).
+/// Source: `index.ts:462-650` `initializeAgent`.
 fn[V] initialize_agent(
   prepared : PreparedAgent[V],
   initialize : () -> @agent.AgentHandle[V] raise,
@@ -1560,7 +1454,7 @@ fn[V] AgentLoop::start_configured_agents(self : AgentLoop[V]) -> Unit {
                       resume_session_id,
                       parent_agent: None,
                       agent_options: Some(options),
-                      setup: None,
+                      setup: Some(configured_route_setup(options)),
                     })
                     Ok(())
                   } catch {
@@ -1604,7 +1498,7 @@ fn[V] AgentLoop::restore_or_create_configured(
       resume_session_id: session_id,
       parent_agent: None,
       agent_options: Some(agent_options),
-      setup: None,
+      setup: Some(configured_route_setup(agent_options)),
     }),
   ) catch {
     error => Err(error)
@@ -1851,11 +1745,23 @@ fn[V] AgentLoop::prepare(
   let driver_cell : Ref[@agent.AgentDriver] = {
     val: @agent.AgentDriver::unattached(),
   }
+  // The agent's durable model choice reads this session's `modelSelection`
+  // cell through the loop's retained registration.
+  let read_model = fn() {
+    self.model_selection_projection.state_of(session) catch {
+      _ => @agent.model_selection_initial_state()
+    }
+  }
+  // The inbox reader is the driver's own, and the handle facade below reads
+  // through the same one, so both observe one durable cell.
+  // Source: `index.ts:337` — `() => inboxProjectionHandle.stateOf(session)`.
+  let read_inbox = fn() raise { self.inbox_projection.state_of(session) }
   let agent = @agent.Agent::new(
     id~,
     session~,
     ctx=scope.ctx(),
     options~,
+    model=@agent.agent_model(read_model, session, options),
     inbox=forwarding_inbox(inbox_cell),
     driver=forwarding_driver(driver_cell),
   )
@@ -1863,7 +1769,7 @@ fn[V] AgentLoop::prepare(
     llm: self.deps.llm,
     agents: self.deps.agents,
     system_prompt: self.deps.system_prompt,
-    projections: self.deps.projections,
+    read_inbox,
     store: self.deps.store,
     tools: self.deps.tools,
     max_parallel_tool_calls: self.max_parallel.val,
@@ -1922,9 +1828,9 @@ fn[V] AgentLoop::prepare(
   // and projection state the handle exposes.
   inbox_cell.val = react_loop_inbox_facade(
     ReactLoopInbox::new(
-      self.deps.projections,
-      @agent.agent_events(self.deps.agents, agent),
+      read_inbox,
       session,
+      @agent.agent_events(self.deps.agents, agent),
     ),
   )
   driver_cell.val = {
@@ -1943,12 +1849,14 @@ fn[V] AgentLoop::prepare(
     inject: fn(message) raise { machine.inject(message) },
   }
 
-  let publish = fn(source : @agent.SessionStartSource) raise {
+  let publish_session = fn() raise {
     detach_session.val = Some(self.deps.store.enter(session))
-    detach_agent.val = Some(self.deps.agents.enter(agent, parent_agent))
     // The mounted backend routes announced live events into the active write
-    // handle by session id; the loop only owns the handle itself (`:670-676`).
+    // handle by session id; the loop only owns the handle itself (`:631-632`).
     self.deps.store.announce(session)
+  }
+  let publish_agent = fn(source : @agent.SessionStartSource) raise {
+    detach_agent.val = Some(self.deps.agents.enter(agent, parent_agent))
     self.deps.agents.announce(agent, source)
     @agent.AgentHandle::new(agent~, dispose~)
   }
@@ -1960,5 +1868,5 @@ fn[V] AgentLoop::prepare(
   ) raise {
     machine.run_maintenance(job)
   }
-  { agent, machine, run_maintenance, publish, dispose, }
+  { agent, machine, run_maintenance, publish_session, publish_agent, dispose, }
 }

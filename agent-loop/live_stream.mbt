@@ -19,8 +19,10 @@
 /// already fed into it. Single slot: only one turn runs at a time and the
 /// only code that can trigger a feed is the host import that is itself
 /// blocked waiting for this thread's answer.
-let live_attempt : Ref[AssistantStreamAttempt?] = { val: None }
-let live_fed : Ref[Int] = { val: 0 }
+let live_attempt : Ref[AssistantStreamAttempt?] = { val: None, }
+
+///|
+let live_fed : Ref[Int] = { val: 0, }
 
 ///|
 /// Publish `attempt` as the feed target and reset the fed counter. Called by

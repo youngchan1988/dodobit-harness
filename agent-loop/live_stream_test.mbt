@@ -26,12 +26,15 @@ test "live feed publishes Start then Chunks and counts them" {
   assert_true(attempt.started())
   let frames = log.frames()
   assert_eq(frames.length(), 3)
-  assert_eq(frames[0], @agent.Start({
-    attempt_id: @llm.llm_attempt_id("session-a:3"),
-    revision: 1,
-    turn: 2,
-    step: 1,
-  }))
+  assert_eq(
+    frames[0],
+    @agent.Start({
+      attempt_id: @llm.llm_attempt_id("session-a:3"),
+      revision: 1,
+      turn: 2,
+      step: 1,
+    }),
+  )
   match frames[1] {
     @agent.Chunk(chunk) => {
       assert_eq(chunk.index, 0)

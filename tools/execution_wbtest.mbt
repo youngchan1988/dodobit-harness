@@ -136,6 +136,7 @@ test "a tool-owned finalizer is snapshotted before the body runs (index.ts:1415)
       None
     }),
     projector: None,
+    tool_set: None,
     deferred_contexts: [],
     concludes_turn: false,
   }
@@ -153,6 +154,7 @@ test "a finalizer that returns content replaces only the content (index.ts:1658)
       Some([@llm.Text({ text: "replaced", })])
     }),
     projector: None,
+    tool_set: None,
     deferred_contexts: [],
     concludes_turn: false,
   }
@@ -175,6 +177,7 @@ test "the per-call record holds the deferred contexts and the conclusion flag (i
     record: {
       finalizer: None,
       projector: None,
+      tool_set: None,
       deferred_contexts: [],
       concludes_turn: false,
     },

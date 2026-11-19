@@ -144,3 +144,35 @@
 ### 事件词汇的对齐
 
 所有新事件类型（`working-directory/change`、`job/registered`、`job/settled`、`agent-preset/selected`、`approval/*`、`sandbox/mode`、`permission/preset`、`subagent/descriptor`、`subagent/catalog`）都以 `SessionEventData::Extension` 落日志，事件名已在 `session/known_event_types.mbt` 的既有词汇表内——与上游生成清单一致，无需改动。
+
+---
+
+## 五、第三轮同步（deepseek-harness 0.2.1-rc.3，2026-11-17 ~ 11-18）
+
+同步基线 `687f282e`（0.2.1-rc.2）→ `22ddee37`（0.2.1-rc.3），计划与逐阶段语义见
+`docs/upstream-sync-rc3.zh-CN.md` 与 `docs/upstream-sync-rc3-stages-5-7.zh-CN.md`。
+本轮新增的偏差（既有链级主题 1/2/5/6/7 仍全部适用，不重复列出）：
+
+| # | 主题 | TS 有什么 | 本仓承接 | 涉及包 |
+| --- | --- | --- | --- | --- |
+| 1 | 投影注册的异步激活 | `register()` 返回 Promise，必须 await 后才发布消费者；owner 在 handoff 前卸载则 reject；未观察的拒绝在宏任务后记录日志 | `register` 同步返回 `ProjectionHandle`（`state_of`/`dispose`）；三类异步窗口用例不可表达（`projection_test.mbt` 文件头） | `session_projection` |
+| 2 | 执行器插件层 | `ToolExecutor` 服务、`executor.describe/execute`、按 agent 选择执行器、卸载后已接受批次仍结算、`ToolBatchExecutionError` | 不移植：注册表与执行管线保持合一（`ToolRuntime::execute`），批量驱动仍在 `agent-loop/tool_calls.mbt`；`e9784c073b`/`c0661b8408`/`e727a3b161` 的插件生命周期语义无对应物 | `tools`、`agent-loop` |
+| 3 | 取消结算应用 `finalizeContent` | 已准入调用在取消时经共享管线结算并应用内容终结器 | 本仓取消通道在 `execute` 之前由 `agent-loop` 写合成结果，不走管线终结器；`activation.spec.ts:93/104/126/141` 四条用例记为不可表达 | `tools` |
+| 4 | 工具准入的异步条件 | `when` 可返回 Promise，解析期间注册可能被移除 | `when` 为同步 `-> Bool raise`；「条件求值中途移除注册」用例不可表达（`tool_updates_test.mbt` 注释） | `tools` |
+| 5 | `AssembleContext` 暴露 `toolSet` 本体 | 装配上下文携带 `ResolvedToolSet`，监听器可读 | 本仓只暴露 `tool_provider` thunk（返回 `ToolProviderResult`），避免 `tools` ↔ `system-prompt` 循环依赖 | `system-prompt`、`agent-loop` |
+| 6 | 持久化 seam 无实时事件监听 | 上游 `session-persistence` 订阅 `session/event`，事件即时落盘 | 不移植该服务；`setup` 之后由 loop 再 flush 一次未存后缀，否则 `setup` 写入的 `model/selection` 不落盘（`agent-loop/loop.mbt`，`persistence_test.mbt` 覆盖） | `agent-loop` |
+| 7 | `dsh-util-time` 新包 | 毫秒级 `Duration` span、时区解析 | 不移植（调用方均为未移植的 UI/调度包） | — |
+| 8 | Agent 模型选择与 turnBoundary 的注册时机 | `Service.init` 中 await 注册 | 本仓由宿主显式调用安装点（`AgentRegistry::install_turn_boundary`），`AgentLoop` 在构造时安装 | `agent`、`agent-loop` |
+
+### 事件词汇的变化
+
+- 新增持久事件 `model/selection`（数据 `{provider, model, reasoning_effort?}`），上游已在生成清单内；
+  本仓按既有做法以 `SessionEventData::Extension` 落日志，`session/known_event_types.mbt` 无需改动。
+- `TurnEndReasonMap.error.code` 新增 `TOOL_ACTIVATION_FAILED`（工具条件失败）。
+
+### 行为修正（非偏差，被旧语义掩盖的缺陷）
+
+- 普通 `fork` 不再写 `parent_session`（上游 `b096659245`）。
+- v4 关系校验的 delivery marker 当前代判定改为 `seq >= inheritedEventCount`。
+- series start 且最新有效节点文本未变时不发 system 事件（保留 provider 前缀缓存，上游 `2676c67f32`）。
+- 阶段 7 修正了 7 条断言 rc.3 之前归一化行为的旧用例。

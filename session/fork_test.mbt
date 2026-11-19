@@ -48,7 +48,7 @@ fn bracket_open_event(at : Int, id : String) -> @session.SessionEvent {
 }
 
 ///|
-test "forks an empty live session as an empty child with lineage metadata (fork.spec.ts:61)" {
+test "forks an empty live session as an independent empty seeded session (fork.spec.ts:61)" {
   let store = test_store()
   let _ = create_session(store, "empty-parent", cwd="/workspace")
   let child = store.fork(
@@ -69,10 +69,8 @@ test "forks an empty live session as an empty child with lineage metadata (fork.
   )
   assert_eq(child.header.id, @session.session_id("empty-child"))
   assert_eq(child.header.cwd, Some("/workspace"))
-  assert_eq(
-    child.header.parent_session,
-    Some(@session.session_id("empty-parent")),
-  )
+  // An ordinary fork is independent: it records no source lineage.
+  assert_eq(child.header.parent_session, None)
   assert_eq(child.header.is_seeded, true)
   assert_eq(child.inherited_event_count.value, 0)
 }
@@ -90,7 +88,8 @@ test "forks the latest completed boundary by default into detached seed events (
 
   assert_eq(inherited(child), source.snapshot_events())
   assert_eq(child.header.cwd, Some("/workspace"))
-  assert_eq(child.header.parent_session, Some(@session.session_id("parent")))
+  // The inherited prefix carries the lineage; `parent_session` stays absent.
+  assert_eq(child.header.parent_session, None)
   assert_eq(child.header.is_seeded, true)
   assert_eq(child.inherited_event_count.value, source.seq().value)
 
@@ -363,7 +362,7 @@ test "closes an empty open turn with a synthetic turn/end {forked} outside the i
   let seed = child.snapshot_events()
   let source_events = source.snapshot_events()
   assert_eq(
-    seed |> fn(events) { take(events, source_events.length()) },
+    seed |> events => { take(events, source_events.length()) },
     source_events,
   )
   match seed[seed.length() - 1].data {
@@ -546,7 +545,7 @@ test "preserves a closed step with an unanswered call (fork.spec.ts:378)" {
       child_session_id=@session.session_id("dangling-child-\{turn_ended}"),
     )
     assert_eq(
-      inherited(child) |> fn(events) { take(events, copied.length()) },
+      inherited(child) |> events => { take(events, copied.length()) },
       copied,
     )
     let closers = fork_closers(source, child)

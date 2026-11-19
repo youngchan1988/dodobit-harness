@@ -23,6 +23,17 @@
 // **`OPEN_TURN` is gone.** Fork no longer rejects a boundary inside an open
 // turn: `build_fork_seed` closes the tail with `forked`-cause synthetic
 // events, and the fork error code loses its `OpenTurn` variant with it.
+// **`attachments` is an id-keyed three-state map, not a `WeakMap`.** The TS
+// `WeakMap<Session, SessionEntry | null>` distinguishes an independent
+// Session (absent key), a store-owned but unentered Session (`null`), and an
+// entered one (the entry). The port keys by `Session::identity` and spells the
+// same three states as `None` / `Some(Unentered)` / `Some(Entered(entry))`.
+// **Payload getters have no port.** The TS reads `publicationEntry()` before
+// and after snapshotting because a payload property getter can detach or adopt
+// the Session mid-append. A typed `SessionEventData` / `Json` payload is a
+// value with no getter to reenter through, so each append checks membership
+// once and the "payload evaluation transfers the Session to a store" cases
+// (`store-membership.spec.ts`) have no constructible counterpart here.
 //
 // # Deviations from the TS source, all deliberate
 //
@@ -1129,6 +1140,10 @@ pub fn Session::append(
   surface_op? : SurfaceOp,
   source_event_seqs? : Array[SessionSeq],
 ) -> SessionEvent raise SessionError {
+  // Membership is checked before anything is snapshotted, matching the TS
+  // `append` entry check: a store-owned Session whose announcement has not
+  // completed cannot write.
+  let entry = self.publication_entry()
   // Detach the caller's payload and surface metadata BEFORE validation, so the
   // value the log validates is the value it keeps: a caller that mutates the
   // container it passed, after `append` returns, cannot reach the committed
@@ -1139,7 +1154,6 @@ pub fn Session::append(
     Some(seqs) => Some(seqs.copy())
     None => None
   }
-  let entry = self.publication_entry()
   let event : SessionEvent = {
     seq: seq_of(self.log.length()),
     time: (self.clock)(),
@@ -1162,24 +1176,33 @@ pub fn Session::append(
 }
 
 ///|
-/// Read the store attachment for one append, refusing an append that reenters
-/// while another append is being published.
-/// @returns the attachment, or `None` for a detached Session.
+/// Require announced membership for store-owned Sessions and refuse reentrant
+/// publication.
+/// @returns the current store entry, or `None` for an independent Session.
 /// Source: `index.ts:855` `publicationEntry`.
 fn Session::publication_entry(
   self : Session,
 ) -> SessionEntry? raise SessionError {
-  let entry = attachments.get(self.identity)
-  match entry {
-    Some(entry) =>
+  match attachments.get(self.identity) {
+    Some(Unentered) =>
+      raise Rejected(
+        "session \"\{self.header.id.value}\" cannot append outside a SessionStore",
+      )
+    Some(Entered(entry)) => {
+      if entry.announcement != Complete {
+        raise Rejected(
+          "session \"\{self.header.id.value}\" cannot append before session/created completes",
+        )
+      }
       if entry.appending {
         raise Rejected(
           "session append cannot reenter while another append is being published",
         )
       }
-    None => ()
+      Some(entry)
+    }
+    None => None
   }
-  entry
 }
 
 ///|
@@ -1213,7 +1236,7 @@ fn Session::commit(
   match entry {
     Some(entry) => {
       entry.appending = false
-      if entry.detach_requested && !entry.announcing {
+      if entry.detach_requested && entry.announcement != Dispatching {
         match entry.owner {
           Some(store) => store.detach_entered(entry)
           None => ()
@@ -1309,6 +1332,9 @@ fn Session::append_record(
   type_name : String,
   data : Json,
 ) -> SessionSeq raise SessionError {
+  // Membership is required before the record grammar or payload is inspected:
+  // a disabled write rejects the same way an event append does.
+  let entry = self.publication_entry()
   if !is_plugin_record_type(type_name) {
     raise Rejected(
       "plugin record type \"\{type_name}\" must be \"plugin:\" followed by lowercase slash-separated segments",
@@ -1325,7 +1351,6 @@ fn Session::append_record(
         "plugin record \"\{type_name}\" carries non-JSON-serializable data",
       )
   }
-  let entry = self.publication_entry()
   let record : SessionEvent = {
     seq: seq_of(self.log.length()),
     time: (self.clock)(),
@@ -1511,6 +1536,18 @@ pub(all) enum SessionForkSource {
 }
 
 ///|
+/// The creation-announcement lifecycle of one store entry.
+/// Source: `index.ts:423` `announcement`. `Pending` admits `announce`;
+/// `Complete` is the only state in which appends are admitted; `Failed` leaves
+/// writes disabled and cannot be retried.
+priv enum AnnouncementState {
+  Pending
+  Dispatching
+  Complete
+  Failed
+} derive(Eq)
+
+///|
 /// All mutable lifecycle state for one exact store entry.
 /// Source: `index.ts:423` `SessionEntry`.
 priv struct SessionEntry {
@@ -1520,14 +1557,24 @@ priv struct SessionEntry {
   session : Session
   /// The owning store, needed by an append that must publish or detach.
   owner : SessionStore?
-  /// Whether `session/created` was emitted for this entry.
-  mut announced : Bool
-  /// Whether a creation dispatch is currently unwinding.
-  mut announcing : Bool
+  /// The creation-announcement lifecycle, replacing the baseline
+  /// `announced`/`announcing` pair.
+  mut announcement : AnnouncementState
   /// Whether an append publication is currently unwinding.
   mut appending : Bool
   /// Whether a detach was requested while a dispatch was open.
   mut detach_requested : Bool
+}
+
+///|
+/// The store attachment of one Session object, keyed by `Session::identity`.
+/// Source: `index.ts:436` `attachments`: `WeakMap<Session, SessionEntry | null>`.
+priv enum SessionAttachment {
+  /// Store-owned but not currently entered: marked by `prepare` and restored
+  /// by `detach`. Writes are refused.
+  Unentered
+  /// Entered under one store entry.
+  Entered(SessionEntry)
 }
 
 ///|
@@ -1571,13 +1618,14 @@ pub type SessionFlushListener = (Session) -> Unit raise SessionError
 ///
 /// TS keys a `WeakMap` by the session object, so an entry dies with the last
 /// reference to its session. The port keys a `Map` by the minted identity and
-/// removes the entry on EVERY detach path (`SessionStore::detach_entered` is
-/// the only remover), which is the leak-free half of that: a detached session
-/// leaves nothing behind. The residual difference is a session that is never
-/// detached — the store retains it, where the `WeakMap` would not — so a host
-/// that creates sessions without an owning lifecycle must dispose them.
+/// overwrites the cell with `Unentered` on every detach path
+/// (`SessionStore::detach_entered` is the only entry-point writer), which is
+/// the leak-free half of that: a detached session holds no entry. The residual
+/// difference is a session that is never detached — the store retains it, where
+/// the `WeakMap` would not — so a host that creates sessions without an owning
+/// lifecycle must dispose them.
 /// Source: `index.ts:436` `attachments`.
-let attachments : Map[Int, SessionEntry] = Map([])
+let attachments : Map[Int, SessionAttachment] = Map([])
 
 ///|
 /// In-memory session store.
@@ -1750,9 +1798,10 @@ pub fn SessionStore::create(
 }
 
 ///|
-/// Build a session WITHOUT entering it into the store. Pairs with `enter` +
-/// `announce` so a caller that owns a composite lifecycle folds the session
-/// setup into one ordered chain.
+/// Build a session WITHOUT entering it into the store. It becomes store-owned
+/// and read-only: appends reject until `enter` + `announce` complete. Pairs
+/// with `enter` + `announce` so a caller that owns a composite lifecycle folds
+/// the session setup into one ordered chain.
 /// Source: `index.ts:1001` `prepare`.
 pub fn SessionStore::prepare(
   self : SessionStore,
@@ -1767,7 +1816,7 @@ pub fn SessionStore::prepare(
     Some(_) => raise Rejected("session \"\{session_id.value}\" already exists")
     None => ()
   }
-  match options {
+  let session = match options {
     Some(Restored(restored)) =>
       Session::from_restore(
         session_id,
@@ -1781,6 +1830,11 @@ pub fn SessionStore::prepare(
     Some(Created(created)) => self.build_created(session_id, created)
     None => self.build_created(session_id, default_create_options())
   }
+  // Store-owned but not entered: `Unentered` refuses writes until `enter` and a
+  // completed announcement. Source: `index.ts:1168` / `:1200`
+  // `attachments.set(session, null)`.
+  attachments.set(session.identity, Unentered)
+  session
 }
 
 ///|
@@ -1857,8 +1911,9 @@ fn SessionStore::build_created(
 }
 
 ///|
-/// Enter a `prepare`d session into the store: install the append publication
-/// hooks and add it to the store. Returns the DETACH capability. Does NOT emit
+/// Enter a `prepare`d (or independent) session into the store: install the
+/// append publication hooks and add it to the store. Writes remain disabled
+/// until `announce` completes. Returns the DETACH capability. Does NOT emit
 /// `session/created` — the caller yields this capability and THEN calls
 /// `announce`, so a raising creation listener rolls the attach back instead of
 /// leaking it.
@@ -1877,22 +1932,23 @@ pub fn SessionStore::enter(
     Some(_) => raise Rejected("session \"\{id.value}\" already exists")
     None => ()
   }
+  // An `Unentered` cell belongs to this store's `prepare`; an absent key is an
+  // independent Session. Only a live entry refuses re-entry.
   match attachments.get(session.identity) {
-    Some(_) =>
+    Some(Entered(_)) =>
       raise Rejected("session \"\{id.value}\" is already attached to a store")
-    None => ()
+    _ => ()
   }
   let entry : SessionEntry = {
     id,
     session,
     owner: Some(self),
-    announced: false,
-    announcing: false,
+    announcement: Pending,
     appending: false,
     detach_requested: false,
   }
   self.store.set(id, entry)
-  attachments.set(session.identity, entry)
+  attachments.set(session.identity, Entered(entry))
   let token : DetachToken = { entered: true, entry, }
   fn() { self.release(token) }
 }
@@ -1908,7 +1964,7 @@ fn SessionStore::release(self : SessionStore, token : DetachToken) -> Unit {
   }
   token.entered = false
   let entry = token.entry
-  if entry.announcing || entry.appending {
+  if entry.announcement == Dispatching || entry.appending {
     entry.detach_requested = true
     return
   }
@@ -1916,7 +1972,8 @@ fn SessionStore::release(self : SessionStore, token : DetachToken) -> Unit {
 }
 
 ///|
-/// Remove one exact entered session and emit its paired disposal when announced.
+/// Remove one exact entered session and emit its paired disposal when its
+/// announcement began.
 /// Source: `index.ts:1105` `detachEntered`.
 fn SessionStore::detach_entered(
   self : SessionStore,
@@ -1930,14 +1987,18 @@ fn SessionStore::detach_entered(
     None => return
   }
   self.store.remove(entry.id)
-  attachments.remove(entry.session.identity)
-  if entry.announced {
+  // The Session stays store-owned and read-only rather than becoming
+  // independent. Source: `index.ts:1273` `attachments.set(entry.session, null)`.
+  attachments.set(entry.session.identity, Unentered)
+  if entry.announcement != Pending {
     self.emit_disposed(entry)
   }
 }
 
 ///|
-/// Emit `session/created` exactly once for an entered session.
+/// Emit `session/created` exactly once for an entered session. The Session
+/// stays read-only throughout dispatch; successful completion enables appends,
+/// and a failed announcement leaves writes disabled with no retry.
 /// Source: `index.ts:1123` `announce`. A raising listener propagates and vetoes
 /// publication; the paired disposal then comes from the caller's detach.
 pub fn SessionStore::announce(
@@ -1945,14 +2006,13 @@ pub fn SessionStore::announce(
   session : Session,
 ) -> Unit raise SessionError {
   let entry = self.live_entry_for(session)
-  if entry.announced || entry.announcing {
+  if entry.announcement != Pending {
     raise Rejected("session \"\{entry.id.value}\" was already announced")
   }
   // Mark before emit: a later listener may throw, and rollback must still pair
   // that partial creation with disposal. A listener cannot recursively create a
   // second lifecycle edge either.
-  entry.announced = true
-  entry.announcing = true
+  entry.announcement = Dispatching
   let callbacks = self.created_listeners.copy()
   let mut failure : SessionError? = None
   try {
@@ -1962,8 +2022,11 @@ pub fn SessionStore::announce(
   } catch {
     error => failure = Some(error)
   }
-  entry.announcing = false
-  if entry.detach_requested && !entry.appending {
+  match failure {
+    None => entry.announcement = Complete
+    Some(_) => entry.announcement = Failed
+  }
+  if entry.detach_requested {
     self.detach_entered(entry)
   }
   match failure {
@@ -2058,15 +2121,16 @@ pub fn SessionStore::flush(
 }
 
 ///|
-/// Return the exact live entry; a detached or never-entered object rejects.
+/// Return the exact live entry; a detached, prepared, or independent object
+/// rejects.
 /// Source: `index.ts:1197` `liveEntryFor`.
 fn SessionStore::live_entry_for(
   self : SessionStore,
   session : Session,
 ) -> SessionEntry raise SessionError {
   let entry = match attachments.get(session.identity) {
-    Some(entry) => entry
-    None =>
+    Some(Entered(entry)) => entry
+    _ =>
       raise Rejected(
         "session \"\{session.header.id.value}\" is not live in this store",
       )
@@ -2109,13 +2173,14 @@ pub fn SessionStore::list(self : SessionStore) -> Array[Session] {
 }
 
 ///|
-/// Create a live child session from an exact prefix of a live source.
+/// Create an independent live session from an exact prefix of a live source.
 /// `boundary` is an inclusive source event seq; omitted means the source's
 /// current last event. An open tail receives synthetic tool results and
 /// step/turn closers with the forked cause. Closed steps and turns remain
 /// unchanged, including any failed tool calls already missing results.
 /// `inherited_eventCount` counts only copied source events, excluding these
-/// closers.
+/// closers. An ordinary fork records no `parent_session`: that field is only
+/// the direct creator of a subagent Session.
 /// Source: `index.ts:1386` `fork`.
 pub fn SessionStore::fork(
   self : SessionStore,
@@ -2145,7 +2210,10 @@ pub fn SessionStore::fork(
   }
   let meta : SessionMetaOptions = {
     cwd: live_source.header.cwd,
-    parent_session: Some(live_source.header.id),
+    // An ordinary fork is independent: lineage is carried by the inherited
+    // event prefix, not by `parent_session`, which only names a subagent's
+    // direct creator. Source: `index.ts:1414`.
+    parent_session: None,
     created_at: None,
     is_seeded: Some(true),
     origin: None,

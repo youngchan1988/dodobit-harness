@@ -591,7 +591,7 @@ test "composes multiple system-prompt/assemble waterfall listeners in order, wit
   let seen : Array[Array[String]] = []
   let _ = prompt.on_assemble(ctx, fn(assembly, _context, next) {
     // Listener B (registered later, runs after A) sees A's contribution.
-    seen.push(section_names(assembly))
+    seen.push(presentation_section_names(assembly))
     next()
   })
   let assembly = expect_ok(
@@ -615,7 +615,7 @@ test "lets a waterfall listener short-circuit by not calling next() (system-prom
   let (ctx, prompt) = mount()
   let _ = prompt.section(section_of("real", 0.0, "real"))
   let _ = prompt.on_assemble(ctx, fn(_assembly, _context, _next) {
-    @system_prompt.PromptAssembly::empty()
+    @system_prompt.PromptPresentation::empty()
   })
   let assembly = expect_ok(prompt.assemble())
   assert_eq(assembly.sections.length(), 0)

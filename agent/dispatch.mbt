@@ -183,16 +183,28 @@ pub fn[V] emit_serial_agent_event(
 pub fn[V] assemble_context_for(
   agent : Agent[V],
   signal? : CancelSignal,
+  model_selection? : ModelSelection,
 ) -> @system_prompt.AssembleContext {
   let _ = signal
-  let context = match @scope.scope_of(agent.ctx()) {
+  let base = match @scope.scope_of(agent.ctx()) {
     Some(key) => @system_prompt.AssembleContext::for_scope(key)
     // A root-session agent owns no scope key. TS still routes such an assembly
     // to the agent's own (unkeyed) carrier; the delivered `AssembleContext`
     // spells "unkeyed" as the absent scope, so that is what it gets.
     None => @system_prompt.AssembleContext::none()
   }
-  context
-  .with_field(agent_identity_field, Json::number(agent.identity().to_double()))
-  .with_field(agent_id_field, Json::string(agent.id().value))
+  let context = base
+    .with_field(
+      agent_identity_field,
+      Json::number(agent.identity().to_double()),
+    )
+    .with_field(agent_id_field, Json::string(agent.id().value))
+  match model_selection {
+    Some(selection) =>
+      context.with_field(
+        model_selection_field,
+        model_selection_to_json(selection),
+      )
+    None => context
+  }
 }

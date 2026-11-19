@@ -211,7 +211,7 @@ fn max_tokens_response(text : String) -> Array[@llm.StreamChunk] {
 /// Everything one driver test reads back.
 struct DriverHarness {
   llm : ScriptedLlm
-  projections : @session_projection.SessionProjectionRegistry[DriverService]
+  inbox_projection : @session_projection.ProjectionHandle
   session : @session.Session
   agent : @agent.Agent[DriverService]
   driver : @agent_loop.ReactLoopAgent[DriverService]
@@ -284,15 +284,39 @@ fn driver_harness(
   let projections = @session_projection.SessionProjectionRegistry::new(
     ctx, store,
   )
-  let _ = projections.register(@agent_loop.inbox_projection_definition())
+  // The agent service owns the turn-boundary registration the driver reads its
+  // resume anchor from (`agent.ts:108` `agents.turnBoundaryOf`).
+  let agents = @agent.AgentRegistry::new(ctx)
+  let _ = agents.install_turn_boundary(projections)
+  // A resume anchor is seeded by the turn it names: the real definition folds
+  // `turn/start` into `lastTurn`.
   match turn_boundary_turn {
     None => ()
     Some(last_turn) => {
-      let _ = projections.register(turn_boundary_definition(last_turn))
+      let _ = session.append(TurnStart({ turn: last_turn, }))
     }
   }
-  let agents = @agent.AgentRegistry::new(ctx)
-  let agent = @agent.Agent::new(id~, session~, ctx~, options?)
+  let inbox_projection = projections.register(
+    @agent_loop.inbox_projection_definition(),
+  )
+  let options = options.unwrap_or(@agent.AgentOptions::none())
+  // The driver captures its route from the agent's model; with no recorded
+  // selection the options are the fallback.
+  let model = @agent.agent_model(
+    fn() { @agent.model_selection_initial_state() },
+    session,
+    options,
+  )
+  // The loop always mounts an agent under its own scope (`scope_of` is the
+  // tool admission key `pre_step` resolves through); the harness does the same.
+  let scope = driver_ok(@scope.create_scope(ctx, @scope.ScopeKey::new()))
+  let agent = @agent.Agent::new(
+    id~,
+    session~,
+    ctx=scope.ctx(),
+    options~,
+    model~,
+  )
   let llm = ScriptedLlm::new()
   let notes : Array[@agent.AgentNotification] = []
   let _ = agents.on_notification(
@@ -306,47 +330,14 @@ fn driver_harness(
     llm: llm_seam.unwrap_or(llm.seam()),
     agents,
     system_prompt: prompt,
-    projections,
+    read_inbox: fn() raise { inbox_projection.state_of(session) },
     store,
     tools,
     max_parallel_tool_calls: @agent_loop.default_max_parallel_tool_calls,
     warning_sink: fn(_message) { () },
   }
   let driver = @agent_loop.ReactLoopAgent::new(agent, deps)
-  { llm, projections, session, agent, driver, agents, tools, notes, }
-}
-
-///|
-/// The turn-boundary unit the driver reads its resume anchor from
-/// (`agent.ts:108`). The chain has no ported definition for it, so a test
-/// supplies one whose whole payload is the counter.
-fn turn_boundary_definition(
-  last_turn : Int,
-) -> @session_projection.ProjectionDefinition {
-  let state : Json = Json::object({
-    "last_turn": Json::number(last_turn.to_double()),
-  })
-  @session_projection.ProjectionDefinition::new(
-    "turnBoundary",
-    fn(value) {
-      match value {
-        Object(_) => Ok(())
-        _ => Err("turnBoundary state must be an object")
-      }
-    },
-    fn(_header, _inherited) { state },
-    fn(value, _event) { value },
-    wire=@session_projection.ProjectionWire::new(
-      fn(value) {
-        match value {
-          Object(_) => Ok(())
-          _ => Err("turnBoundary state must be an object")
-        }
-      },
-      fn(value) { value },
-    ),
-    state_version=1,
-  )
+  { llm, inbox_projection, session, agent, driver, agents, tools, notes, }
 }
 
 ///|
@@ -461,6 +452,25 @@ test "fails the turn when the agent declares no route (agent.ts:536)" {
   assert_eq(harness.llm.seen().length(), 0)
   match turn_end_reason(harness.session) {
     Some(@session.Error(failure)) => assert_eq(failure.code, "NO_ROUTE")
+    reason => {
+      let _ = reason
+      abort("expected an error turn ending")
+    }
+  }
+}
+
+///|
+/// Source: `agent.ts:625-633` — an `agent/request` listener may not move the
+/// route the step preparation fixed.
+test "rejects an agent/request route change after step preparation (agent.ts:625)" {
+  let harness = driver_harness(options=mock_options())
+  let _ = harness.agents.on_request(
+    fn(_agent, _payload, next) { { ..next(), provider: "other", } },
+    harness.agent.ctx(),
+  )
+  followup(harness, "go")
+  match turn_end_reason(harness.session) {
+    Some(@session.Error(failure)) => assert_eq(failure.code, "REQUEST_ROUTE")
     reason => {
       let _ = reason
       abort("expected an error turn ending")
@@ -661,9 +671,9 @@ test "cancel clears the inbox unless it is kept (agent.ts:149)" {
     harness.driver.inject(user_message("parked"))
   })
   let inbox = @agent_loop.ReactLoopInbox::new(
-    harness.projections,
-    @agent.agent_events(harness.agents, harness.agent),
+    fn() raise { harness.inbox_projection.state_of(harness.session) },
     harness.session,
+    @agent.agent_events(harness.agents, harness.agent),
   )
   assert_eq(inbox.next_step().length(), 1)
   harness.agents.with_initiator(harness.agent, fn() raise {
@@ -835,7 +845,8 @@ test "resumes the turn counter from the turn-boundary cell (agent.ts:108)" {
       _ => ()
     }
   }
-  assert_eq(turns, [8])
+  // The seeded `turn/start` is the anchor; the driver opens the next turn.
+  assert_eq(turns, [7, 8])
 }
 
 ///|

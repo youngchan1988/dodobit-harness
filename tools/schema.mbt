@@ -554,6 +554,44 @@ fn compile_value_schema(
 }
 
 ///|
+/// Project one definition onto the model-facing schema fields, excluding
+/// execution and presentation callbacks. This is the single projection path
+/// every consumer shares — the registry's `schemas()`, the system-prompt
+/// assembly's `wireSchemas`, and the SDK projection all call it.
+/// Source: `schema.ts:641` `projectToolSchema` (added upstream `9d0c97b9d2`;
+/// in the rc.3 baseline the registry body lived in `index.ts:1288-1298`).
+/// `deferLoading` is preserved on every projection (upstream 0.2.1 spreads
+/// `deferLoading === true` into the projected schema).
+pub fn project_tool_schema(
+  definition : ToolDefinition,
+  detach_parameters : Bool,
+) -> @llm.ToolSchema {
+  let detached = if detach_parameters {
+    match @util.snapshot_json_value(definition.parameters) {
+      Some(detached) => Some(detached)
+      None => None
+    }
+  } else {
+    Some(definition.parameters)
+  }
+  match detached {
+    Some(parameters) =>
+      {
+        name: definition.name,
+        description: definition.description,
+        parameters,
+        defer_loading: definition.defer_loading,
+      }
+    None =>
+      abort(
+        "tool \"" +
+        definition.name +
+        "\" parameters must be lossless JSON before schema projection",
+      )
+  }
+}
+
+///|
 /// Compile one author-facing value schema to the enforced raw JSON Schema
 /// subset. The author-only `json` node becomes an annotation-only schema.
 /// Source: `schema.ts:438` `valueSchemaSpecToJsonSchema`.
