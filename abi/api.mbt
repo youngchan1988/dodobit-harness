@@ -99,6 +99,10 @@ pub fn abi_send_message(session_id : String, text : String) -> String {
   try {
     let state = require_state()
     let agent = require_agent(state, session_id)
+    // User skill invocation pre-step: a leading `/name` queues the skill's
+    // rendered body as developer instructions for this turn (dsh host
+    // pre-step); the text itself goes through unchanged.
+    skill_ui_inject_pre_step(state, agent, session_id, text)
     let message = @llm.create_user_message(
       id=@llm.message_id(host_next_message_id()),
       content=[@llm.Text({ text })],

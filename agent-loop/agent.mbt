@@ -1206,7 +1206,20 @@ fn[V] ReactLoopAgent::step(
             None => ()
           }
         } else {
-          let _ = self.session().append(UserMessage(message), surface_op=Append)
+          match message.role {
+            // A claimed developer-role message (e.g. an injected skill
+            // invocation) rides its own `developer/message` event — format v4
+            // refuses a developer role under `user/message`.
+            @llm.Developer => {
+              let _ = self.session().append(
+                DeveloperMessage({ turn, step, message, header_seq: None }),
+                surface_op=Append,
+              )
+            }
+            _ => {
+              let _ = self.session().append(UserMessage(message), surface_op=Append)
+            }
+          }
         }
       }
     }
