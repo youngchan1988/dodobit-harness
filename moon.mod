@@ -13,14 +13,14 @@ name = "username/dodobit-harness"
 
 version = "0.1.0"
 
-readme = "README.mbt.md"
+readme = "README.md"
 
 repository = ""
 
-license = "Apache-2.0"
+license = "MIT"
 
 keywords = [ ]
 
 preferred_target = "wasm"
 
-description = ""
+description = "MoonBit agent harness ported from deepseek-harness"
