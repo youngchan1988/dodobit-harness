@@ -168,6 +168,12 @@ fn host_build(
   }, ctx)
   let projections = @session_projection.SessionProjectionRegistry::new(ctx, store)
   let _ = projections.register(@agent_loop.inbox_projection_definition())
+  // Admission reads the committed `systemSections` projection; without this
+  // registration an assembly with a Session cannot derive its system updates.
+  let _ = match prompt.register_admission(projections) {
+    Ok(handle) => handle
+    Err(message) => fail("system prompt admission registration failed: \{message}")
+  }
   // Mount the JSONL persistence backend before the loop reads it: every
   // lifecycle (create/resume) resolves `sessionPersistence` at call time.
   let persistence = host_persistence()

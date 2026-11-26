@@ -160,7 +160,7 @@ fn stored_events(id : String) -> Array[@session.SessionEvent] raise {
 /// `SessionPersistenceNotFoundError` renders.
 fn host_persistence() -> @agent_loop.SessionPersistence raise {
   @agent_loop.SessionPersistence::new(
-    create=fn(header, inherited_event_count) {
+    create=fn(header, inherited_event_count, _parent_source) {
       let id = header.id.value
       let inherited = inherited_event_count.value
       host_write_session_file(

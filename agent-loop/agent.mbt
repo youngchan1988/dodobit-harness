@@ -57,6 +57,22 @@
 // the revision allocator and the frame publisher — observe the same cell the
 // driver mutates.
 //
+// **The lifetime signal is the driver's own `CancelSignal`.** TS fuses the
+// caller's creation signal, owner unload, and factory teardown into one
+// `AbortController` (`:559-567`) and hands `abort.signal` to the driver; the
+// fused abort makes `wakeDriver` ignore every late wake (`:233`). The port's
+// creation signal is dropped (`agent/agent.mbt` header), so the driver owns a
+// `CancelSignal` that its disposal entry (`end_lifetime`) aborts before
+// `cancel`, and `wake_driver` short-circuits on it. That is the same
+// late-wake guard from the one remaining owner.
+//
+// **System prompts are admitted, not projected.** 0.2.3-alpha.2
+// (`101f26de4e`) deletes `SystemPromptProjection`: `step` appends
+// `assembly.system_updates(!firstAttempt)` without yielding before each
+// attempt, and a retry keeps only the rebuild compaction requires. Stage 4's
+// `PromptAssembly::system_updates` is that seam; the assembly must carry its
+// Session, which `assemble_context_for` now does.
+//
 // **The driver is synchronous, so the promises collapse.** `:199-208` starts
 // the driver and hands its promise to `activityDone`; `whenIdle` (`:211-216`)
 // waits for that promise to stop changing; `runMaintenance` (`:157-178`)
@@ -324,12 +340,11 @@ priv struct EnteredStep {
 }
 
 ///|
-/// One prepared request: the resolved config, the bound adapter when there is
-/// one, and the system-prompt update mode it declared.
+/// One prepared request: the resolved config and the bound adapter when there
+/// is one.
 priv struct PreparedRequest {
   config : @llm.LlmCallConfig
   prepared : PreparedLoopCall?
-  system_prompt_update : @llm.SystemPromptUpdate?
 }
 
 ///|
@@ -380,7 +395,12 @@ pub struct ReactLoopAgent[V] {
   /// Process-local revision of assistant frames for this attached Session.
   priv assistant_stream_revision : Ref[Int]
   priv mut assistant_attempt_counter : Int
-  priv system_prompt : SystemPromptProjection
+  /// This driver's lifetime cell. Aborted when its owner begins disposal, so a
+  /// late wake cannot open a turn over a session being torn down
+  /// (`agent.ts:233`, `if (this.lifetimeSignal.aborted) return`). The TS
+  /// signal also fuses the caller's creation signal, which this port drops
+  /// (`agent/agent.mbt` header), so disposal is the one remaining owner.
+  priv lifetime : @agent.CancelSignal
   priv phase : Ref[Phase]
 }
 
@@ -405,7 +425,6 @@ pub fn[V] ReactLoopAgent::new(
   }
   let dispatch = @agent.agent_events(deps.agents, handle)
   let runtime_context = RuntimeContextProjection::new(deps.store, session, ids~)
-  let system_prompt = SystemPromptProjection::new(session, ids~)
   {
     handle,
     deps,
@@ -416,7 +435,7 @@ pub fn[V] ReactLoopAgent::new(
     runtime_context,
     assistant_stream_revision: { val: 0, },
     assistant_attempt_counter: 0,
-    system_prompt,
+    lifetime: @agent.CancelSignal::new(),
     phase: {
       val: {
         kind: IdleK,
@@ -561,23 +580,51 @@ pub fn[V] ReactLoopAgent::inject(
 }
 
 ///|
-/// Cancel the current activity. Source: `:149-155` `cancel`.
+/// Cancel the current activity. Source: `:149-157` `cancel`.
+///
+/// Queue persistence must not prevent cancellation of admitted work: a refused
+/// inbox clear still arms the active activity's abort, and the refusal reaches
+/// the caller after the abort has landed.
 pub fn[V] ReactLoopAgent::cancel(
   self : ReactLoopAgent[V],
   cause : @session.AgentCancelCause,
   options? : @agent.CancelOptions,
 ) -> Unit raise {
   let options = options.unwrap_or({ keep_inbox: false, })
-  if !options.keep_inbox {
-    self.inbox().clear()
-    if self.is_active() {
-      self.phase.val.wake_requested = false
+  let cleared : Result[Unit, Error] = try {
+    if !options.keep_inbox {
+      self.inbox().clear()
     }
+    Ok(())
+  } catch {
+    error => Err(error)
   }
   if self.is_active() {
+    if !options.keep_inbox {
+      self.phase.val.wake_requested = false
+    }
     self.phase.val.cancel_cause = cause
     self.phase.val.abort.abort()
   }
+  match cleared {
+    Ok(_) => ()
+    Err(error) => raise error
+  }
+}
+
+///|
+/// End this driver's lifetime. After this every wake is ignored: the owner is
+/// tearing the Agent down and the registries are about to drop it, so starting
+/// a turn would write into a session already being released.
+/// Source: `:233` — the fused signal's abort in `teardown`.
+pub fn[V] ReactLoopAgent::end_lifetime(self : ReactLoopAgent[V]) -> Unit {
+  self.lifetime.abort()
+}
+
+///|
+/// Whether this driver's lifetime has ended.
+pub fn[V] ReactLoopAgent::lifetime_ended(self : ReactLoopAgent[V]) -> Bool {
+  self.lifetime.is_aborted()
 }
 
 ///|
@@ -628,6 +675,9 @@ pub fn[V] ReactLoopAgent::wake_driver(
   self : ReactLoopAgent[V],
   wake_after_abort : Bool,
 ) -> Unit raise {
+  if self.lifetime.is_aborted() {
+    return
+  }
   if self.is_active() {
     // Maintenance and aborted drivers cannot deliver the wake: latch it for
     // replay at convergence. Live drivers claim queued work themselves;
@@ -778,10 +828,7 @@ fn[V] ReactLoopAgent::pre_step(
       Ok(sections) => sections
       Err(message) => raise @llm.harness_error(message, "ASSEMBLY_FAILED")
     }
-    let context = self.runtime_context.project(
-      @system_prompt.join_context_sections(sections),
-      sections,
-    )
+    let context = self.runtime_context.project(sections)
     let payload : @agent.PreStepPayload = {
       turn,
       step,
@@ -821,23 +868,6 @@ fn[V] ReactLoopAgent::pre_step(
     tool_set.dispose()
   }
   prepared
-}
-
-///|
-/// Whether the assembled tool schemas differ from the logged request header's.
-/// Source: `:263-267` `toolsChanged`.
-fn[V] ReactLoopAgent::tools_changed(
-  self : ReactLoopAgent[V],
-  tools : Array[@llm.ToolSchema],
-) -> Bool {
-  match self.session().request_header() {
-    None => false
-    Some(baseline) =>
-      !@session.header_equals(
-        baseline,
-        @session.canonical_header({ ..baseline, tools: Some(tools.copy()), }),
-      )
-  }
 }
 
 ///|
@@ -1135,10 +1165,6 @@ fn[V] ReactLoopAgent::step(
   let step = self.phase.val.step
   let signal = self.phase.val.abort
   signal_check(signal)
-  let rendered_prompt = match @system_prompt.render_prompt(entered.assembly) {
-    Ok(prompt) => prompt
-    Err(message) => raise @llm.harness_error(message, "ASSEMBLY_FAILED")
-  }
   let mut first_attempt = true
   let mut ending : StepEnd? = None
   while ending is None {
@@ -1160,30 +1186,23 @@ fn[V] ReactLoopAgent::step(
       Ok(sections) => sections
       Err(message) => raise @llm.harness_error(message, "ASSEMBLY_FAILED")
     }
-    let context = self.runtime_context.project(
-      @system_prompt.join_context_sections(sections),
-      sections,
-    )
+    let context = self.runtime_context.project(sections)
     signal_check(signal)
     let starts_request_series = first_attempt && entered.starts_request_series
-    let commits = self.system_prompt.project(rendered_prompt, {
-      in_history: prepared.system_prompt_update is Some(InHistory),
-      starts_series: starts_request_series ||
-      self.request_surface_generation != surface_generation(self.session()) ||
-      // `:406-407` — a route that carries tool updates records their changes
-      // in-history, so an assembled-tool change is not a new series for it.
-      (
-        tool_update_of(prepared) is None &&
-        self.tools_changed(entered.assembly.tools)
-      ),
-    })
-    for commit in commits {
+    // Append the writes that bring committed section state to the assembly's
+    // captured sections, without yielding. A retry writes only the rebuild an
+    // intervening compaction requires. Source: `:448-452`.
+    let updates = match (entered.assembly.system_updates)(!first_attempt) {
+      Ok(updates) => updates
+      Err(message) => raise @llm.harness_error(message, "ASSEMBLY_FAILED")
+    }
+    for update in updates {
       let _ = self
         .session()
         .append(
-          SystemMessage({ turn, step, message: commit.message, }),
-          surface_op=commit.intent.op,
-          source_event_seqs?=commit.intent.source_event_seqs,
+          SystemMessage({ turn, step, message: update.message, }),
+          surface_op=update.op,
+          source_event_seqs?=update.source_event_seqs,
         )
     }
     // `:409-423` — the runtime-context snapshot the pre-step decision carried
@@ -1504,17 +1523,6 @@ fn[V] ReactLoopAgent::settle_message(
 }
 
 ///|
-/// The exact model tool-update mode a prepared attempt captured, or `None`
-/// when the route has no bound adapter (which declares no update support).
-/// Source: `agent.ts:406` `preparedCall?.toolUpdate`.
-fn tool_update_of(prepared : PreparedRequest) -> @llm.ToolUpdate? {
-  match prepared.prepared {
-    Some(call) => call.tool_update
-    None => None
-  }
-}
-
-///|
 /// Read the optional replay state out of a live envelope.
 fn replay_state_value(envelope : @llm.ReplayEnvelope?) -> String? {
   match envelope {
@@ -1606,10 +1614,6 @@ fn[V] ReactLoopAgent::prepare_request(
       None => proposed
     },
     prepared,
-    system_prompt_update: match prepared {
-      Some(call) => call.system_prompt_update
-      None => None
-    },
   }
 }
 

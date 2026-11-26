@@ -507,3 +507,72 @@ resolveIntercept 重命名、root symbol）、
 `CodeRunFailedError`）；其余包接口无变化。全量 `moon info` 仍被 `abi/host.mbt` 的
 27 个 wasm FFI stub 阻断（既有问题），故按包重生成。`moon fmt` 仅作用于本阶段文件；
 `git diff --check` 通过。
+
+## 阶段 6 交付（2026-11-26）
+
+**上游来源**：`1f4cfad656`/`a11de46bfd`/`477ca41b35`/`e530b606e5`/`0e5c4765e6`/
+`681d947cad`/`dd54a745a6`/`d17fad9b9e`（输入生命周期与拆除：取消的 `finally` 语义、
+lifetime signal、静默拆除顺序）、`e50e24de40`（共享 fork 的 `parentSource` 与父前缀持久化）、
+`101f26de4e`（section 准入接入 loop、runtime-context reminder 框架）、
+`89e2a525aa`/`b3d4933f39`（移除 `parentAgent` 与注册表运行时 owner/`roots`/`isOwnedBy`）。
+该区间其余提交为 release 打包、README/升级文档与 `brandString` 导入形式，无可移植行为。
+
+**采纳的语义**：
+
+1. `ReactLoopAgent::cancel` 先收集队列清理结果，再在 `finally` 语义下记录 cause 并 abort，
+   最后才把清理失败抛给调用者：队列写入失败不能阻止已准入工作的取消（`agent.ts:149-157`）。
+2. 驱动的 lifetime 用 `CancelSignal` 表达：`end_lifetime()` 由拆除入口在 `cancel` 之前调用，
+   `wake_driver` 在 lifetime 结束后直接返回，迟到唤醒不会为正在释放的 Session 开新 turn
+   （`agent.ts:233`）。`stop_machine` 按 lifetime → `cancel(Disposed)` → `when_idle` →
+   `scope.dispose()` 执行，`cancel` 的拒绝被收集后仍继续释放；同步端口没有可失败的
+   `when_idle`/`scope.dispose`，因此只有取消臂需要收集。
+3. 系统提示改为经阶段 4 的准入写入：删除 `SystemPromptProjection` 及其
+   `SystemPromptCommit`/`SystemPromptDecisionInput`/`SystemPromptIntent`；`step` 在每次模型尝试前
+   顺序追加 `entered.assembly.system_updates(!first_attempt)`，不 re-yield；重试只返回压缩要求的
+   重建。`assemble_context_for` 现携带 `agent.session`，`abi/state.mbt` 与全部 loop 测试 harness
+   调用 `SystemPrompt::register_admission`，未挂载时装配按阶段 4 的显式错误拒绝。
+4. `RuntimeContextProjection` 按贡献列表判等并渲染 `<system-reminder>` 框架：首条用介绍句、
+   后续用“替换此前版本（含摘要中保留的上下文）”句、清空用包装后的 `CLEARED`；贡献正文按
+   `</system-reminder\s*>`（大小写不敏感）转义，记录中的贡献保持字面值；旧的无 form 快照与旧
+   清空文案都在下一次不同贡献时重写一次。`project` 不再接收已拼接文本。
+5. 共享 fork：`CreateAgentOptions.parent_source`（父 id + `endSeq`）经
+   `AgentLoop::create_stored_session` 交给持久化缝的 `ForkParentSource`（含子构造日志）。
+   create 之前对仍存活的父 Session 走 `SessionStore::flush` 作为持久化屏障；冷父（不在本 store）
+   视为已从存储读入、无需 flush。存储成功后 `stored_count` 置为整段构造日志长度，发布阶段不再
+   重复 append 该前缀。
+6. agent 包按上游移除 `parent_agent`、注册表 `owner`/`roots`/`isOwnedBy`，
+   `AgentRegistry::enter` 只接收 agent；新增 `ParentSource` 值类型，`assemble_context_for`
+   携带 Session。
+7. 模型投影/收件箱读取改用阶段 3 的 `ProjectionHandle::reader_for`（绑定到 Session、注销后仍可读），
+   与上游 `LoopProjections` 的 reader 语义一致；`LoopDeps` 的字段形状保留。
+
+**未采纳的上游用例及原因**：
+
+- `1f4cfad656`/`a11de46bfd` 的 closed admission（`AgentClosedError`、收件箱插入/替换的
+  admission 守卫、disposed 激活结算）：区间内 `0e5c4765e6` 又整体删除，最终源码没有这些语义；
+  只采纳其存活的 `cancel` `finally` 与拆除收集。
+- 异步窗口：创建期间 caller signal 中断、request/prepare 停驻后取消、`whenIdle` 拒绝、
+  creation listener 挂起时保留资源：同步端口没有可观测窗口，`when_idle` 是恒等。
+- `LlmError.fromFailure`：端口用 `LoopLlmError::CallFailure(failure)` 携带完整失败，
+  `turn_end_for` 从同一记录派生，不重建 `LlmError`（该类型未移植）。
+- 共享 fork 的后端共享/复制与“drain 活跃父 writer”：`session-persistence` 未移植；端口以
+  父 Session 的 `flush` 缝表达屏障，后端行为属宿主（`persistence.mbt` 头部声明该排除）。
+- `createAgent`/`resume` 的 `parentAgent` 运行时归属：子代理运行时归属由阶段 9 的
+  `subagent` 包承担，上游同区间把该职责移出核心注册表。
+- 上游 README/i18n/升级指南与 `package.json`、`brandString`/`import type` 形式：文档与类型
+  导入，无运行时行为。
+
+**验收**：`moon check --target wasm-gc` 0 错误、732 警告（与基线相同；新增 `ForkParentSource`
+与 `ParentSource` 无告警，删除 `SystemPromptProjection` 家族抵消其 derive 告警）。
+聚焦 `moon test --target wasm-gc agent` 67/67、`agent-loop` 241/241（阶段 5 后 235，本阶段
+净增 6 条：runtime-context 重写 8 条、准入新增 9 条、fork 2 条、拆除 2 条、取消/迟到唤醒 2 条，
+替换/删除旧投影用例后净增 6）；全量 `moon test --target wasm-gc` 1,668/1,668（阶段 5 后 1,657，
+净增 11）。按包路径重新生成接口（`moon info -p agent`、`-p agent-loop`）：`agent` 新增
+`ParentSource`，`enter` 去掉 owner 参数，删除 `parent_agent`、`AgentRegistry::roots`/
+`is_owned_by`；`agent-loop` 新增 `ForkParentSource`、`ReactLoopAgent::end_lifetime`/
+`lifetime_ended`，`SessionPersistence::create`/`new` 增加父源参数，
+`RuntimeContextProjection::project` 改为只接收贡献列表，删除 `SystemPromptProjection`/
+`SystemPromptCommit`/`SystemPromptDecisionInput`/`SystemPromptIntent`。
+`moon fmt` 仅作用于本阶段改写的文件；全仓格式化会重排 `abi/*`、`agent/model_selection.mbt`、
+`agent-loop/agent.mbt`、`session/session_test.mbt` 等基线未格式化文件，这些纯格式差异已回退。
+`git diff --check` 通过。

@@ -43,7 +43,7 @@ fn mount() -> Fixture {
     error => abort("session rejected: " + error.message())
   }
   let parent = @agent.Agent::new(id=session.id(), session~, ctx~)
-  let _detach = agents.enter(parent, None) catch {
+  let _detach = agents.enter(parent) catch {
     error => abort("enter rejected: " + error.message())
   }
   agents.announce(parent, @agent.Startup) catch {
@@ -346,7 +346,7 @@ test "the delegation tool starts a child and the control tool lists it" {
     session~,
     ctx=scope.ctx(),
   )
-  let _detach = fixture.agents.enter(scoped_parent, None) catch {
+  let _detach = fixture.agents.enter(scoped_parent) catch {
     error => abort("enter rejected: " + error.message())
   }
   fixture.agents.announce(scoped_parent, @agent.Startup) catch {

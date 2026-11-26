@@ -63,6 +63,12 @@ fn mount(
   let projections = @session_projection.SessionProjectionRegistry::new(
     ctx, sessions,
   )
+  // Admission reads the committed `systemSections` projection; every assembly
+  // built from an Agent carries its Session.
+  match prompt.register_admission(projections) {
+    Ok(_) => ()
+    Err(message) => abort("admission registration rejected: " + message)
+  }
   let service = match
     @working_directory.WorkingDirectoryService::new(
       ctx,
@@ -147,7 +153,7 @@ fn agent_over(
 /// Enter and announce one agent in the fixture registry, so the service's
 /// assemble guard and the tool can resolve it.
 fn publish_agent(fixture : Fixture, agent : @agent.Agent[TestService]) -> Unit {
-  let _detach = fixture.agents.enter(agent, None) catch {
+  let _detach = fixture.agents.enter(agent) catch {
     error => abort("agent enter rejected: " + error.message())
   }
   fixture.agents.announce(agent, @agent.Startup) catch {

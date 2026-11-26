@@ -25,6 +25,10 @@
 // the throw/rejection that rolls the unpublished scope back, and the `Ok` arm
 // carries the optional synchronous publication commit unchanged.
 //
+// **`parentSource` is a value record.** TS declares the fork parent inline on
+// `CreateAgentOptions` (`index.ts:102-111`); MoonBit names it `ParentSource`,
+// the vocabulary the loop and the persistence seam both consume.
+//
 // **`AbortSignal` is dropped from every option record.** `signal` on
 // `CreateAgentOptions`/`ResumeAgentOptions` is a creation-only cancellation
 // channel (`index.ts:99`, `:133`). A synchronous creation has no window in
@@ -116,8 +120,7 @@ pub fn[V] Agent::new(
 
 ///|
 /// This agent's construction identity — the port's `===`.
-/// Source: `index.ts:536` `entry.agent !== agent` and `:576`
-/// `entry.owner === owner`.
+/// Source: `index.ts:536` `entry.agent !== agent`.
 pub fn[V] Agent::identity(self : Agent[V]) -> Int {
   self.identity
 }
@@ -219,6 +222,26 @@ pub type AgentSetup[V] = (@cordis.Context[V], Agent[V]) -> Result[
 ]
 
 ///|
+/// The parent a seeded fork shares its prefix with.
+/// Source: `index.ts:102-111` — `CreateAgentOptions.parentSource`.
+pub(all) struct ParentSource {
+  /// Parent Session identity.
+  session_id : @session.SessionId
+  /// Exclusive parent prefix length within `seed`, excluding read-time repairs.
+  end_seq : @session.SessionLogOffset
+}
+
+///|
+/// Build one fork parent source.
+/// Source: `index.ts:102-111`.
+pub fn ParentSource::new(
+  session_id~ : @session.SessionId,
+  end_seq~ : @session.SessionLogOffset,
+) -> ParentSource {
+  { session_id, end_seq, }
+}
+
+///|
 /// Options for programmatically creating an agent through the registry factory
 /// (`AgentRegistry::create`). The caller supplies the single live `session_id`
 /// shared by the agent registry and session log, plus optional session metadata
@@ -227,8 +250,6 @@ pub type AgentSetup[V] = (@cordis.Context[V], Agent[V]) -> Result[
 pub(all) struct CreateAgentOptions[V] {
   /// The live agent/session identity.
   session_id : @session.SessionId
-  /// Live parent Agent for runtime ownership; `None` for a root Agent.
-  parent_agent : Agent[V]?
   /// Session creation metadata. The field set is `@session.SessionMetaOptions`
   /// exactly, because the TS inline type mirrors `CreateSessionOptions.meta`
   /// minus the internal-only `createdAt` a factory caller never sets
@@ -238,9 +259,16 @@ pub(all) struct CreateAgentOptions[V] {
   /// Exact fork-inherited prefix length when the session metadata sets
   /// `isSeeded`.
   inherited_event_count : @session.SessionLogOffset?
-  /// Initial replay/fork history. A fork supplies a balanced completed-turn
-  /// prefix of the parent's log.
+  /// Initial replay or restored history, contiguous from seq 0 with
+  /// lossless-JSON data. The factory validates and snapshots these events
+  /// before publication. A fork supplies the parent's stored prefix through
+  /// `end_seq` as a live log or a persistence read returned it, then the
+  /// child's own events.
   seed : Array[@session.SessionEvent]?
+  /// The parent a seeded fork shares its prefix with. The persistence backend
+  /// stores the first `end_seq` seed events by reference or copy and rejects a
+  /// parent whose stored history is shorter than `end_seq`.
+  parent_source : ParentSource?
   /// Per-agent options (model, …).
   agent_options : AgentOptions?
   /// Creation-time composition of the agent's scoped world.
@@ -255,10 +283,10 @@ pub fn[V] CreateAgentOptions::of(
 ) -> CreateAgentOptions[V] {
   {
     session_id,
-    parent_agent: None,
     meta: None,
     inherited_event_count: None,
     seed: None,
+    parent_source: None,
     agent_options: None,
     setup: None,
   }
@@ -271,8 +299,6 @@ pub(all) struct ResumeAgentOptions[V] {
   /// The persisted session id to load and use as the live agent/session
   /// identity.
   resume_session_id : @session.SessionId
-  /// Live parent Agent for runtime ownership; `None` for a root Agent.
-  parent_agent : Agent[V]?
   /// Per-agent options (model, …).
   agent_options : AgentOptions?
   /// Resume-time composition of the agent's fresh scoped world.
@@ -284,7 +310,7 @@ pub(all) struct ResumeAgentOptions[V] {
 pub fn[V] ResumeAgentOptions::of(
   resume_session_id : @session.SessionId,
 ) -> ResumeAgentOptions[V] {
-  { resume_session_id, parent_agent: None, agent_options: None, setup: None, }
+  { resume_session_id, agent_options: None, setup: None, }
 }
 
 ///|

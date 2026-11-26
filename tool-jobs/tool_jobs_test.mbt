@@ -51,7 +51,7 @@ fn mount() -> ToolFixture {
     steer: fn(_message) { () },
     inject: fn(message) { notices.push(message) },
   })
-  let _detach = agents.enter(agent, None) catch {
+  let _detach = agents.enter(agent) catch {
     error => abort("enter rejected: " + error.message())
   }
   agents.announce(agent, @agent.Startup) catch {

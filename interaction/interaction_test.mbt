@@ -40,7 +40,7 @@ fn mount() -> Fixture {
     error => abort("session rejected: " + error.message())
   }
   let agent = @agent.Agent::new(id=session.id(), session~, ctx~)
-  let _detach = agents.enter(agent, None) catch {
+  let _detach = agents.enter(agent) catch {
     error => abort("enter rejected: " + error.message())
   }
   agents.announce(agent, @agent.Startup) catch {
@@ -229,7 +229,7 @@ test "the policy switch queues its model-facing notice" {
     steer: fn(_message) { () },
     inject: fn(message) { notices.push(message) },
   })
-  let _ = host.agents.enter(agent, None) catch {
+  let _ = host.agents.enter(agent) catch {
     error => abort("enter rejected: " + error.message())
   }
   host.agents.announce(agent, @agent.Startup) catch {
@@ -367,7 +367,7 @@ test "answer validates the batch and steers the reply" {
     steer: fn(message) { steered.push(message) },
     inject: fn(_message) { () },
   })
-  let _ = host.agents.enter(agent, None) catch {
+  let _ = host.agents.enter(agent) catch {
     error => abort("enter rejected: " + error.message())
   }
   host.agents.announce(agent, @agent.Startup) catch {
@@ -436,7 +436,7 @@ test "the ask tool executes through the service" {
     Err(_error) => abort("scope rejected")
   }
   let agent = @agent.Agent::new(id=session.id(), session~, ctx=scope.ctx())
-  let _ = host.agents.enter(agent, None) catch {
+  let _ = host.agents.enter(agent) catch {
     error => abort("enter rejected: " + error.message())
   }
   host.agents.announce(agent, @agent.Startup) catch {
