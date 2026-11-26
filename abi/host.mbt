@@ -30,7 +30,10 @@ extern "wasm" fn host_read_session_file(id : String) -> String = "host" "read_se
 extern "wasm" fn host_write_session_file(id : String, content : String) -> Unit = "host" "write_session_file"
 
 ///|
-extern "wasm" fn host_append_session_file(id : String, content : String) -> Unit = "host" "append_session_file"
+extern "wasm" fn host_append_session_file(
+  id : String,
+  content : String,
+) -> Unit = "host" "append_session_file"
 
 ///|
 /// JSON array of the stored session ids currently visible to the host.
@@ -55,3 +58,47 @@ extern "wasm" fn host_decision_request(json : String) -> String = "host" "decisi
 /// truncation caps and the read-before-write observation policy) and may
 /// block for the duration of the operation.
 extern "wasm" fn host_exec(request : String) -> String = "host" "exec"
+
+///|
+/// Every host crossing above, as one record.
+///
+/// The wasm imports resolve only inside the embedding host module: a bare or
+/// test build has no `host` import object and fails to instantiate as soon as
+/// one of them is linked. So nothing below this file calls an import
+/// directly. `abi_init` takes `host_io_real()`; the rest of the ABI reads the
+/// crossings off this record, which lets whitebox tests drive the whole
+/// surface (`build_world`, the mount paths, `abi_fork_session`, restore) with
+/// in-memory fakes and no host module at all.
+priv struct HostIo {
+  emit : (String) -> Unit
+  llm_request : (String) -> String
+  now_ms : () -> Int64
+  read_session_file : (String) -> String
+  write_session_file : (String, String) -> Unit
+  append_session_file : (String, String) -> Unit
+  list_session_ids : (String) -> String
+  remove_session_file : (String) -> Unit
+  decision_request : (String) -> String
+  exec : (String) -> String
+}
+
+///|
+/// The real bridge: one record over the imports above. Only `abi_init` (and
+/// through it the exported surface) references this, so a test build never
+/// links the imports.
+fn host_io_real() -> HostIo {
+  {
+    emit: fn(json) { host_emit(json) },
+    llm_request: fn(request) { host_llm_request(request) },
+    now_ms: fn() { host_now_ms() },
+    read_session_file: fn(id) { host_read_session_file(id) },
+    write_session_file: fn(id, content) { host_write_session_file(id, content) },
+    append_session_file: fn(id, content) {
+      host_append_session_file(id, content)
+    },
+    list_session_ids: fn(unused) { host_list_session_ids(unused) },
+    remove_session_file: fn(id) { host_remove_session_file(id) },
+    decision_request: fn(json) { host_decision_request(json) },
+    exec: fn(request) { host_exec(request) },
+  }
+}

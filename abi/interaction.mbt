@@ -21,27 +21,30 @@ fn decision_envelope(kind : String, body : Json, session_id : String) -> String 
 /// decision channel. AllowedOnce proceeds; reject/cancel deny with distinct
 /// reasons; a lost host degrades to cancellation.
 fn host_approval_of(
+  io : HostIo,
   _ctx : @cordis.Context[HostService],
 ) -> @tools.ApprovalService? {
-  Some(@tools.approval_service(fn(request) {
-    let body : Map[String, Json] = Map::new()
-    body["toolName"] = Json::string(request.tool_name)
-    body["callId"] = Json::string(request.call_id.value)
-    match request.reason {
-      Some(reason) => body["reason"] = Json::string(reason)
-      None => ()
-    }
-    let answer = host_decision_request(
-      // ScopeKey is an opaque identity, so approvals carry no session id;
-      // the worker runs one turn at a time, which is association enough.
-      decision_envelope("approval", Json::object(body), ""),
-    )
-    match answer_action(answer) {
-      "allow" => @tools.AllowedOnce
-      "reject" => @tools.Rejected
-      _ => @tools.Cancelled
-    }
-  }))
+  Some(
+    @tools.approval_service(fn(request) {
+      let body : Map[String, Json] = Map::new()
+      body["toolName"] = Json::string(request.tool_name)
+      body["callId"] = Json::string(request.call_id.value)
+      match request.reason {
+        Some(reason) => body["reason"] = Json::string(reason)
+        None => ()
+      }
+      let answer = (io.decision_request)(
+        // ScopeKey is an opaque identity, so approvals carry no session id;
+        // the worker runs one turn at a time, which is association enough.
+        decision_envelope("approval", Json::object(body), ""),
+      )
+      match answer_action(answer) {
+        "allow" => @tools.AllowedOnce
+        "reject" => @tools.Rejected
+        _ => @tools.Cancelled
+      }
+    }),
+  )
 }
 
 ///|
@@ -74,7 +77,8 @@ fn question_to_json(question : @interaction.AskQuestion) -> Json {
       let option_fields : Map[String, Json] = Map::new()
       option_fields["label"] = Json::string(option.label)
       match option.description {
-        Some(description) => option_fields["description"] = Json::string(description)
+        Some(description) =>
+          option_fields["description"] = Json::string(description)
         None => ()
       }
       Json::object(option_fields)
@@ -89,13 +93,14 @@ fn question_to_json(question : @interaction.AskQuestion) -> Json {
 /// UI's answer into an `AskAnswer`. Returning `None` would let the service's
 /// fallback decide; an abandoned channel surfaces as cancellation downstream.
 fn question_answerer(
+  io : HostIo,
   agent : @agent.Agent[HostService],
   questions : Array[@interaction.AskQuestion],
 ) -> @interaction.AskAnswer? raise {
   let body = Json::object({
     "questions": Json::array(questions.map(question_to_json)),
   })
-  let answer = host_decision_request(
+  let answer = (io.decision_request)(
     decision_envelope("questions", body, agent.id().value),
   )
   match @json.parse(answer) {
@@ -127,12 +132,12 @@ fn question_answerer(
                   Some(String(text)) => Some(text)
                   _ => None
                 }
-                parsed.push({ id, selected, custom })
+                parsed.push({ id, selected, custom, })
               }
               _ => ()
             }
           }
-          Some({ answers: parsed })
+          Some({ answers: parsed, })
         }
         _ => None
       }
@@ -156,7 +161,7 @@ fn host_echo_tool() -> @tools.ToolDefinition raise {
     }),
     output: {
       schema: Json::object({ "type": Json::string("string") }),
-      render: fn(_args, value) { [@llm.Text({ text: value.stringify() })] },
+      render: fn(_args, value) { [@llm.Text({ text: value.stringify(), })] },
       presentation_meta: None,
     },
     timeout_ms: None,
@@ -181,15 +186,21 @@ fn host_echo_tool() -> @tools.ToolDefinition raise {
 /// `host_echo` demo tool, and the policy-driven pre-execute approval gate.
 /// The policy lives in `state.approval_policy` ("ask" | "never").
 fn mount_interaction(state : HostState) -> Unit raise {
-  let questions = @interaction.UserQuestionService::new(state.ctx, agents=state.agents)
+  let questions = @interaction.UserQuestionService::new(
+    state.ctx,
+    agents=state.agents,
+  )
   let _ = match questions.register_service(fn(service) { Questions(service) }) {
     Ok(unregister) => unregister
     Err(_) => fail("questions register failed: service already provided")
   }
-  let _ = questions.on_request(question_answerer)
-  questions.set_warning_sink(fn(message) { emit_warning(message) })
+  let _ = questions.on_request(fn(agent, asked) raise {
+    question_answerer(state.io, agent, asked)
+  })
+  questions.set_warning_sink(fn(message) { emit_warning(state.io, message) })
   let runtime = state.tools
-  let _ = match runtime.register(@interaction.ask_user_tool(questions, agents=state.agents)) {
+  let _ = match
+    runtime.register(@interaction.ask_user_tool(questions, agents=state.agents)) {
     Ok(unregister) => unregister
     Err(error) => fail("ask_user_question register failed: \{error}")
   }
@@ -202,19 +213,36 @@ fn mount_interaction(state : HostState) -> Unit raise {
     if execution.name == @interaction.ask_user_tool_name {
       return proceed()
     }
-    // Read-only local tools never gate; shell execution and file writes do.
-    for name in local_readonly_tools {
-      if execution.name == name {
-        return proceed()
-      }
-    }
-    if state.approval_policy.val == "ask" {
-      @tools.Ask(
-        Some("user approval required for tool \"\{execution.name}\""),
-        None,
-      )
-    } else {
-      proceed()
+    match
+      approval_gate_reason(
+        execution.name,
+        state.approval_policy.val,
+        state.readonly_tools,
+      ) {
+      Some(reason) => @tools.Ask(Some(reason), None)
+      None => proceed()
     }
   })
+}
+
+///|
+/// The pre-execute decision for one call: `Some(reason)` raises the approval
+/// gate, `None` proceeds. Read-only tools (the local pure reads plus every
+/// plugin tool the manifest declared `readOnly`) never gate, whatever the
+/// policy; under "never" nothing gates at all.
+fn approval_gate_reason(
+  name : String,
+  policy : String,
+  exempt_names : Array[String],
+) -> String? {
+  for exempt in exempt_names {
+    if exempt == name {
+      return None
+    }
+  }
+  if policy == "ask" {
+    Some("user approval required for tool \"\{name}\"")
+  } else {
+    None
+  }
 }

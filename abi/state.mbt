@@ -23,6 +23,9 @@ priv struct SessionUsage {
 
 ///|
 struct HostState {
+  /// Every host crossing. `abi_init` supplies the real wasm imports; tests
+  /// supply in-memory fakes (see `abi/host.mbt`).
+  io : HostIo
   ctx : @cordis.Context[HostService]
   store : @session.SessionStore
   agents : @agent.AgentRegistry[HostService]
@@ -60,6 +63,10 @@ struct HostState {
   mut provider : String
   mut model : String
   mut next_number : Int
+  /// Tool names exempt from the approval gate: the local pure reads plus
+  /// every plugin tool the manifest declares `readOnly`. Per-instance, so a
+  /// second harness in the same module inherits nothing from the first.
+  readonly_tools : Array[String]
   /// Plugin-contributed tool names (mounted at build, for abi_status).
   plugin_tools : Array[String]
   /// Plugin-contributed prompt section entry ids (mounted at build).
@@ -98,7 +105,8 @@ fn host_prompt_of(
 /// Build the state: context, the two services, store with an event tap that
 /// forwards every durable event to the host, the registry with a notification
 /// tap, and the loop dependencies shared by all sessions.
-fn host_build(
+fn build_world(
+  io : HostIo,
   provider : String,
   model : String,
   compaction_threshold : Int,
@@ -114,11 +122,10 @@ fn host_build(
     Ok(unregister) => unregister
     Err(_) => fail("prompt register failed: service already provided")
   }
-  let runtime = match @tools.ToolRuntime::new(
-    ctx,
-    host_prompt_of,
-    approval_of=host_approval_of,
-  ) {
+  let runtime = match
+    @tools.ToolRuntime::new(ctx, host_prompt_of, approval_of=fn(service_ctx) {
+      host_approval_of(io, service_ctx)
+    }) {
     Ok(runtime) => runtime
     Err(message) => fail("tool runtime init failed: \{message}")
   }
@@ -142,7 +149,7 @@ fn host_build(
             let entry = match usage.get(id) {
               Some(existing) => existing
               None => {
-                let fresh : SessionUsage = { input: 0, output: 0 }
+                let fresh : SessionUsage = { input: 0, output: 0, }
                 usage[id] = fresh
                 fresh
               }
@@ -157,39 +164,49 @@ fn host_build(
     let seq = event.seq.value
     if seq > persisted_seq.get(id).unwrap_or(-1) {
       persisted_seq[id] = seq
-      host_append_session_file(id, @session.event_to_json(event).stringify() + "\n")
+      (io.append_session_file)(
+        id,
+        @session.event_to_json(event).stringify() + "\n",
+      )
     }
-    emit_session_event(id, event)
+    emit_session_event(io, id, event)
   })
   let agents = @agent.AgentRegistry::new(ctx)
-  let _ = agents.on_notification(fn(agent, notification) {
-    emit_agent_notification(agent.id().value, notification)
-    Ok(())
-  }, ctx)
-  let projections = @session_projection.SessionProjectionRegistry::new(ctx, store)
+  let _ = agents.on_notification(
+    fn(agent, notification) {
+      emit_agent_notification(io, agent.id().value, notification)
+      Ok(())
+    },
+    ctx,
+  )
+  let projections = @session_projection.SessionProjectionRegistry::new(
+    ctx, store,
+  )
   let _ = projections.register(@agent_loop.inbox_projection_definition())
   // Admission reads the committed `systemSections` projection; without this
   // registration an assembly with a Session cannot derive its system updates.
   let _ = match prompt.register_admission(projections) {
     Ok(handle) => handle
-    Err(message) => fail("system prompt admission registration failed: \{message}")
+    Err(message) =>
+      fail("system prompt admission registration failed: \{message}")
   }
   // Mount the JSONL persistence backend before the loop reads it: every
   // lifecycle (create/resume) resolves `sessionPersistence` at call time.
-  let persistence = host_persistence()
-  let _ = match ctx.provide(@agent_loop.session_persistence_service, Persist(persistence)) {
+  let persistence = host_persistence(io)
+  let _ = match
+    ctx.provide(@agent_loop.session_persistence_service, Persist(persistence)) {
     Ok(unregister) => unregister
     Err(_) => fail("persistence register failed: service already provided")
   }
   // The job registry needs agents + store + ctx, all available as locals.
-  let jobs = @jobs.LocalJobRegistry::new(agents=agents, sessions=store)
+  let jobs = @jobs.LocalJobRegistry::new(agents~, sessions=store)
   let _ = jobs.attach_controller("dodobit-host", ctx)
   let skills = match @skill.SkillRegistry::new(ctx) {
     Ok(registry) => registry
     Err(message) => fail("skill registry init failed: \{message}")
   }
   let deps : @agent_loop.AgentLoopDeps[HostService] = {
-    llm: host_llm_seam(),
+    llm: host_llm_seam(io),
     agents,
     system_prompt: prompt,
     projections,
@@ -204,9 +221,10 @@ fn host_build(
     identities: fn(_service) { None },
   }
   let loop_service = @agent_loop.AgentLoop::new(ctx, deps)
-  loop_service.set_warning_sink(fn(message) { emit_warning(message) })
+  loop_service.set_warning_sink(fn(message) { emit_warning(io, message) })
   let approval_policy : Ref[String] = Ref("ask")
   let state : HostState = {
+    io,
     ctx,
     store,
     agents,
@@ -229,6 +247,7 @@ fn host_build(
     provider,
     model,
     next_number: 1,
+    readonly_tools: local_readonly_tools.copy(),
     plugin_tools: Array::new(),
     plugin_prompt_sections: Array::new(),
     mcp_tools: Array::new(),
@@ -251,12 +270,8 @@ fn host_build(
 /// id counter clear of restored ids. Never raises: a broken file surfaces as
 /// a warning and is skipped.
 fn host_restore_sessions(state : HostState) -> Unit {
-  let raw = host_list_session_ids("")
-  let parsed : Json = try {
-    @json.parse(raw)
-  } catch {
-    _ => Json::array([])
-  }
+  let raw = (state.io.list_session_ids)("")
+  let parsed : Json = @json.parse(raw) catch { _ => Json::array([]) }
   let ids : Array[String] = match parsed {
     Array(items) => {
       let collected : Array[String] = []
@@ -278,7 +293,7 @@ fn host_restore_sessions(state : HostState) -> Unit {
       // closers — appended before the session is entered and thus invisible
       // to the store tap) flush idempotently below.
       let mut cursor = -1
-      match stored_events(id).last() {
+      match stored_events(state.io, id).last() {
         Some(event) => cursor = event.seq.value
         None => ()
       }
@@ -288,17 +303,20 @@ fn host_restore_sessions(state : HostState) -> Unit {
         provider: Some(state.provider),
         model: Some(state.model),
       }
-      let handle = state.agent_loop.resume_agent(
-        state.ctx,
-        { ..@agent.ResumeAgentOptions::of(@session.session_id(id)), agent_options: Some(options) },
-      )
+      let handle = state.agent_loop.resume_agent(state.ctx, {
+        ..@agent.ResumeAgentOptions::of(@session.session_id(id)),
+        agent_options: Some(options),
+      })
       let agent = handle.agent
       let events = agent.session().snapshot_events()
       for event in events {
         let seq = event.seq.value
         if seq > state.persisted_seq.get(id).unwrap_or(-1) {
           state.persisted_seq[id] = seq
-          host_append_session_file(id, @session.event_to_json(event).stringify() + "\n")
+          (state.io.append_session_file)(
+            id,
+            @session.event_to_json(event).stringify() + "\n",
+          )
         }
       }
       state.counts[id] = events.length()
@@ -307,14 +325,16 @@ fn host_restore_sessions(state : HostState) -> Unit {
         None => ()
       }
       // Recompute the token meter from the restored log.
-      let restored_usage : SessionUsage = { input: 0, output: 0 }
+      let restored_usage : SessionUsage = { input: 0, output: 0, }
       for event in events {
         match event.data {
           @session.AssistantMessage(data) =>
             match data.usage {
               Some(token_usage) => {
-                restored_usage.input = restored_usage.input + token_usage.input_tokens
-                restored_usage.output = restored_usage.output + token_usage.output_tokens
+                restored_usage.input = restored_usage.input +
+                  token_usage.input_tokens
+                restored_usage.output = restored_usage.output +
+                  token_usage.output_tokens
               }
               None => ()
             }
@@ -351,7 +371,11 @@ fn host_restore_sessions(state : HostState) -> Unit {
         state.next_number = number + 1
       }
     } catch {
-      error => emit_warning("restore session \{id} failed: \{@llm.error_chain(error)}")
+      error =>
+        emit_warning(
+          state.io,
+          "restore session \{id} failed: \{@llm.error_chain(error)}",
+        )
     }
   }
   restored.sort_by(fn(a, b) { a.0.compare(b.0) })
@@ -383,7 +407,8 @@ fn title_from_events(events : Array[@session.SessionEvent]) -> String? {
       for event in events {
         if event.event_type() == "user/message" {
           match event.data {
-            @session.UserMessage(message) => return Some(message_text_of(message))
+            @session.UserMessage(message) =>
+              return Some(message_text_of(message))
             _ => ()
           }
         }
@@ -429,8 +454,12 @@ fn error_json(message : String) -> String {
 }
 
 ///|
-fn emit_session_event(session_id : String, event : @session.SessionEvent) -> Unit {
-  host_emit(
+fn emit_session_event(
+  io : HostIo,
+  session_id : String,
+  event : @session.SessionEvent,
+) -> Unit {
+  (io.emit)(
     Json::object({
       "type": Json::string("session-event"),
       "sessionId": Json::string(session_id),
@@ -441,6 +470,7 @@ fn emit_session_event(session_id : String, event : @session.SessionEvent) -> Uni
 
 ///|
 fn emit_agent_notification(
+  io : HostIo,
   session_id : String,
   notification : @agent.AgentNotification,
 ) -> Unit {
@@ -480,7 +510,7 @@ fn emit_agent_notification(
         "text": Json::string(text),
       })
   }
-  host_emit(
+  (io.emit)(
     Json::object({
       "type": Json::string("agent-notification"),
       "sessionId": Json::string(session_id),
@@ -490,8 +520,8 @@ fn emit_agent_notification(
 }
 
 ///|
-fn emit_warning(message : String) -> Unit {
-  host_emit(
+fn emit_warning(io : HostIo, message : String) -> Unit {
+  (io.emit)(
     Json::object({
       "type": Json::string("warning"),
       "text": Json::string(message),

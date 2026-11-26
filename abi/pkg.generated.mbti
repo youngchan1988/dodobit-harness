@@ -1,0 +1,50 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "username/dodobit-harness/abi"
+
+// Values
+pub fn abi_compact_session(String) -> String
+
+pub fn abi_create_session(String) -> String
+
+pub fn abi_delete_session(String) -> String
+
+pub fn abi_fork_session(String, String) -> String
+
+pub fn abi_get_session(String) -> String
+
+pub fn abi_init(String) -> String
+
+pub fn abi_list_sessions(String) -> String
+
+pub fn abi_list_skills(String) -> String
+
+pub fn abi_llm_stream_feed(String) -> String
+
+pub fn abi_ptc_dispatch(String) -> String
+
+pub fn abi_rename_session(String, String) -> String
+
+pub fn abi_send_message(String, String) -> String
+
+pub fn abi_send_message_parts(String, String) -> String
+
+pub fn abi_set_approval_policy(String) -> String
+
+pub fn abi_set_llm_config(String) -> String
+
+pub fn abi_set_tool_mode(String, String) -> String
+
+pub fn abi_status(String) -> String
+
+pub let local_readonly_tools : Array[String]
+
+// Errors
+
+// Types and methods
+type HostState
+
+type StoredHeader
+
+// Type aliases
+
+// Traits

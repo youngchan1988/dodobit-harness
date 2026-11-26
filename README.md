@@ -7,7 +7,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![MoonBit](https://img.shields.io/badge/language-MoonBit-8A2BE2)](https://www.moonbitlang.com)
 [![Target](https://img.shields.io/badge/target-wasm--gc-F7A41D)](https://docs.moonbitlang.com)
-[![Tests](https://img.shields.io/badge/tests-1500%2B_passing-brightgreen)]()
+[![Tests](https://img.shields.io/badge/tests-1697_passing-brightgreen)]()
 
 中文 | [English](#english)
 
@@ -63,7 +63,7 @@ MoonBit 包按目录组织，每个目录一个包。按职责分为三层：
 
 | 包 | 职责 |
 | --- | --- |
-| `working-directory/` + `tool-working-directory/` | 工作目录跟踪 / 切换服务及其工具 |
+| `working-directory/` | 工作目录跟踪与切换服务（目录移动由 Host 执行；上游已删除 `tool-working-directory`） |
 | `telemetry/` | 遥测：OTel 风格属性编码与会话日志后端接缝 |
 | `jobs/` + `tool-jobs/` | 后台任务服务及其工具 |
 | `preset/` | Agent 预设（preset）：投影定义与选择词汇 |
@@ -134,18 +134,19 @@ git diff -- '*.mbti'   # 核对 .mbti 变化是否符合预期
 ### 与上游的关系
 
 - 上游仓库：[deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness)（MIT License, © DeepSeek）
-- 内核链移植基于上游 `dsh-v0.1.6-alpha.2-4336`（commit `687f282`）；随后完成对 `0.2.1-rc.3` 家族（commit `22ddee3`，2026-10-23）的增量同步。
+- 内核链移植基于上游 `dsh-v0.1.6-alpha.2-4336`（commit `687f282`）；随后完成对 `0.2.1-rc.3` 家族（commit `22ddee3`，2026-10-23）与 `0.2.3-alpha.2`（commit `4b399c39`，2026-11-22）的增量同步。
 - 尚未移植的部分（均为宿主 / 伴随服务，已在偏差文档记录承接方式）：`dsh-fs` 完整后端、OTel SDK 管线、cordis 插件加载器、subagent 激活管理器 / 远程面、定时问询窗口等。
 
 ### 项目状态
 
 - 内核 12 阶段链（session → session_format → session_projection → cordis → agent → agent-loop → tools → llm → system-prompt …）与第二轮 8 个子系统（working-directory / telemetry / jobs / preset / skill / interaction / context / subagent）均已移植完成。
-- 全量测试 1500+ 通过（wasm-gc target）。
+- 全量测试 1,697 通过（wasm-gc target），含 `abi/` 宿主集成回归 5 条。
 - `abi/` 宿主 ABI 层已落地，配合 dodobit-desktop 的交互复刻。
 
 ### 文档
 
 - [移植偏差总表](docs/porting-deviations.zh-CN.md) —— 链级偏差按主题去重的完整清单
+- [0.2.3-alpha.2 同步计划](docs/upstream-sync-0.2.3-alpha.2.zh-CN.md) —— 对上游 0.2.3-alpha.2 的十阶段增量同步计划与逐阶段交付记录
 - [rc.3 同步计划](docs/upstream-sync-rc3.zh-CN.md) —— 对上游 0.2.1-rc.3 的增量同步执行记录
 - [rc.3 同步阶段 5–7](docs/upstream-sync-rc3-stages-5-7.zh-CN.md) —— 同步后半程的阶段记录
 
@@ -210,7 +211,7 @@ MoonBit packages are organized one per directory, in three layers:
 
 | Package | Responsibility |
 | --- | --- |
-| `working-directory/` + `tool-working-directory/` | Working-directory tracking / switching service and its tool |
+| `working-directory/` | Working-directory tracking and switching service (the Host performs moves; upstream deleted `tool-working-directory`) |
 | `telemetry/` | Telemetry: OTel-style attribute encoding and the session-log backend seam |
 | `jobs/` + `tool-jobs/` | Background job service and its tool |
 | `preset/` | Agent presets: projection definitions and selection vocabulary |
@@ -281,18 +282,19 @@ Code organization conventions (see [AGENTS.md](AGENTS.md)):
 ### Relationship to Upstream
 
 - Upstream repository: [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) (MIT License, © DeepSeek)
-- The kernel chain was ported from upstream `dsh-v0.1.6-alpha.2-4336` (commit `687f282`); an incremental sync to the `0.2.1-rc.3` family (commit `22ddee3`, 2026-10-23) has since been completed.
+- The kernel chain was ported from upstream `dsh-v0.1.6-alpha.2-4336` (commit `687f282`); incremental syncs followed to the `0.2.1-rc.3` family (commit `22ddee3`, 2026-10-23) and to `0.2.3-alpha.2` (commit `4b399c39`, 2026-11-22).
 - Not yet ported (all host / companion services; their accommodations are recorded in the deviations doc): the full `dsh-fs` backend, the OTel SDK pipeline, the cordis plugin loader, the subagent activation manager / remote surface, timed question windows, etc.
 
 ### Status
 
 - The 12-stage kernel chain (session → session_format → session_projection → cordis → agent → agent-loop → tools → llm → system-prompt …) and the second-round 8 subsystems (working-directory / telemetry / jobs / preset / skill / interaction / context / subagent) are all ported.
-- 1500+ tests passing (wasm-gc target).
+- 1,697 tests passing (wasm-gc target), including 5 host-integration regressions in `abi/`.
 - The `abi/` host-ABI layer is in place, backing the interaction replication of dodobit-desktop.
 
 ### Docs
 
 - [Porting deviations table](docs/porting-deviations.zh-CN.md) (Chinese) — chain-level deviations, deduplicated by topic
+- [0.2.3-alpha.2 sync plan](docs/upstream-sync-0.2.3-alpha.2.zh-CN.md) (Chinese) — ten-stage sync plan and per-stage delivery records for 0.2.3-alpha.2
 - [rc.3 sync plan](docs/upstream-sync-rc3.zh-CN.md) (Chinese) — execution record of the incremental sync to 0.2.1-rc.3
 - [rc.3 sync stages 5–7](docs/upstream-sync-rc3-stages-5-7.zh-CN.md) (Chinese) — second half of the sync stages
 

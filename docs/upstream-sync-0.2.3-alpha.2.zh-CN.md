@@ -825,3 +825,91 @@ catalog 1、兄弟名准入 1、深度上限 1、错误码 1、树发现 1、检
 stub 阻断（既有问题），故按包重生成。`moon fmt` 只作用于本阶段文件，`abi/*`、`agent-loop/agent.mbt`、
 `agent/model_selection.mbt`、`session/session_test.mbt` 的基线未格式化重排已回退；`git diff --check`
 通过。`docs/porting-deviations.zh-CN.md` 的 subagent 行按本阶段事实更新。
+
+## 阶段 10 交付（2026-11-26）
+
+**ABI 审计**：逐项核对 `abi/*` 与阶段 2–9 的接口/语义变化，结论是不需要扩大 ABI 面：
+
+- 阶段 2/4/6：`SystemPrompt::register_admission` 已在 `build_world` 挂载（未挂载时装配被阶段 4
+  显式拒绝），`assemble` 携带 Session；`llm_seam` 的 chunk 词汇与 `live_attempt_push/fed` 契约未变。
+- 阶段 5：`ToolGuard`/`PostToolDecision::Block`/`CodeRunErrorCode` 在 ABI 侧无生产者；`PtcCall.mode`
+  只由宿主运行时填；`run_code` 固定 `PtcProgramFormat::FunctionBody`，四个格式值的其余三个不面向宿主。
+- 阶段 7：`working-directory` 服务未在 ABI 挂载（ABI 的 cwd 来自 Session header，移动由 Host 执行，
+  `workspace-root/change` 的读侧语义由宿主承担）；`FsSeam` 的类型化错误不穿过 ABI。
+- 阶段 8：`SkillError`/`SkillProviderObservation` 已在 `mount_skills`（`warn=` 接 `emit_warning`、
+  `abi_list_skills` 读 `skill_error_info`）中消费；jobs 的 `exit_code` 已由 `jobs_wire` 传入结算。
+- 阶段 9：ABI 保留既有的同步一次性子代理实现（`subagent_wire.mbt`）；`subagent` 包的 catalog v3、
+  名称准入与树发现不在 ABI 消费面内。
+
+**修复的集成缺陷（2 处）与一次语义对齐（1 处）**：
+
+1. **持久化头部丢 `origin`**：阶段 7 让 user-questions 读 `session.header.origin` 拒绝子代理
+   （`DELEGATED_CALLER`），但 ABI 自己的 JSONL 头部既没写也没读该字段，重启后的子代理会被当成根
+   调用者。`header_line_to_json`/`stored_header_from_line` 现在按 canonical 记录名读写
+   `origin`（值 `subagent`），`delegationDepth`/`parentSession` 不变。
+2. **只读豁免表是包级全局**：插件清单的 `readOnly` 工具会 push 进 `local_readonly_tools`（`pub let`
+   的进程级数组），同一模块内第二个 harness 实例会继承上一个实例的豁免。改为
+   `HostState.readonly_tools`（初值为本地纯读工具），豁免判定抽成纯函数
+   `approval_gate_reason(name, policy, exempt_names)`；MCP 代理工具仍不豁免。
+3. **宿主交叉改为注入**：见下节的 `HostIo`。
+
+**可测试性与回归覆盖（5 条，`abi/abi_wbtest.mbt`）**：bare/test 构建没有 `host` 导入对象，只要链接
+到任一 `extern "wasm"` 导入就无法实例化（实测 `Import #N "host": module is not an object`），因此
+阶段 10 把 10 个宿主交叉收进 `HostIo` 记录（emit / llm_request / now_ms / 文件读写 / 列表 / 删除 /
+decision / exec）：`abi_init` 注入 `host_io_real()`，`build_world(io, …)` 与全部挂载路径只读记录，
+白盒测试注入内存 fake（文件 `Map`、事件数组、可编程 exec 应答）。由此 ABI 全链路（清单挂载、状态
+快照、fork、JSONL 持久化、重启恢复）在普通 `moon test` 下可验证，5 条用例分别钉住：
+
+1. **插件清单**：坏条目告警并跳过（文案逐字）、空 markdown 提示不产生条目、缺省 `order`/`entryId`、
+   工具与提示段挂载、`abi_status` 的 `pluginTools`/`pluginPromptSections` 报告、
+   `readOnly` 进入豁免表而普通插件工具仍需审批（"never" 下不拦）。
+2. **MCP 清单与代理**：缺 server / 缺工具名告警、`mcp__<server>__<raw>` 限定名注册、工具 schema
+   归一化、代理请求形状（`op=mcp_tool`、server、raw tool、args、cwd）、宿主 `ok:false` 错误透传、
+   `mcpTools` 状态报告、MCP 工具不进入豁免表。
+3. **fork 纯规则**：默认边界取最近 `turn/end`（包含式）、显式数字边界为包含式 seq、越界/非数字/
+   无完成 turn 三种拒绝、行写入按 tap 游标去重且 seq 连续、标题递增规则（ASCII 与全角计数、
+   首尾空白、空白标题、非数字计数回落 `" (1)"`）、meta 标题优先于日志标题。
+4. **fork 端到端**：活会话（user/message → turn/end → session/title）fork 后标题为 `(1)`、
+   `inheritedEvents` 等于 cut；子 JSONL 为「头部 + 连续事件行」，其中构造期 `session/end-seed`
+   由 fork 自己写入、标题行由 store tap 追加，两者不重不漏；二次 fork 标题递增到 `(2)`；重启后
+   标题与连续 seq 都恢复，且再次恢复只追加一次普通 resume marker（稳定性）。该用例同时钉住阶段 6
+   的 seed 语义：普通 fork `isSeeded=true`、`inheritedEventCount=cut`、不写 `parentSession`。
+5. **头部 `origin`**：`header_line_to_json`/`stored_header_from_line` 往返保留 `Subagent` 与
+   `delegationDepth`，经 JSONL 后端恢复后 `session.header.origin` 仍为 `Subagent`。
+
+**接口生成**：按任务要求把 `moon.mod` 的 `preferred_target` 临时改为 `wasm-gc`，`moon info` 成功
+（全仓 633 警告、0 错误——该计数随 target 选择变化，不代表门禁基线），只新增
+`abi/pkg.generated.mbti`，其余包接口无变化；随后把 `moon.mod` 恢复为原值（`preferred_target =
+"wasm"`）且不提交其改动。生成的接口只列既有 17 个 `abi_*` 导出、`local_readonly_tools` 与两个既有
+非 priv 类型（`HostState`/`StoredHeader`，与基线 `missing_priv` 告警一致），与实现一致。
+
+**文档**：`README.md`/`README.en.md` 的上游关系改为 `22ddee37`（0.2.1-rc.3，2026-10-23）→
+`4b399c39`（0.2.3-alpha.2，2026-11-22）；删除 `tool-working-directory` 架构行（上游 `ed30d274f1`
+已删除该工具，目录移动归 Host）；测试数改为 1,697；文档索引加入本轮同步计划；
+`porting-deviations.zh-CN.md` 追加第四轮（本轮）新增偏差一节。
+
+**验收**：`moon check --target wasm-gc` 0 错误、732 警告（与基线相同；`moon fmt` 会把 5 处既有
+`{ x }` 简写改写为 `{ x, }` 从而消掉 5 条 `ambiguous_block` 告警，为守住基线与“不回退基线格式”
+的要求，这 5 处保持原样，其余本阶段文件按 `moon fmt` 结果提交；`abi/moon.pkg`、
+`abi/attachments.mbt`、`abi/skill_catalog.mbt`、`abi/stream.mbt` 的纯格式重排已回退）。全量
+`moon test --target wasm-gc` **1,697/1,697**（阶段 9 后 1,692，净增 5 条 ABI 宿主集成回归）。
+`git diff --check` 通过；`git status --short` 在阶段提交后为空。
+
+**十阶段提交**（`feature/resovle_dsh_1117`，均未 push）：
+
+| 阶段 | 提交 | 主题 |
+| --- | --- | --- |
+| 1 | `1cc55fb` | 基线与 Cordis/util 基础层 |
+| 2 | `bbf347d` | LLM 词汇与请求语义 |
+| 3 | `f060995` | 会话持久化、格式与投影 |
+| 4 | `e0c4228` | system-prompt 分段准入 |
+| 5 | `dad24fb` | tools 与 PTC schema |
+| 6 | `809ee43` | agent 与 agent-loop |
+| 7 | `af1e699` | workspace/interaction/context |
+| 8 | `ff03e95` | jobs/skill/preset/telemetry |
+| 9 | `b0186c5` | subagent 语义 |
+| 10 | 本提交 | ABI 集成与文档收尾 |
+
+**剩余排除**：沿用各阶段「未采纳」清单，本轮不新增移植面：`apps/`、`packages/client`、MCP 客户端
+本体、cordis loader/HMR、宿主持久化后端与共享 fork 的后端分片、OTel 导出管线、PTC 运行时执行器、
+subagent 激活管理器与 Team/消息面、sandbox/discovery/liveshare 等。

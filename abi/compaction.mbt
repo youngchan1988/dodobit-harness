@@ -183,10 +183,12 @@ fn compact_session_once(
       }),
     ),
   )
-  let summary_blocks : Json = Json::array([Json::object({
-    "type": Json::string("text"),
-    "text": Json::string(summary_text),
-  })])
+  let summary_blocks : Json = Json::array([
+    Json::object({
+      "type": Json::string("text"),
+      "text": Json::string(summary_text),
+    }),
+  ])
   let shadowed_json : Array[Json] = shadowed.map(fn(seq) {
     Json::number(seq.to_double())
   })
@@ -214,9 +216,11 @@ fn compact_session_once(
   //    sourceEventSeqs must cover every shadowed node (surface validator).
   let checkpoint = @llm.create_user_message(
     id=@llm.message_id(host_next_message_id()),
-    content=[@llm.Text({
-      text: "\{compaction_preamble()}\n\n<compacted-summary>\n\{summary_text}\n</compacted-summary>",
-    })],
+    content=[
+      @llm.Text({
+        text: "\{compaction_preamble()}\n\n<compacted-summary>\n\{summary_text}\n</compacted-summary>",
+      }),
+    ],
     source=@llm.Named("compact-checkpoint", @llm.Recall),
   )
   let sources : Array[@session.SessionSeq] = []
@@ -229,10 +233,7 @@ fn compact_session_once(
   sources.push(summary_event.seq)
   let _ = session.append(
     @session.UserMessage(checkpoint),
-    surface_op=@session.Replace(
-      seq_of(start_seq),
-      seq_of(end_seq),
-    ),
+    surface_op=@session.Replace(seq_of(start_seq), seq_of(end_seq)),
     source_event_seqs=sources,
   )
   // 4. end marker closes the lifecycle.
@@ -283,7 +284,7 @@ fn summarize_span(
     @llm.message_to_json(
       @llm.create_user_message(
         id=@llm.message_id(host_next_message_id()),
-        content=[@llm.Text({ text: compaction_instruction() })],
+        content=[@llm.Text({ text: compaction_instruction(), })],
         source=@llm.Named("compaction-instruction", @llm.Undeclared),
       ),
     ),
@@ -295,7 +296,7 @@ fn summarize_span(
     "messages": Json::array(messages),
     "tools": Json::null(),
   })
-  let response = host_llm_request(request.stringify())
+  let response = (state.io.llm_request)(request.stringify())
   let parsed = @json.parse(response)
   let text : Array[String] = []
   match parsed {
@@ -326,12 +327,16 @@ fn summarize_span(
 
 ///|
 /// The post-turn auto trigger: fail-open, warn-only (reference posture).
-fn maybe_auto_compact(state : HostState, agent : @agent.Agent[HostService]) -> Unit {
+fn maybe_auto_compact(
+  state : HostState,
+  agent : @agent.Agent[HostService],
+) -> Unit {
   try {
     let _ = compact_session_once(state, agent)
   } catch {
     error =>
       emit_warning(
+        state.io,
         "auto compaction failed: \{@llm.error_chain(error)}; continuing",
       )
   }

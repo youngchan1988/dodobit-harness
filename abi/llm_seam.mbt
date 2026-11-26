@@ -3,18 +3,21 @@
 // a synchronous network dispatch on its side and handing back chunk records.
 
 ///|
-fn host_llm_seam() -> @agent_loop.LlmSeam {
+fn host_llm_seam(io : HostIo) -> @agent_loop.LlmSeam {
   {
     prepare_call: fn(_config, _signal, _configure) { Ok(None) },
-    stream: fn(request) { host_stream(request) },
+    stream: fn(request) { host_stream(io, request) },
   }
 }
 
 ///|
 /// Serialize the model-facing request for the host, dispatch it, decode the
 /// chunk records back into `StreamChunk`s.
-fn host_stream(request : @agent_loop.LoopRequest) -> Array[@llm.StreamChunk] raise {
-  let response = host_llm_request(loop_request_to_json(request).stringify())
+fn host_stream(
+  io : HostIo,
+  request : @agent_loop.LoopRequest,
+) -> Array[@llm.StreamChunk] raise {
+  let response = (io.llm_request)(loop_request_to_json(request).stringify())
   let parsed = @json.parse(response)
   match parsed {
     Array(records) => {
@@ -130,7 +133,10 @@ fn decode_chunk(record : Json) -> @llm.StreamChunk? {
         (Some(id), Some(args)) =>
           Some(
             @llm.ToolCallDelta(
-              index, @llm.tool_call_id(id), field_string(record, "name"), args,
+              index,
+              @llm.tool_call_id(id),
+              field_string(record, "name"),
+              args,
             ),
           )
         _ => None

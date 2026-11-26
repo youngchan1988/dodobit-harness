@@ -90,18 +90,24 @@ fn local_session_cwd(
 }
 
 ///|
-/// Dispatch one host_exec request and return its `data` payload, raising the
-/// host's error text on failure (the pipeline turns raises into isError
-/// tool results).
-fn local_exec(
+/// Serialize one host_exec request: the operation, the session working
+/// directory, and the operation's own fields. Pure, so the proxy tools'
+/// wire shape is testable without the host.
+fn local_exec_request(
   agents : @agent.AgentRegistry[HostService],
   scope : @scope.ScopeKey?,
   op : String,
   fields : Map[String, Json],
-) -> Json raise {
+) -> String {
   fields["op"] = Json::string(op)
   fields["cwd"] = Json::string(local_session_cwd(agents, scope))
-  let raw = host_exec(Json::object(fields).stringify())
+  Json::object(fields).stringify()
+}
+
+///|
+/// Unwrap one host_exec response: its `data` payload, or a raise carrying the
+/// host's error text (the pipeline turns raises into isError tool results).
+fn host_exec_payload(raw : String) -> Json raise {
   match @json.parse(raw) {
     Object(entries) =>
       match entries.get("ok") {
@@ -118,6 +124,19 @@ fn local_exec(
       }
     _ => fail("host_exec response is not an object")
   }
+}
+
+///|
+/// Dispatch one host_exec request through the host seam and return its `data`
+/// payload.
+fn local_exec(
+  io : HostIo,
+  agents : @agent.AgentRegistry[HostService],
+  scope : @scope.ScopeKey?,
+  op : String,
+  fields : Map[String, Json],
+) -> Json raise {
+  host_exec_payload((io.exec)(local_exec_request(agents, scope, op, fields)))
 }
 
 ///|
@@ -143,9 +162,9 @@ fn local_render_text(_args : Json, value : Json) -> Array[@llm.ContentBlock] {
     Object(_) =>
       match field(value, "text") {
         Some(String(text)) => [@llm.Text({ text })]
-        _ => [@llm.Text({ text: value.stringify() })]
+        _ => [@llm.Text({ text: value.stringify(), })]
       }
-    other => [@llm.Text({ text: other.stringify() })]
+    other => [@llm.Text({ text: other.stringify(), })]
   }
 }
 
@@ -221,6 +240,7 @@ fn local_value(text : String, extra : Map[String, Json]) -> Json {
 
 ///|
 fn local_bash_tool(
+  io : HostIo,
   agents : @agent.AgentRegistry[HostService],
   jobs : @jobs.LocalJobRegistry[HostService],
 ) -> @tools.ToolDefinition raise {
@@ -265,7 +285,9 @@ fn local_bash_tool(
         raise Failure("invalid command: expected a non-empty string")
       }
       if field_bool(args, "run_in_background") {
-        return Json::string(job_start_bash_background(agents, jobs, exec, command))
+        return Json::string(
+          job_start_bash_background(io, agents, jobs, exec, command),
+        )
       }
       let fields : Map[String, Json] = Map::new()
       fields["command"] = Json::string(command)
@@ -284,7 +306,7 @@ fn local_bash_tool(
         Some(workdir) => fields["workdir"] = Json::string(workdir)
         None => ()
       }
-      let data = local_exec(agents, exec.agent, "shell", fields)
+      let data = local_exec(io, agents, exec.agent, "shell", fields)
       Json::string(local_format_shell(data))
     },
   )
@@ -299,10 +321,8 @@ fn local_format_shell(data : Json) -> String raise {
   let exit_code = field_int(data, "exitCode").unwrap_or(-1)
   let signal = field_string(data, "signal").unwrap_or("")
   let timed_out = field_bool(data, "timedOut")
-  let truncated = field_bool(data, "stdoutTruncated") || field_bool(
-    data,
-    "stderrTruncated",
-  )
+  let truncated = field_bool(data, "stdoutTruncated") ||
+    field_bool(data, "stderrTruncated")
   let timeout_ms = field_int(data, "timeoutMs").unwrap_or(
     local_default_timeout_ms(),
   )
@@ -358,6 +378,7 @@ fn local_read_output_schema() -> Json {
 
 ///|
 fn local_read_tool(
+  io : HostIo,
   agents : @agent.AgentRegistry[HostService],
 ) -> @tools.ToolDefinition raise {
   local_structured_tool(
@@ -420,7 +441,7 @@ fn local_read_tool(
         local_read_max_line_length().to_double(),
       )
       fields["maxBytes"] = Json::number(local_read_max_bytes().to_double())
-      let data = local_exec(agents, exec.agent, "read", fields)
+      let data = local_exec(io, agents, exec.agent, "read", fields)
       let start = field_int(data, "startLine").unwrap_or(1)
       let total = field_int(data, "totalLines").unwrap_or(0)
       let lines : Array[Json] = match field(data, "lines") {
@@ -489,11 +510,7 @@ fn local_format_read(path : String, data : Json) -> String raise {
     index = index + 1
   }
   let body = numbered.join("\n")
-  let content = if body == "" {
-    footer
-  } else {
-    "\{body}\n\n\{footer}"
-  }
+  let content = if body == "" { footer } else { "\{body}\n\n\{footer}" }
   "<path>\{path}</path>\n<type>file</type>\n<content>\n\{content}\n</content>"
 }
 
@@ -534,6 +551,7 @@ fn local_diff_meta(_args : Json, value : Json) -> Json {
 
 ///|
 fn local_write_tool(
+  io : HostIo,
   agents : @agent.AgentRegistry[HostService],
 ) -> @tools.ToolDefinition raise {
   local_structured_tool(
@@ -564,7 +582,7 @@ fn local_write_tool(
       let fields : Map[String, Json] = Map::new()
       fields["path"] = Json::string(path)
       fields["content"] = Json::string(content)
-      let data = local_exec(agents, exec.agent, "write", fields)
+      let data = local_exec(io, agents, exec.agent, "write", fields)
       let resolved = field_string(data, "path").unwrap_or(path)
       let verb = if field_bool(data, "created") {
         "Created file"
@@ -590,6 +608,7 @@ fn local_write_tool(
 
 ///|
 fn local_edit_tool(
+  io : HostIo,
   agents : @agent.AgentRegistry[HostService],
 ) -> @tools.ToolDefinition raise {
   local_structured_tool(
@@ -642,7 +661,7 @@ fn local_edit_tool(
       fields["oldString"] = Json::string(old_string)
       fields["newString"] = Json::string(new_string)
       fields["replaceAll"] = Json::boolean(field_bool(args, "replace_all"))
-      let data = local_exec(agents, exec.agent, "edit", fields)
+      let data = local_exec(io, agents, exec.agent, "edit", fields)
       let resolved = field_string(data, "path").unwrap_or(path)
       let count = field_int(data, "count").unwrap_or(1)
       let body = if count > 1 {
@@ -689,6 +708,7 @@ fn local_glob_output_schema() -> Json {
 
 ///|
 fn local_glob_tool(
+  io : HostIo,
   agents : @agent.AgentRegistry[HostService],
 ) -> @tools.ToolDefinition raise {
   local_structured_tool(
@@ -729,10 +749,8 @@ fn local_glob_tool(
         Some(path) => fields["path"] = Json::string(path)
         None => ()
       }
-      fields["maxResults"] = Json::number(
-        local_glob_max_results().to_double(),
-      )
-      let data = local_exec(agents, exec.agent, "glob", fields)
+      fields["maxResults"] = Json::number(local_glob_max_results().to_double())
+      let data = local_exec(io, agents, exec.agent, "glob", fields)
       let paths : Array[Json] = match field(data, "files") {
         Some(Array(items)) => items
         _ => []
@@ -740,7 +758,9 @@ fn local_glob_tool(
       let extra : Map[String, Json] = Map::new()
       extra["paths"] = Json::array(paths)
       extra["truncated"] = Json::boolean(field_bool(data, "truncated"))
-      extra["total"] = Json::number(field_int(data, "total").unwrap_or(0).to_double())
+      extra["total"] = Json::number(
+        field_int(data, "total").unwrap_or(0).to_double(),
+      )
       local_value(
         local_format_list(data, "No files found", local_glob_max_results()),
         extra,
@@ -805,6 +825,7 @@ fn local_grep_output_schema() -> Json {
 
 ///|
 fn local_grep_tool(
+  io : HostIo,
   agents : @agent.AgentRegistry[HostService],
 ) -> @tools.ToolDefinition raise {
   local_structured_tool(
@@ -853,10 +874,8 @@ fn local_grep_tool(
         Some(include) => fields["include"] = Json::string(include)
         None => ()
       }
-      fields["maxMatches"] = Json::number(
-        local_grep_max_matches().to_double(),
-      )
-      let data = local_exec(agents, exec.agent, "grep", fields)
+      fields["maxMatches"] = Json::number(local_grep_max_matches().to_double())
+      let data = local_exec(io, agents, exec.agent, "grep", fields)
       // Group the flat match list per file: `{ file, matches: [{ lineNumber,
       // line }] }` — the wire shape the search card consumes.
       let files : Array[Json] = match field(data, "matches") {
@@ -894,14 +913,13 @@ fn local_grep_tool(
       let extra : Map[String, Json] = Map::new()
       extra["files"] = Json::array(files)
       extra["truncated"] = Json::boolean(field_bool(data, "truncated"))
-      extra["total"] = Json::number(field_int(data, "total").unwrap_or(0).to_double())
+      extra["total"] = Json::number(
+        field_int(data, "total").unwrap_or(0).to_double(),
+      )
       extra["filesSearched"] = Json::number(
         field_int(data, "filesSearched").unwrap_or(0).to_double(),
       )
-      local_value(
-        local_format_grep(data, local_grep_max_matches()),
-        extra,
-      )
+      local_value(local_format_grep(data, local_grep_max_matches()), extra)
     },
   )
 }
@@ -942,18 +960,20 @@ fn local_format_grep(data : Json, cap : Int) -> String raise {
 /// `mount_interaction` treats `local_readonly_tools` as exempt.
 fn mount_local_tools(state : HostState) -> Unit raise {
   let runtime = state.tools
+  let io = state.io
   let tools : Array[@tools.ToolDefinition] = [
-    local_bash_tool(state.agents, state.jobs),
-    local_read_tool(state.agents),
-    local_write_tool(state.agents),
-    local_edit_tool(state.agents),
-    local_glob_tool(state.agents),
-    local_grep_tool(state.agents),
+    local_bash_tool(io, state.agents, state.jobs),
+    local_read_tool(io, state.agents),
+    local_write_tool(io, state.agents),
+    local_edit_tool(io, state.agents),
+    local_glob_tool(io, state.agents),
+    local_grep_tool(io, state.agents),
   ]
   for tool in tools {
     match runtime.register(tool) {
       Ok(_) => ()
-      Err(error) => fail("local tool \"\{tool.name}\" register failed: \{error}")
+      Err(error) =>
+        fail("local tool \"\{tool.name}\" register failed: \{error}")
     }
   }
 }

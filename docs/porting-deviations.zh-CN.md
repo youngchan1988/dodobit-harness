@@ -176,3 +176,23 @@
 - v4 关系校验的 delivery marker 当前代判定改为 `seq >= inheritedEventCount`。
 - series start 且最新有效节点文本未变时不发 system 事件（保留 provider 前缀缓存，上游 `2676c67f32`）。
 - 阶段 7 修正了 7 条断言 rc.3 之前归一化行为的旧用例。
+
+---
+
+## 六、第四轮同步（deepseek-harness 0.2.3-alpha.2，2026-11-26）新增的偏差
+
+计划与逐阶段交付在 `docs/upstream-sync-0.2.3-alpha.2.zh-CN.md`。第一节链级主题 1、2、5、6、7 继续
+适用于本轮全部阶段，不重复列出；下表只记本轮**新做下的承接选择**（行为与上游一致的不算偏差）：
+
+| # | 主题 | 上游（TS）有什么 | 本仓承接 | 涉及包 |
+| --- | --- | --- | --- | --- |
+| 1 | 宿主交叉的注入形态 | 宿主能力由 cordis `ctx` 服务提供，测试直接替换服务 | `abi` 的 10 个 `extern "wasm"` 导入收进 `HostIo` 记录：`abi_init` 注入 `host_io_real()`，`build_world(io, …)` 与全部挂载路径只读该记录。bare/test 构建没有 `host` 导入对象，链接任一导入即无法实例化，这是让 ABI 可测的唯一承接方式 | `abi` |
+| 2 | 审批豁免按实例存放 | 审批策略读工具自身的只读元数据 | 本地纯读工具 + 清单 `readOnly` 工具存入 `HostState.readonly_tools`，判定为纯函数 `approval_gate_reason(name, policy, exempt_names)`；不再使用进程级 `pub let local_readonly_tools`（会跨 harness 实例泄漏） | `abi` |
+| 3 | 投影句柄显式挂载 | `Service.init` 里 `register` 投影，服务在注册前不可见 | `SystemPrompt::register_admission(registry)` 由宿主显式调用；未挂载时带 Session 的装配返回 `Err` 而不是隐式的 fiber 时序 | `system-prompt`、`abi` |
+| 4 | 捕获列表按 Session id 键控 | `WeakMap<Session, …>` 记每会话捕获 | `session_sources` 以 `Session::id` 为键；同一 id 的两个 detached 对象共享捕获列表（窄化） | `system-prompt` |
+| 5 | 系统段 order 与损坏索引 | 段 order 是任意数；损坏 `contentIndex` 由运行时校验拒绝 | `SystemPromptSectionKind::Active.order` 为 `Int`；投影 fold 没有 raise 通道，损坏的 `contentIndex` 折叠为空文本 | `system-prompt` |
+| 6 | FS 错误类型化 | `dsh-fs` 抛带 `code` 的 `HarnessError` | `FsSeam` 三闭包返回 `Result[_, FsError]`（共享 `FS_*` 码 + errno 分类），`WorkingDirectoryError::code()` 映射上游三码 | `working-directory` |
+| 7 | 权限预设的会话解析 | Session Controller 的 resolver 命名 `session` 资源，Typert Remote 读取 | `PermissionPresetSetRequest` 带 `session_id`，服务构造需要 `sessions~`，写入前在 store 定位 live Session，未知会话/preset 一律 `gateway/bad-request` | `interaction` |
+| 8 | 同步等待窗口 | `job_output` 可 `wait` + `timeout_ms`；技能 provider 可异步观测 | 同步端口无前台等待：`job_output` 只读当前输出，结算在下一次读取；`SkillProvider.list` 返回 `SkillProviderObservation`（候选 + `complete`），失败以 `SkillError` 四码封闭 | `jobs`、`tool-jobs`、`skill` |
+| 9 | 子代理命名与团队面 | catalog v3 名称、兄弟名预留、`send_message`/`wait_agent`/容量/排空 | 名称准入（`^[a-z][a-z0-9-]{0,31}$`、保留 `lead`、兄弟重名拒绝）随 catalog 落日志；没有 Team/消息/容量面，`list_agents` 以整树枝 + durable id 展示；`subagent` 工具回执仍是 `child_id` | `subagent`、`tool-subagent`、`tool-subagent-control` |
+| 10 | ABI 子代理仍是一次性同步 | 上游 spawn 返回后在后台执行并异步结算 | ABI 的 `subagent` 工具在父 turn 内同步跑完子 turn 并直接返回文本；子会话带 `origin=subagent`、`delegationDepth=1`，深度 1 即拒绝再派生（本轮未扩面） | `abi` |

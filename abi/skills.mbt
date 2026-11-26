@@ -9,8 +9,8 @@
 // watcher (the catalog refreshes on every registry read).
 
 ///|
-fn skill_host_exec(fields : Map[String, Json]) -> Json raise {
-  let raw = host_exec(Json::object(fields).stringify())
+fn skill_host_exec(io : HostIo, fields : Map[String, Json]) -> Json raise {
+  let raw = (io.exec)(Json::object(fields).stringify())
   match @json.parse(raw) {
     Object(entries) =>
       match entries.get("ok") {
@@ -44,7 +44,7 @@ fn skill_entry_kind(name : String) -> @skill.SkillEntryKind {
 fn mount_skills(state : HostState) -> Unit raise {
   let roots_fields : Map[String, Json] = Map::new()
   roots_fields["op"] = Json::string("skill_roots")
-  let roots_data = skill_host_exec(roots_fields)
+  let roots_data = skill_host_exec(state.io, roots_fields)
   let roots : Array[@skill.SkillRoot] = match field(roots_data, "roots") {
     Some(Array(items)) => {
       let collected : Array[@skill.SkillRoot] = []
@@ -75,12 +75,11 @@ fn mount_skills(state : HostState) -> Unit raise {
       let fields : Map[String, Json] = Map::new()
       fields["op"] = Json::string("skill_list_dir")
       fields["path"] = Json::string(path)
-      let data = try {
-        skill_host_exec(fields)
-      } catch {
+      let data = skill_host_exec(state.io, fields) catch {
         error => return Err("skill list failed: \{@llm.error_chain(error)}")
       }
-      let entries : Array[@skill.SkillRootEntry] = match field(data, "entries") {
+      let entries : Array[@skill.SkillRootEntry] = match
+        field(data, "entries") {
         Some(Array(items)) => {
           let collected : Array[@skill.SkillRootEntry] = []
           for item in items {
@@ -91,7 +90,9 @@ fn mount_skills(state : HostState) -> Unit raise {
             }
             collected.push({
               name,
-              entry_type: skill_entry_kind(field_string(item, "entryType").unwrap_or("other")),
+              entry_type: skill_entry_kind(
+                field_string(item, "entryType").unwrap_or("other"),
+              ),
               path: entry_path,
             })
           }
@@ -108,9 +109,7 @@ fn mount_skills(state : HostState) -> Unit raise {
       let fields : Map[String, Json] = Map::new()
       fields["op"] = Json::string("skill_read_text")
       fields["path"] = Json::string(path)
-      let data = try {
-        skill_host_exec(fields)
-      } catch {
+      let data = skill_host_exec(state.io, fields) catch {
         error => return Err("skill read failed: \{@llm.error_chain(error)}")
       }
       Ok(field_string(data, "text"))
@@ -119,7 +118,7 @@ fn mount_skills(state : HostState) -> Unit raise {
   let _ = state.skills.register_provider(
     state.ctx,
     @skill.filesystem_provider(fs, roots, warn=fn(message) {
-      emit_warning(message)
+      emit_warning(state.io, message)
     }),
   )
   let _ = match state.tools.register(@tool_skill.skill_tool(state.skills)) {

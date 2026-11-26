@@ -7,7 +7,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![MoonBit](https://img.shields.io/badge/language-MoonBit-8A2BE2)](https://www.moonbitlang.com)
 [![Target](https://img.shields.io/badge/target-wasm--gc-F7A41D)](https://docs.moonbitlang.com)
-[![Tests](https://img.shields.io/badge/tests-1500%2B_passing-brightgreen)]()
+[![Tests](https://img.shields.io/badge/tests-1697_passing-brightgreen)]()
 
 [中文](README.md) | English
 
@@ -59,7 +59,7 @@ MoonBit packages are organized one per directory, in three layers:
 
 | Package | Responsibility |
 | --- | --- |
-| `working-directory/` + `tool-working-directory/` | Working-directory tracking / switching service and its tool |
+| `working-directory/` | Working-directory tracking and switching service (the Host performs moves; upstream deleted `tool-working-directory`) |
 | `telemetry/` | Telemetry: OTel-style attribute encoding and the session-log backend seam |
 | `jobs/` + `tool-jobs/` | Background job service and its tool |
 | `preset/` | Agent presets: projection definitions and selection vocabulary |
@@ -130,18 +130,19 @@ Code organization conventions (see [AGENTS.md](AGENTS.md)):
 ## Relationship to Upstream
 
 - Upstream repository: [deepseek-ai/deepseek-harness](https://github.com/deepseek-ai/deepseek-harness) (MIT License, © DeepSeek)
-- The kernel chain was ported from upstream `dsh-v0.1.6-alpha.2-4336` (commit `687f282`); an incremental sync to the `0.2.1-rc.3` family (commit `22ddee3`, 2026-10-23) has since been completed.
+- The kernel chain was ported from upstream `dsh-v0.1.6-alpha.2-4336` (commit `687f282`); incremental syncs followed to the `0.2.1-rc.3` family (commit `22ddee3`, 2026-10-23) and to `0.2.3-alpha.2` (commit `4b399c39`, 2026-11-22).
 - Not yet ported (all host / companion services; their accommodations are recorded in the deviations doc): the full `dsh-fs` backend, the OTel SDK pipeline, the cordis plugin loader, the subagent activation manager / remote surface, timed question windows, etc.
 
 ## Status
 
 - The 12-stage kernel chain (session → session_format → session_projection → cordis → agent → agent-loop → tools → llm → system-prompt …) and the second-round 8 subsystems (working-directory / telemetry / jobs / preset / skill / interaction / context / subagent) are all ported.
-- 1500+ tests passing (wasm-gc target).
+- 1,697 tests passing (wasm-gc target), including 5 host-integration regressions in `abi/`.
 - The `abi/` host-ABI layer is in place, backing the interaction replication of dodobit-desktop.
 
 ## Docs
 
 - [Porting deviations table](docs/porting-deviations.zh-CN.md) (Chinese) — chain-level deviations, deduplicated by topic
+- [0.2.3-alpha.2 sync plan](docs/upstream-sync-0.2.3-alpha.2.zh-CN.md) (Chinese) — ten-stage sync plan and per-stage delivery records for 0.2.3-alpha.2
 - [rc.3 sync plan](docs/upstream-sync-rc3.zh-CN.md) (Chinese) — execution record of the incremental sync to 0.2.1-rc.3
 - [rc.3 sync stages 5–7](docs/upstream-sync-rc3-stages-5-7.zh-CN.md) (Chinese) — second half of the sync stages
 

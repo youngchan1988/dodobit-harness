@@ -10,8 +10,8 @@
 // lands with whichever turn performs that read.
 
 ///|
-fn job_exec_raw(fields : Map[String, Json]) -> Json raise {
-  let raw = host_exec(Json::object(fields).stringify())
+fn job_exec_raw(io : HostIo, fields : Map[String, Json]) -> Json raise {
+  let raw = (io.exec)(Json::object(fields).stringify())
   match @json.parse(raw) {
     Object(entries) =>
       match entries.get("ok") {
@@ -36,6 +36,7 @@ fn job_exec_raw(fields : Map[String, Json]) -> Json raise {
 /// exit-observing read settles the job; the cancel hook kills the process and
 /// settles immediately.
 fn job_start_bash_background(
+  io : HostIo,
   agents : @agent.AgentRegistry[HostService],
   jobs : @jobs.LocalJobRegistry[HostService],
   exec : @tools.ToolRunContext,
@@ -54,7 +55,7 @@ fn job_start_bash_background(
   spawn_fields["op"] = Json::string("job_spawn")
   spawn_fields["command"] = Json::string(command)
   spawn_fields["cwd"] = Json::string(cwd)
-  let spawn_data = job_exec_raw(spawn_fields)
+  let spawn_data = job_exec_raw(io, spawn_fields)
   let job_id = field_string(spawn_data, "jobId").unwrap_or("")
   let handle_cell : Ref[@jobs.JobHandle?] = Ref(None)
   let settled : Ref[Bool] = Ref(false)
@@ -70,9 +71,7 @@ fn job_start_bash_background(
         fields["jobId"] = Json::string(job_id)
         fields["channel"] = Json::string(channel)
         fields["from"] = Json::number(from.to_double())
-        let data = try {
-          job_exec_raw(fields)
-        } catch {
+        let data = job_exec_raw(io, fields) catch {
           error => return Err("job read failed: \{@llm.error_chain(error)}")
         }
         let text = field_string(data, "text").unwrap_or("")
@@ -85,18 +84,33 @@ fn job_start_bash_background(
               let exit_code = field_int(data, "exitCode").unwrap_or(-1)
               let signal = field_string(data, "signal").unwrap_or("")
               let outcome : @jobs.JobOutcome = if signal != "" {
-                @jobs.JobOutcome::{ status: @jobs.Killed, detail: Some("killed by signal: \{signal}"), exit_code: None, result: None }
+                @jobs.JobOutcome::{
+                  status: @jobs.Killed,
+                  detail: Some("killed by signal: \{signal}"),
+                  exit_code: None,
+                  result: None,
+                }
               } else if exit_code == 0 {
-                @jobs.JobOutcome::{ status: @jobs.Completed, detail: Some("exit code: 0"), exit_code: Some(exit_code), result: None }
+                @jobs.JobOutcome::{
+                  status: @jobs.Completed,
+                  detail: Some("exit code: 0"),
+                  exit_code: Some(exit_code),
+                  result: None,
+                }
               } else {
-                @jobs.JobOutcome::{ status: @jobs.Failed, detail: Some("exit code: \{exit_code}"), exit_code: Some(exit_code), result: None }
+                @jobs.JobOutcome::{
+                  status: @jobs.Failed,
+                  detail: Some("exit code: \{exit_code}"),
+                  exit_code: Some(exit_code),
+                  result: None,
+                }
               }
               (handle.settle)(outcome)
             }
             None => ()
           }
         }
-        Ok({ text, next_offset, lossy, spill_path: None })
+        Ok({ text, next_offset, lossy, spill_path: None, })
       },
     }
   }
@@ -104,7 +118,7 @@ fn job_start_bash_background(
     kind: "bash",
     label: command,
     owner: Some(agent.id()),
-    tool_call: Some({ call_id: exec.call_id, root_call_id: exec.root_call_id }),
+    tool_call: Some({ call_id: exec.call_id, root_call_id: exec.root_call_id, }),
     output_limit_bytes: None,
     output: [make_source("stdout"), make_source("stderr")],
     run: fn(handle) {
@@ -114,12 +128,15 @@ fn job_start_bash_background(
           let kill_fields : Map[String, Json] = Map::new()
           kill_fields["op"] = Json::string("job_kill")
           kill_fields["jobId"] = Json::string(job_id)
-          let _ = job_exec_raw(kill_fields)
+          let _ = job_exec_raw(io, kill_fields)
           if !settled.val {
             settled.val = true
-            (handle.settle)(
-              @jobs.JobOutcome::{ status: @jobs.Killed, detail: Some(reason.unwrap_or("cancelled")), exit_code: None, result: None },
-            )
+            (handle.settle)(@jobs.JobOutcome::{
+              status: @jobs.Killed,
+              detail: Some(reason.unwrap_or("cancelled")),
+              exit_code: None,
+              result: None,
+            })
           }
         },
       }
@@ -136,15 +153,24 @@ fn job_start_bash_background(
 /// the agents/store/ctx locals).
 fn mount_jobs(state : HostState) -> Unit raise {
   let registry = state.jobs
-  let _ = match state.tools.register(@tool_jobs.job_output_tool(registry, agents=state.agents)) {
+  let _ = match
+    state.tools.register(
+      @tool_jobs.job_output_tool(registry, agents=state.agents),
+    ) {
     Ok(_) => ()
     Err(error) => fail("job_output register failed: \{error}")
   }
-  let _ = match state.tools.register(@tool_jobs.job_list_tool(registry, agents=state.agents)) {
+  let _ = match
+    state.tools.register(
+      @tool_jobs.job_list_tool(registry, agents=state.agents),
+    ) {
     Ok(_) => ()
     Err(error) => fail("job_list register failed: \{error}")
   }
-  let _ = match state.tools.register(@tool_jobs.job_kill_tool(registry, agents=state.agents)) {
+  let _ = match
+    state.tools.register(
+      @tool_jobs.job_kill_tool(registry, agents=state.agents),
+    ) {
     Ok(_) => ()
     Err(error) => fail("job_kill register failed: \{error}")
   }

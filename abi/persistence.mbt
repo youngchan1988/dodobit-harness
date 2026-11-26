@@ -9,7 +9,10 @@
 // `agent-loop/loop_support_test.mbt` uses.
 
 ///|
-fn header_line_to_json(header : @session.SessionHeader, inherited_event_count : Int) -> Json {
+fn header_line_to_json(
+  header : @session.SessionHeader,
+  inherited_event_count : Int,
+) -> Json {
   let fields : Map[String, Json] = Map::new()
   fields["version"] = Json::number(header.version.to_double())
   fields["id"] = Json::string(header.id.value)
@@ -20,6 +23,13 @@ fn header_line_to_json(header : @session.SessionHeader, inherited_event_count : 
   }
   match header.parent_session {
     Some(parent) => fields["parentSession"] = Json::string(parent.value)
+    None => ()
+  }
+  // The canonical record name (`session_format`'s header wire): a restored
+  // subagent must keep the origin the interaction services gate on, otherwise
+  // a restart would silently turn it into a root caller.
+  match header.origin {
+    Some(@session.Subagent) => fields["origin"] = Json::string("subagent")
     None => ()
   }
   if header.is_seeded {
@@ -33,7 +43,9 @@ fn header_line_to_json(header : @session.SessionHeader, inherited_event_count : 
     Some(depth) => fields["delegationDepth"] = Json::number(depth.to_double())
     None => ()
   }
-  fields["inheritedEventCount"] = Json::number(inherited_event_count.to_double())
+  fields["inheritedEventCount"] = Json::number(
+    inherited_event_count.to_double(),
+  )
   Json::object(fields)
 }
 
@@ -74,7 +86,10 @@ fn stored_header_from_line(line : String) -> StoredHeader raise {
         None => None
       },
       is_seeded: fields.get("isSeeded") is Some(True),
-      origin: None,
+      origin: match field_string(value, "origin") {
+        Some("subagent") => Some(@session.Subagent)
+        _ => None
+      },
       delegation_depth: match fields.get("delegationDepth") {
         Some(Number(n)) => Some(n.to_int())
         _ => None
@@ -91,6 +106,7 @@ fn stored_header_from_line(line : String) -> StoredHeader raise {
 /// one line per event; flush/close are no-ops because every host write is
 /// synchronous.
 fn session_handle(
+  io : HostIo,
   id : String,
   header : @session.SessionHeader,
   inherited_event_count : @session.SessionLogOffset,
@@ -102,7 +118,7 @@ fn session_handle(
     inherited_event_count~,
     access~,
     read=fn(offset, length) {
-      let events = stored_events(id)
+      let events = stored_events(io, id)
       let start = offset.unwrap_or(0)
       let end = match length {
         Some(length) => (start + length).min(events.length())
@@ -131,8 +147,11 @@ fn session_handle(
 /// All stored events of one session file, decoded. Line 1 is the header and
 /// is skipped. An empty read means the file vanished between listing and
 /// opening — surfaced as "not found".
-fn stored_events(id : String) -> Array[@session.SessionEvent] raise {
-  let content = host_read_session_file(id)
+fn stored_events(
+  io : HostIo,
+  id : String,
+) -> Array[@session.SessionEvent] raise {
+  let content = (io.read_session_file)(id)
   if content == "" {
     fail("session \"\{id}\" not found")
   }
@@ -158,19 +177,19 @@ fn stored_events(id : String) -> Array[@session.SessionEvent] raise {
 /// The JSONL backend mounted under `sessionPersistence`. `open` refuses
 /// missing sessions with the same message the seam's
 /// `SessionPersistenceNotFoundError` renders.
-fn host_persistence() -> @agent_loop.SessionPersistence raise {
+fn host_persistence(io : HostIo) -> @agent_loop.SessionPersistence raise {
   @agent_loop.SessionPersistence::new(
     create=fn(header, inherited_event_count, _parent_source) {
       let id = header.id.value
       let inherited = inherited_event_count.value
-      host_write_session_file(
+      (io.write_session_file)(
         id,
         header_line_to_json(header, inherited).stringify() + "\n",
       )
-      session_handle(id, header, inherited_event_count, @agent_loop.Write)
+      session_handle(io, id, header, inherited_event_count, @agent_loop.Write)
     },
     open=fn(id, access) {
-      let content = host_read_session_file(id.value)
+      let content = (io.read_session_file)(id.value)
       if content == "" {
         fail("session \"\{id.value}\" not found")
       }
@@ -180,7 +199,7 @@ fn host_persistence() -> @agent_loop.SessionPersistence raise {
       let stored = stored_header_from_line(first)
       match @session.session_log_offset(stored.inherited_event_count) {
         Ok(offset) =>
-          session_handle(id.value, stored.header, offset, access)
+          session_handle(io, id.value, stored.header, offset, access)
         Err(message) => fail(message)
       }
     },

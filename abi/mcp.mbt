@@ -9,65 +9,111 @@
 // are not read-only: they join the normal approval gate beside bash.
 
 ///|
+/// One validated MCP tool manifest entry.
+priv struct McpToolEntry {
+  server : String
+  raw_name : String
+  qualified : String
+  description : String
+  parameters : Json
+}
+
+///|
+/// The dsh-qualified public tool name (`mcp__<server>__<rawName>`).
+fn mcp_qualified_name(server : String, raw_name : String) -> String {
+  "mcp__\{server}__\{raw_name}"
+}
+
+///|
+/// Decode the manifest into mount entries plus the warnings for entries that
+/// were skipped: a server entry without `server`, and a tool entry without
+/// `name`. Pure, so the decode is testable without a runtime.
+///
+/// `parameters` is the MCP server's JSON Schema (tools/list `inputSchema`);
+/// a non-object falls back to the empty object.
+fn mcp_manifest(servers : Json) -> (Array[McpToolEntry], Array[String]) {
+  let entries : Array[McpToolEntry] = []
+  let warnings : Array[String] = []
+  match servers {
+    Array(items) =>
+      for server in items {
+        let server_name = field_string(server, "server").unwrap_or("")
+        if server_name == "" {
+          warnings.push("mcp manifest entry missing server name; skipped")
+          continue
+        }
+        match field(server, "tools") {
+          Some(Array(tools)) =>
+            for tool in tools {
+              let raw_name = field_string(tool, "name").unwrap_or("")
+              if raw_name == "" {
+                warnings.push(
+                  "mcp server \"\{server_name}\" tool entry missing name; skipped",
+                )
+                continue
+              }
+              let parameters = match field(tool, "parameters") {
+                Some(Object(_)) => field(tool, "parameters").unwrap()
+                _ => Json::object(Map::new())
+              }
+              entries.push({
+                server: server_name,
+                raw_name,
+                qualified: mcp_qualified_name(server_name, raw_name),
+                description: field_string(tool, "description").unwrap_or(
+                  "MCP-provided tool.",
+                ),
+                parameters,
+              })
+            }
+          _ => ()
+        }
+      }
+    _ => ()
+  }
+  (entries, warnings)
+}
+
+///|
 /// Mount MCP proxy tools from the manifest JSON: an array of
 /// `{ server, tools: [{name, description, parameters}] }`.
 fn mount_mcp(state : HostState, servers : Json) -> Unit raise {
-  match servers {
-    Array(items) =>
-      for item in items {
-        mount_mcp_server(state, item)
-      }
-    _ => ()
+  let (entries, warnings) = mcp_manifest(servers)
+  for warning in warnings {
+    emit_warning(state.io, warning)
+  }
+  for entry in entries {
+    mount_mcp_tool(state, entry)
   }
 }
 
 ///|
-fn mount_mcp_server(state : HostState, server : Json) -> Unit raise {
-  let server_name = field_string(server, "server").unwrap_or("")
-  if server_name == "" {
-    emit_warning("mcp manifest entry missing server name; skipped")
-    return
-  }
-  match field(server, "tools") {
-    Some(Array(tools)) =>
-      for tool in tools {
-        mount_mcp_tool(state, server_name, tool)
-      }
-    _ => ()
-  }
-}
-
-///|
-fn mount_mcp_tool(
-  state : HostState,
-  server_name : String,
-  tool : Json,
-) -> Unit raise {
-  let raw_name = field_string(tool, "name").unwrap_or("")
-  if raw_name == "" {
-    emit_warning("mcp server \"\{server_name}\" tool entry missing name; skipped")
-    return
-  }
-  let qualified = "mcp__\{server_name}__\{raw_name}"
-  let description = field_string(tool, "description")
-    .unwrap_or("MCP-provided tool.")
-  let parameters = match field(tool, "parameters") {
-    Some(Object(_)) => field(tool, "parameters").unwrap()
-    _ => Json::object(Map::new())
-  }
-  let definition = mcp_tool_definition(
-    state.agents,
-    server_name,
-    raw_name,
-    qualified,
-    description,
-    parameters,
-  )
+fn mount_mcp_tool(state : HostState, entry : McpToolEntry) -> Unit raise {
+  let definition = mcp_tool_definition(state.io, state.agents, entry)
   match state.tools.register(definition) {
-    Ok(_) => state.mcp_tools.push(qualified)
+    Ok(_) => state.mcp_tools.push(entry.qualified)
     Err(error) =>
-      emit_warning("mcp tool \"\{qualified}\" register failed: \{error}")
+      emit_warning(
+        state.io,
+        "mcp tool \"\{entry.qualified}\" register failed: \{error}",
+      )
   }
+}
+
+///|
+/// The host_exec fields of one MCP proxy call; `local_exec` adds the `op`
+/// ("mcp_tool") and the session cwd. The host performs the JSON-RPC round
+/// trip and joins the text blocks.
+fn mcp_exec_fields(
+  server : String,
+  raw_name : String,
+  args : Json,
+) -> Map[String, Json] {
+  let fields : Map[String, Json] = Map::new()
+  fields["server"] = Json::string(server)
+  fields["tool"] = Json::string(raw_name)
+  fields["args"] = args
+  fields
 }
 
 ///|
@@ -78,17 +124,14 @@ fn mount_mcp_tool(
 /// (tools/list inputSchema) — the permissive output contract matches the
 /// plugin tools (text blocks joined host-side).
 fn mcp_tool_definition(
+  io : HostIo,
   agents : @agent.AgentRegistry[HostService],
-  server_name : String,
-  raw_name : String,
-  qualified : String,
-  description : String,
-  parameters : Json,
+  entry : McpToolEntry,
 ) -> @tools.ToolDefinition raise {
   @tools.define_tool({
-    name: qualified,
-    description,
-    parameters,
+    name: entry.qualified,
+    description: entry.description,
+    parameters: entry.parameters,
     output: {
       schema: Json::object({ "type": Json::string("json") }),
       render: local_render_text,
@@ -102,11 +145,13 @@ fn mcp_tool_definition(
     finalize_content: None,
     project_content: None,
     execute: fn(args, exec) {
-      let fields : Map[String, Json] = Map::new()
-      fields["server"] = Json::string(server_name)
-      fields["tool"] = Json::string(raw_name)
-      fields["args"] = args
-      local_exec(agents, exec.agent, "mcp_tool", fields)
+      local_exec(
+        io,
+        agents,
+        exec.agent,
+        "mcp_tool",
+        mcp_exec_fields(entry.server, entry.raw_name, args),
+      )
     },
   })
 }

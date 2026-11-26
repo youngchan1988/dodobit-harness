@@ -11,8 +11,17 @@ pub fn abi_init(config : String) -> String {
     Some(_) => error_json("harness already initialized")
     None =>
       try {
-        let (provider, model, compaction_threshold, plugins, mcp) = parse_config(config)
-        let state = host_build(provider, model, compaction_threshold, plugins, mcp)
+        let (provider, model, compaction_threshold, plugins, mcp) = parse_config(
+          config,
+        )
+        let state = build_world(
+          host_io_real(),
+          provider,
+          model,
+          compaction_threshold,
+          plugins,
+          mcp,
+        )
         host_state.val = Some(state)
         host_restore_sessions(state)
         ok_json(
@@ -81,19 +90,20 @@ pub fn abi_create_session(cwd : String) -> String {
       })
     }
     let agent = match meta {
-      Some(meta) => state.agent_loop.create(@session.session_id(id), options~, meta~)
+      Some(meta) =>
+        state.agent_loop.create(@session.session_id(id), options~, meta~)
       None => state.agent_loop.create(@session.session_id(id), options~)
     }
     state.metas[id] = Json::object({
       "id": Json::string(id),
       "cwd": Json::string(cwd),
-      "createdAt": Json::number(host_now_ms().to_double()),
+      "createdAt": Json::number((state.io.now_ms)().to_double()),
     })
     state.order.push(id)
     ok_json(
       Json::object({
         "sessionId": Json::string(id),
-        "createdAt": Json::number(host_now_ms().to_double()),
+        "createdAt": Json::number((state.io.now_ms)().to_double()),
       }),
     )
   } catch {
@@ -118,7 +128,9 @@ pub fn abi_send_message(session_id : String, text : String) -> String {
       content=[@llm.Text({ text })],
       source=@llm.User,
     )
-    state.agents.with_initiator(agent, fn() { (agent.driver().followup)(message) })
+    state.agents.with_initiator(agent, fn() {
+      (agent.driver().followup)(message)
+    })
     // Post-turn auto compaction: fail-open (warn only), reference posture.
     maybe_auto_compact(state, agent)
     match state.metas.get(session_id) {
@@ -181,7 +193,9 @@ pub fn abi_list_sessions(_unused : String) -> String {
             Some(time) => Json::number(time.to_double())
             None => fields.get("createdAt").unwrap_or(Json::number(0.0))
           }
-          fields["events"] = Json::number(state.counts.get(id).unwrap_or(0).to_double())
+          fields["events"] = Json::number(
+            state.counts.get(id).unwrap_or(0).to_double(),
+          )
           match state.usage.get(id) {
             Some(entry) =>
               fields["usage"] = Json::object({
@@ -209,9 +223,10 @@ pub fn abi_get_session(session_id : String) -> String {
     let agent = require_agent(state, session_id)
     ok_json(
       Json::array(
-        agent.session().snapshot_events().map(fn(event) {
-          @session.event_to_json(event)
-        }),
+        agent
+        .session()
+        .snapshot_events()
+        .map(fn(event) { @session.event_to_json(event) }),
       ),
     )
   } catch {
@@ -242,7 +257,12 @@ pub fn abi_set_llm_config(config : String) -> String {
     let (provider, model, _threshold, _plugins, _mcp) = parse_config(config)
     state.provider = provider
     state.model = model
-    ok_json(Json::object({ "provider": Json::string(provider), "model": Json::string(model) }))
+    ok_json(
+      Json::object({
+        "provider": Json::string(provider),
+        "model": Json::string(model),
+      }),
+    )
   } catch {
     error => error_json(@llm.error_chain(error))
   }
@@ -255,9 +275,14 @@ pub fn abi_rename_session(session_id : String, title : String) -> String {
   try {
     let state = require_state()
     let agent = require_agent(state, session_id)
-    let _ = agent.session().append(
-      @session.Extension("session/title", Json::object({ "title": Json::string(title) })),
-    )
+    let _ = agent
+      .session()
+      .append(
+        @session.Extension(
+          "session/title",
+          Json::object({ "title": Json::string(title) }),
+        ),
+      )
     match state.metas.get(session_id) {
       Some(meta) => state.metas[session_id] = with_title(meta, title)
       None => ()
@@ -282,7 +307,7 @@ pub fn abi_delete_session(session_id : String) -> String {
     let state = require_state()
     if state.metas.get(session_id) is Some(_) {
       // Remove the stored log first: file removal is the durable delete.
-      host_remove_session_file(session_id)
+      (state.io.remove_session_file)(session_id)
       state.metas.remove(session_id)
       state.usage.remove(session_id)
       state.deleted[session_id] = true
@@ -293,7 +318,12 @@ pub fn abi_delete_session(session_id : String) -> String {
         }
       }
       state.order = remaining
-      ok_json(Json::object({ "deleted": Json::boolean(true), "sessionId": Json::string(session_id) }))
+      ok_json(
+        Json::object({
+          "deleted": Json::boolean(true),
+          "sessionId": Json::string(session_id),
+        }),
+      )
     } else {
       error_json("unknown session: \{session_id}")
     }
@@ -326,26 +356,31 @@ pub fn abi_set_approval_policy(config : String) -> String {
 /// Diagnostics snapshot.
 pub fn abi_status(_unused : String) -> String {
   match host_state.val {
-    Some(state) =>
-      ok_json(
-        Json::object({
-          "initialized": Json::boolean(true),
-          "sessions": Json::number(state.order.length().to_double()),
-          "provider": Json::string(state.provider),
-          "model": Json::string(state.model),
-          "pluginTools": Json::array(
-            state.plugin_tools.map(fn(name) { Json::string(name) }),
-          ),
-          "pluginPromptSections": Json::array(
-            state.plugin_prompt_sections.map(fn(id) { Json::string(id) }),
-          ),
-          "mcpTools": Json::array(
-            state.mcp_tools.map(fn(name) { Json::string(name) }),
-          ),
-        }),
-      )
+    Some(state) => ok_json(status_payload(state))
     None => error_json("harness not initialized")
   }
+}
+
+///|
+/// The diagnostics snapshot: what `abi_init` mounted and what the host sees.
+/// `pluginTools` / `pluginPromptSections` / `mcpTools` are the manifest
+/// contributions that registered successfully, in manifest order.
+fn status_payload(state : HostState) -> Json {
+  Json::object({
+    "initialized": Json::boolean(true),
+    "sessions": Json::number(state.order.length().to_double()),
+    "provider": Json::string(state.provider),
+    "model": Json::string(state.model),
+    "pluginTools": Json::array(
+      state.plugin_tools.map(fn(name) { Json::string(name) }),
+    ),
+    "pluginPromptSections": Json::array(
+      state.plugin_prompt_sections.map(fn(id) { Json::string(id) }),
+    ),
+    "mcpTools": Json::array(
+      state.mcp_tools.map(fn(name) { Json::string(name) }),
+    ),
+  })
 }
 
 ///|
@@ -446,6 +481,93 @@ fn last_turn_end_index(events : Array[@session.SessionEvent]) -> Int? {
 }
 
 ///|
+/// The prefix a fork copies, resolved once so the boundary rules are testable
+/// without a live store: an empty boundary runs through the latest completed
+/// turn (a session with none cannot fork), a numeric boundary is the
+/// inclusive event seq, anything else is rejected.
+priv struct ForkPlan {
+  cut : Int
+  offset : @session.SessionLogOffset
+  seed : Array[@session.SessionEvent]
+}
+
+///|
+fn fork_plan(
+  events : Array[@session.SessionEvent],
+  boundary : String,
+) -> ForkPlan raise {
+  let requested : Json? = if boundary.trim() == "" {
+    None
+  } else {
+    Some(@json.parse(boundary))
+  }
+  let cut : Int = match requested {
+    None =>
+      match last_turn_end_index(events) {
+        Some(index) => index + 1
+        None =>
+          fail("session/fork-unavailable: the session has no completed turn")
+      }
+    Some(Number(n, ..)) => {
+      let value = n.to_int()
+      if value < 0 || value >= events.length() {
+        fail("fork boundary out of range: \{value} of \{events.length()}")
+      }
+      value + 1
+    }
+    Some(_) => fail("fork boundary must be a number or null")
+  }
+  let offset = match @session.session_log_offset(cut) {
+    Ok(value) => value
+    Err(message) => fail(message)
+  }
+  let seed : Array[@session.SessionEvent] = []
+  for index in 0..<cut {
+    seed.push(events[index])
+  }
+  { cut, offset, seed, }
+}
+
+///|
+/// The event rows a fork writes itself: every construction-time event above
+/// the store tap's cursor (the whole seed when the tap has written nothing
+/// yet), one line each, in seq order. Returns the advanced cursor with the
+/// rows, so a row the tap already wrote is skipped and the file stays one
+/// contiguous log.
+fn fork_rows(
+  events : Array[@session.SessionEvent],
+  persisted : Int,
+) -> (Array[String], Int) {
+  let rows : Array[String] = []
+  let mut cursor = persisted
+  for event in events {
+    let seq = event.seq.value
+    if seq > cursor {
+      cursor = seq
+      rows.push(@session.event_to_json(event).stringify() + "\n")
+    }
+  }
+  (rows, cursor)
+}
+
+///|
+/// The child's display title: the dsh increment rule over the source title,
+/// which prefers the explicit meta title (rename) and falls back to the
+/// log-derived one — dodobit auto-titles only via restore, so a never-renamed
+/// source still has a display title.
+fn fork_title(
+  meta_title : String,
+  events : Array[@session.SessionEvent],
+) -> String {
+  let source_title = if meta_title != "" {
+    meta_title
+  } else {
+    title_from_events(events).unwrap_or("")
+  }
+  increase_fork_title(source_title)
+}
+
+///|
 /// Fork one session (dsh session/fork): copy the inclusive prefix of the
 /// source log into a fresh child session. Without an explicit boundary the
 /// prefix runs through the latest completed turn; a numeric boundary is the
@@ -463,34 +585,10 @@ pub fn abi_fork_session(source_id : String, boundary : String) -> String {
     let state = require_state()
     let source = require_agent(state, source_id)
     let events = source.session().snapshot_events()
-    let requested : Json? = if boundary.trim() == "" {
-      None
-    } else {
-      Some(@json.parse(boundary))
-    }
-    let cut : Int = match requested {
-      None =>
-        match last_turn_end_index(events) {
-          Some(index) => index + 1
-          None => fail("session/fork-unavailable: the session has no completed turn")
-        }
-      Some(Json::Number(n, ..)) => {
-        let value = n.to_int()
-        if value < 0 || value >= events.length() {
-          fail("fork boundary out of range: \{value} of \{events.length()}")
-        }
-        value + 1
-      }
-      Some(_) => fail("fork boundary must be a number or null")
-    }
-    let seed : Array[@session.SessionEvent] = []
-    for index in 0..<cut {
-      seed.push(events[index])
-    }
-    let offset = match @session.session_log_offset(cut) {
-      Ok(value) => value
-      Err(message) => fail(message)
-    }
+    let plan = fork_plan(events, boundary)
+    let cut = plan.cut
+    let seed = plan.seed
+    let offset = plan.offset
     let options : @agent.AgentOptions = {
       ..@agent.AgentOptions::none(),
       provider: Some(state.provider),
@@ -511,43 +609,37 @@ pub fn abi_fork_session(source_id : String, boundary : String) -> String {
     // post-enter event during publication is written exactly once, and the
     // seed rows below are appended by this function (not the tap).
     state.persisted_seq[child_id] = -1
-    let handle = state.agent_loop.create_agent(
-      state.ctx,
-      {
-        ..@agent.CreateAgentOptions::of(@session.session_id(child_id)),
-        seed: Some(seed),
-        inherited_event_count: Some(offset),
-        meta: Some(meta),
-        agent_options: Some(options),
-      },
-    )
+    let handle = state.agent_loop.create_agent(state.ctx, {
+      ..@agent.CreateAgentOptions::of(@session.session_id(child_id)),
+      seed: Some(seed),
+      inherited_event_count: Some(offset),
+      meta: Some(meta),
+      agent_options: Some(options),
+    })
     let child = handle.agent
     // Write out every event the tap cannot see (the whole construction-time
     // log: the seed plus any synthetic publication closers), in seq order.
     let child_events = child.session().snapshot_events()
-    let mut persisted = -1
-    for event in child_events {
-      let seq = event.seq.value
-      if seq > persisted {
-        persisted = seq
-        host_append_session_file(child_id, @session.event_to_json(event).stringify() + "\n")
-      }
+    let (rows, persisted) = fork_rows(child_events, -1)
+    for row in rows {
+      (state.io.append_session_file)(child_id, row)
     }
     state.persisted_seq[child_id] = persisted
     state.counts[child_id] = child_events.length()
     match child_events.last() {
       Some(event) => state.updated[child_id] = event.time
-      None => state.updated[child_id] = host_now_ms()
+      None => state.updated[child_id] = (state.io.now_ms)()
     }
     // Recompute the token meter from the inherited prefix.
-    let forked_usage : SessionUsage = { input: 0, output: 0 }
+    let forked_usage : SessionUsage = { input: 0, output: 0, }
     for event in child_events {
       match event.data {
         @session.AssistantMessage(data) =>
           match data.usage {
             Some(token_usage) => {
               forked_usage.input = forked_usage.input + token_usage.input_tokens
-              forked_usage.output = forked_usage.output + token_usage.output_tokens
+              forked_usage.output = forked_usage.output +
+                token_usage.output_tokens
             }
             None => ()
           }
@@ -560,18 +652,20 @@ pub fn abi_fork_session(source_id : String, boundary : String) -> String {
     // title prefers the meta (explicit rename), else the log-derived one —
     // dodobit auto-titles only via restore, so a never-renamed source still
     // has a display title.
-    let mut source_title = match state.metas.get(source_id) {
+    let source_title = match state.metas.get(source_id) {
       Some(meta) => field_string(meta, "title").unwrap_or("")
       None => ""
     }
-    if source_title == "" {
-      source_title = title_from_events(events).unwrap_or("")
-    }
-    let title = increase_fork_title(source_title)
+    let title = fork_title(source_title, events)
     if title != "" {
-      let _ = child.session().append(
-        @session.Extension("session/title", Json::object({ "title": Json::string(title) })),
-      )
+      let _ = child
+        .session()
+        .append(
+          @session.Extension(
+            "session/title",
+            Json::object({ "title": Json::string(title) }),
+          ),
+        )
     }
     let child_meta : Map[String, Json] = Map::new()
     child_meta["id"] = Json::string(child_id)
@@ -579,7 +673,7 @@ pub fn abi_fork_session(source_id : String, boundary : String) -> String {
       Some(cwd) => child_meta["cwd"] = Json::string(cwd)
       None => child_meta["cwd"] = Json::string("")
     }
-    child_meta["createdAt"] = Json::number(host_now_ms().to_double())
+    child_meta["createdAt"] = Json::number((state.io.now_ms)().to_double())
     child_meta["title"] = Json::string(title)
     child_meta["forkedFrom"] = Json::string(source_id)
     state.metas[child_id] = Json::object(child_meta)
@@ -596,4 +690,3 @@ pub fn abi_fork_session(source_id : String, boundary : String) -> String {
     error => error_json(@llm.error_chain(error))
   }
 }
-
