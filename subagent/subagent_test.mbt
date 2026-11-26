@@ -14,6 +14,7 @@ struct Fixture {
   ctx : @cordis.Context[Unit]
   sessions : @session.SessionStore
   agents : @agent.AgentRegistry[Unit]
+  projections : @session_projection.SessionProjectionRegistry[Unit]
   runtime : @subagent.SubagentRuntime[Unit]
   lifecycle : Array[(String, String, Bool)]
 }
@@ -69,7 +70,7 @@ fn mount() -> Fixture {
   let _ = runtime.on_lifecycle(fn(event, run_id, _child, is_local) {
     lifecycle.push((event, run_id.value, is_local))
   })
-  { ctx, sessions, agents, runtime, lifecycle, }
+  { ctx, sessions, agents, projections, runtime, lifecycle, }
 }
 
 ///|
@@ -91,6 +92,7 @@ fn start_request(
     parent,
     prompt: [@llm.Text({ text: prompt, })],
     label: Some("scout"),
+    name: None,
     child_id: None,
     max_depth: Some(1),
   }
@@ -200,8 +202,10 @@ test "the catalog projection keeps parent event order past the seed" {
   assert_eq(children.length(), 2)
   assert_eq(children[0].id, first.child_id)
   assert_eq(children[0].label, Some("first scout"))
+  assert_eq(children[0].name, Some("agent-1"))
   assert_eq(children[1].id, second.child_id)
   assert_eq(children[1].mode, "continuable")
+  assert_eq(children[1].name, Some("agent-2"))
   // The lifecycle pair published the starts.
   assert_eq(fixture.lifecycle.length(), 2)
   assert_eq(fixture.lifecycle[0].0, "subagent/start")
@@ -315,10 +319,11 @@ test "the registry rejects duplicates and unknown providers, and depth caps" {
 }
 
 ///|
-test "the delegation tool starts a child and the control tool lists it" {
-  let fixture = mount()
-  // The tool needs the parent mounted in a scope: its own session, so the
-  // registry keeps the mount()'s parent and this scoped one separate.
+/// Mount one scoped parent agent for tool tests and return it with its run
+/// context.
+fn tool_parent(
+  fixture : Fixture,
+) -> (@agent.Agent[Unit], @tools.ToolRunContext) {
   let session = fixture.sessions.create(
     id=@session.session_id("tool-parent"),
     options=@session.Created({
@@ -341,17 +346,427 @@ test "the delegation tool starts a child and the control tool lists it" {
     Ok(scope) => scope
     Err(_error) => abort("scope rejected")
   }
-  let scoped_parent = @agent.Agent::new(
-    id=session.id(),
-    session~,
-    ctx=scope.ctx(),
-  )
-  let _detach = fixture.agents.enter(scoped_parent) catch {
+  let parent = @agent.Agent::new(id=session.id(), session~, ctx=scope.ctx())
+  let _detach = fixture.agents.enter(parent) catch {
     error => abort("enter rejected: " + error.message())
   }
-  fixture.agents.announce(scoped_parent, @agent.Startup) catch {
+  fixture.agents.announce(parent, @agent.Startup) catch {
     error => abort("announce rejected: " + error.message())
   }
+  let run : @tools.ToolRunContext = {
+    call_id: @llm.tool_call_id("call-1"),
+    root_call_id: @llm.tool_call_id("call-1"),
+    name: "subagent",
+    schema: None,
+    arguments: Json::object({}),
+    agent: @scope.scope_of(parent.ctx()),
+    parent: None,
+    token: @util.brand_string("token-1", @tools.ToolExecutionTokenTag),
+    defer_context: fn(_message) { () },
+    conclude_turn: fn() { () },
+  }
+  (parent, run)
+}
+
+///|
+/// Call one delegation tool through its execute contract.
+fn call_delegation(
+  tool : @tools.ToolDefinition,
+  run : @tools.ToolRunContext,
+  arguments : Map[String, Json],
+) -> Json raise Error {
+  (tool.execute)(Json::object(arguments), { ..run, name: tool.name, })
+}
+
+///|
+/// The coded failure one raising call produced, or `None` when accepted.
+fn call_error(action : () -> Unit raise) -> (String, String)? {
+  let outcome : Result[Unit, Error] = try {
+    action()
+    Ok(())
+  } catch {
+    error => Err(error)
+  }
+  match outcome {
+    Ok(_) => None
+    Err(error) =>
+      match error {
+        @llm.HarnessError(message, code, _) => Some((message, code))
+        Failure(message) => Some((message, ""))
+        _ => Some((error.to_string(), ""))
+      }
+  }
+}
+
+///|
+/// The parent's durable catalog facts, oldest first.
+fn catalog_facts(session : @session.Session) -> Array[Map[String, Json]] {
+  let facts : Array[Map[String, Json]] = []
+  for event in session.snapshot_events() {
+    match event.data {
+      @session.Extension(name, payload) if name == @subagent.catalog_event =>
+        match payload {
+          Object(fields) => facts.push(fields)
+          _ => ()
+        }
+      _ => ()
+    }
+  }
+  facts
+}
+
+///|
+test "named catalog facts carry version 3 names and default agent-N" {
+  let fixture = mount()
+  let parent = parent_of(fixture)
+  let named = fixture.runtime.start_activation("spawn", "review", {
+    ..start_request(parent, "review it"),
+    name: Some("reviewer"),
+  })
+  let unnamed = fixture.runtime.start_activation(
+    "spawn",
+    "second",
+    start_request(parent, "second task"),
+  )
+  assert_eq(named.name, "reviewer")
+  assert_eq(unnamed.name, "agent-1")
+  let children = match fixture.runtime.list_children(parent.session()) {
+    Ok(children) => children
+    Err(reason) => fail("list rejected: " + reason)
+  }
+  assert_eq(children.map(fn(entry) { entry.name }), [
+    Some("reviewer"),
+    Some("agent-1"),
+  ])
+  // Emission is version 3 with the name beside the label.
+  let facts = catalog_facts(parent.session())
+  assert_eq(facts.length(), 2)
+  assert_eq(facts[0].get("version"), Some(Json::number(3.0)))
+  assert_eq(facts[0].get("name"), Some(Json::string("reviewer")))
+  assert_eq(facts[0].get("label"), Some(Json::string("review")))
+  assert_eq(facts[1].get("name"), Some(Json::string("agent-1")))
+}
+
+///|
+test "sibling names reject invalid and duplicate names and free a failed start" {
+  let fixture = mount()
+  let parent = parent_of(fixture)
+  let start = fn(
+    requested : String,
+    prompt : String,
+  ) raise @subagent.SubagentError {
+    fixture.runtime.start_activation("spawn", "task", {
+      ..start_request(parent, prompt),
+      name: Some(requested),
+    })
+  }
+  let first = start("reviewer", "first")
+  assert_eq(first.name, "reviewer")
+  // A committed sibling name is refused with its code.
+  match
+    rejection_code(fn() raise @subagent.SubagentError {
+      let _ = start("reviewer", "again")
+      ()
+    }) {
+    Some((message, code)) => {
+      assert_eq(
+        message, "agent name \"reviewer\" is already used by another subagent you created; choose another name",
+      )
+      assert_eq(code, "DUPLICATE_AGENT_NAME")
+    }
+    None => fail("a duplicate sibling name must be refused")
+  }
+  // The grammar rejects the root name, upper case, leading digits, long
+  // names, path separators, and empty names.
+  for invalid in ["lead", "Reviewer", "1st", "a".repeat(33), "review/er", ""] {
+    match
+      rejection_code(fn() raise @subagent.SubagentError {
+        let _ = start(invalid, "invalid")
+        ()
+      }) {
+      Some((message, code)) => {
+        assert_eq(code, "INVALID_AGENT_NAME")
+        assert_true(message.contains("is invalid; use 1-32 lower-case"))
+      }
+      None => fail("an invalid name must be refused: " + invalid)
+    }
+  }
+  // A failed start releases its name: the seed contribution fails after the
+  // reservation, and the same name is admitted afterwards.
+  let broken = match
+    fixture.runtime.register_provider({
+      ..@subagent.spawn_provider(),
+      name: "broken",
+      prepare_continuable: fn(_request) { Err("provider seed failed") },
+    }) {
+    Ok(dispose) => dispose
+    Err(error) => abort("register rejected: " + error.message())
+  }
+  let failed = fn() raise @subagent.SubagentError {
+    let _ = fixture.runtime.start_activation("broken", "task", {
+      ..start_request(parent, "fails"),
+      name: Some("helper"),
+    })
+    ()
+  }
+  assert_eq(rejection(failed), "provider seed failed")
+  let retried = start("helper", "retry")
+  assert_eq(retried.name, "helper")
+  broken()
+}
+
+///|
+/// The `(message, code)` one raising subagent call produced, or `None`.
+fn rejection_code(
+  action : () -> Unit raise @subagent.SubagentError,
+) -> (String, String)? {
+  let outcome : Result[Unit, @subagent.SubagentError] = try {
+    action()
+    Ok(())
+  } catch {
+    error => Err(error)
+  }
+  match outcome {
+    Ok(_) => None
+    Err(error) =>
+      match error.code() {
+        Some(code) => Some((error.message(), code))
+        None => Some((error.message(), ""))
+      }
+  }
+}
+
+///|
+test "the depth cap rejects the child that would exceed it" {
+  let fixture = mount()
+  let parent = parent_of(fixture)
+  let child = fixture.runtime.start_activation(
+    "spawn",
+    "branch",
+    start_request(parent, "branch"),
+  )
+  let child_session = match fixture.sessions.get(child.child_id) {
+    Some(session) => session
+    None => fail("the child session must exist")
+  }
+  assert_eq(child_session.header.delegation_depth, Some(1))
+  let branch = @agent.Agent::new(
+    id=child_session.id(),
+    session=child_session,
+    ctx=fixture.ctx,
+  )
+  let _detach = fixture.agents.enter(branch) catch {
+    error => abort("enter rejected: " + error.message())
+  }
+  fixture.agents.announce(branch, @agent.Startup) catch {
+    error => abort("announce rejected: " + error.message())
+  }
+  match
+    rejection_code(fn() raise @subagent.SubagentError {
+      let _ = fixture.runtime.start_activation(
+        "spawn",
+        "grandchild",
+        start_request(branch, "deeper"),
+      )
+      ()
+    }) {
+    Some((message, code)) => {
+      assert_eq(message, "subagent depth 2 exceeds maxDepth 1")
+      assert_eq(code, "DEPTH_EXCEEDED")
+    }
+    None => fail("a child at the cap must not delegate")
+  }
+}
+
+///|
+test "error codes are closed and route only coded failures" {
+  assert_eq(@subagent.subagent_error_codes.length(), 35)
+  for
+    code in [
+      "NO_PROVIDER", "UNSUPPORTED_CAPABILITY", "DEPTH_EXCEEDED", "INVALID_AGENT_NAME",
+      "DUPLICATE_AGENT_NAME", "UNAUTHORIZED",
+    ] {
+    assert_true(@subagent.subagent_error_codes.contains(code))
+  }
+  assert_eq(@subagent.NoProvider("x").code(), Some("NO_PROVIDER"))
+  assert_eq(
+    @subagent.UnsupportedCapability("p", "depthLimit").code(),
+    Some("UNSUPPORTED_CAPABILITY"),
+  )
+  assert_eq(@subagent.InvalidMaxDepth("bad").code(), None)
+  assert_eq(
+    @subagent.subagent_error_info(@subagent.DuplicateAgentName("dup")),
+    Some(("dup", "DUPLICATE_AGENT_NAME")),
+  )
+  assert_eq(@subagent.subagent_error_info(@subagent.Session("log")), None)
+}
+
+///|
+test "list_descendants walks names in pre-order and reports unreadable branches" {
+  let fixture = mount()
+  let parent = parent_of(fixture)
+  let branch = fixture.runtime.start_activation("spawn", "branch", {
+    ..start_request(parent, "branch"),
+    name: Some("reviewer"),
+  })
+  let branch_session = match fixture.sessions.get(branch.child_id) {
+    Some(session) => session
+    None => fail("the branch session must exist")
+  }
+  let branch_agent = @agent.Agent::new(
+    id=branch_session.id(),
+    session=branch_session,
+    ctx=fixture.ctx,
+  )
+  let _detach = fixture.agents.enter(branch_agent) catch {
+    error => abort("enter rejected: " + error.message())
+  }
+  fixture.agents.announce(branch_agent, @agent.Startup) catch {
+    error => abort("announce rejected: " + error.message())
+  }
+  let leaf = fixture.runtime.start_activation("spawn", "leaf", {
+    ..start_request(branch_agent, "leaf"),
+    name: Some("checker"),
+    max_depth: None,
+  })
+  // Historical facts: an unknown mode over a live Session with no readable
+  // catalog, and a continuable child whose Session is gone.
+  let _unknown = fixture.sessions.create(
+    id=@session.session_id("unknown-child"),
+    options=@session.Created({
+      seed: None,
+      inherited_event_count: None,
+      meta: None,
+    }),
+  ) catch {
+    error => abort("session rejected: " + error.message())
+  }
+  let _ = parent.session.append(
+    @session.Extension(
+      @subagent.catalog_event,
+      Json::object({
+        "version": Json::number(1.0),
+        "childId": Json::string("unknown-child"),
+        "childCreatedAt": Json::number(0.0),
+        "mode": Json::string("unknown"),
+      }),
+    ),
+  ) catch {
+    error => abort("append rejected: " + error.message())
+  }
+  let _ = parent.session.append(
+    @session.Extension(
+      @subagent.catalog_event,
+      Json::object({
+        "version": Json::number(0.0),
+        "childId": Json::string("released-child"),
+        "childCreatedAt": Json::number(0.0),
+        "mode": Json::string("continuable"),
+        "label": Json::string("gone"),
+      }),
+    ),
+  ) catch {
+    error => abort("append rejected: " + error.message())
+  }
+  let entries = match fixture.runtime.list_descendants(parent.session()) {
+    Ok(entries) => entries
+    Err(reason) => fail("list rejected: " + reason)
+  }
+  assert_eq(entries.length(), 4)
+  match entries[0] {
+    @subagent.Child(entry, parent_id, depth, path) => {
+      assert_eq(entry.id, branch.child_id)
+      assert_eq(parent_id, parent.id())
+      assert_eq(depth, 1)
+      assert_eq(path, Some("reviewer"))
+    }
+    _ => fail("the branch must be a readable child")
+  }
+  match entries[1] {
+    @subagent.Child(entry, _, depth, path) => {
+      assert_eq(entry.id, leaf.child_id)
+      assert_eq(depth, 2)
+      assert_eq(path, Some("reviewer/checker"))
+    }
+    _ => fail("the leaf must be a readable child")
+  }
+  // The unknown fact names a live Session, so its own catalog reads and its
+  // mode alone is unsupported.
+  match entries[2] {
+    @subagent.Diagnostic(id, _, depth, path, reason) => {
+      assert_eq(id.value, "unknown-child")
+      assert_eq(depth, 1)
+      assert_eq(path, None)
+      assert_eq(reason, "unsupported")
+    }
+    _ => fail("an unknown-mode child must be a diagnostic")
+  }
+  match entries[3] {
+    @subagent.Diagnostic(id, _, depth, path, reason) => {
+      assert_eq(id.value, "released-child")
+      assert_eq(depth, 1)
+      // A historical v0 fact has no name, so no full path exists.
+      assert_eq(path, None)
+      assert_eq(reason, "unavailable")
+    }
+    _ => fail("a released branch must be a diagnostic")
+  }
+}
+
+///|
+test "a checkpoint with an invalid catalog fact is rejected on restore" {
+  let fixture = mount()
+  let bad_state = Json::object({
+    "inherited": Json::number(0.0),
+    "entries": Json::array([
+      Json::object({
+        "version": Json::number(3.0),
+        "childId": Json::string("child"),
+        "childCreatedAt": Json::number(1.0),
+        "mode": Json::string("continuable"),
+        "label": Json::string("Review"),
+        "name": Json::string("Bad Name"),
+      }),
+    ]),
+  })
+  let checkpoint : @session_projection.ProjectionCheckpoint = Map([
+    (
+      @subagent.catalog_projection_key,
+      @session_projection.ProjectionCheckpointRow::new(
+        6,
+        @session.BeforeFirst,
+        bad_state,
+      ),
+    ),
+  ])
+  match
+    (try {
+      let _ = fixture.projections.restore(
+        checkpoint,
+        [],
+        @session.session_log_offset(0).unwrap(),
+        @session.build_session_header(@session.session_id("restore")),
+        @session.session_log_offset(0).unwrap(),
+      )
+      Ok(())
+    } catch {
+      error => Err(error.message())
+    }) {
+    Ok(_) => fail("an invalid catalog fact must reject restoration")
+    Err(message) => {
+      assert_true(message.contains("subagentCatalog"))
+      assert_true(message.contains("state rejected"))
+      assert_true(
+        message.contains("catalog fact name is not a valid agent name"),
+      )
+    }
+  }
+}
+
+///|
+test "list_agents presents the root, names, and descriptions" {
+  let fixture = mount()
+  let (parent, run) = tool_parent(fixture)
   let delegation = @tool_subagent.subagent_tool(
     fixture.runtime,
     provider_name="spawn",
@@ -360,25 +775,28 @@ test "the delegation tool starts a child and the control tool lists it" {
     error => abort("tool rejected: " + error.to_string())
   }
   assert_eq(delegation.name, "subagent")
-  let run : @tools.ToolRunContext = {
-    call_id: @llm.tool_call_id("call-1"),
-    root_call_id: @llm.tool_call_id("call-1"),
-    name: "subagent",
-    schema: None,
-    arguments: Json::object({}),
-    agent: @scope.scope_of(scoped_parent.ctx()),
-    parent: None,
-    token: @util.brand_string("token-1", @tools.ToolExecutionTokenTag),
-    defer_context: fn(_message) { () },
-    conclude_turn: fn() { () },
+  assert_true(delegation.is_concurrency_safe is Some(_))
+  // The name parameter is optional but documented.
+  match delegation.parameters {
+    Object(schema) =>
+      match schema.get("properties") {
+        Some(Object(properties)) =>
+          match properties.get("name") {
+            Some(Object(name)) => {
+              assert_eq(name.get("type"), Some(Json::string("string")))
+              assert_eq(name.get("required"), None)
+            }
+            _ => fail("the delegation tool must accept a name")
+          }
+        _ => fail("delegation properties must be an object")
+      }
+    _ => fail("delegation parameters must be an object")
   }
-  let value = (delegation.execute)(
-    Json::object({
-      "description": Json::string("scout the repo"),
-      "prompt": Json::string("Map the repository layout."),
-    }),
-    run,
-  ) catch {
+  let value = call_delegation(delegation, run, {
+    "description": Json::string("scout the repo"),
+    "name": Json::string("reviewer"),
+    "prompt": Json::string("Map the repository layout."),
+  }) catch {
     error => fail("execute rejected: " + error.to_string())
   }
   let child_id = match value {
@@ -390,13 +808,43 @@ test "the delegation tool starts a child and the control tool lists it" {
     _ => fail("result shape")
   }
   assert_true(fixture.sessions.get(@session.session_id(child_id)) is Some(_))
-  // The control tool lists the continuable child as inactive.
+  // A duplicate name crosses the boundary with its code.
+  match
+    call_error(fn() raise Error {
+      let _ = call_delegation(delegation, run, {
+        "description": Json::string("again"),
+        "name": Json::string("reviewer"),
+        "prompt": Json::string("again"),
+      })
+      ()
+    }) {
+    Some((message, code)) => {
+      assert_eq(code, "DUPLICATE_AGENT_NAME")
+      assert_true(message.contains("is already used by another subagent"))
+    }
+    None => fail("a duplicate name must be refused")
+  }
+  // An invalid name crosses with INVALID_AGENT_NAME.
+  match
+    call_error(fn() raise Error {
+      let _ = call_delegation(delegation, run, {
+        "description": Json::string("bad"),
+        "name": Json::string("Lead"),
+        "prompt": Json::string("bad"),
+      })
+      ()
+    }) {
+    Some((_message, code)) => assert_eq(code, "INVALID_AGENT_NAME")
+    None => fail("an invalid name must be refused")
+  }
+  // The control tool lists the root and the named child.
   let listing = @tool_subagent_control.list_agents_tool(
     fixture.runtime,
     agents=fixture.agents,
   ) catch {
     error => abort("tool rejected: " + error.to_string())
   }
+  assert_true(listing.is_concurrency_safe is Some(_))
   let listed = (listing.execute)(Json::object({}), {
     ..run,
     name: "list_agents",
@@ -405,13 +853,38 @@ test "the delegation tool starts a child and the control tool lists it" {
   }
   match listed {
     Array(items) => {
-      assert_eq(items.length(), 1)
+      assert_eq(items.length(), 2)
       match items[0] {
         Object(fields) => {
+          assert_eq(fields.get("name"), Some(Json::string("lead")))
+          assert_eq(fields.get("id"), Some(Json::string(parent.id().value)))
+          assert_eq(fields.get("status"), Some(Json::string("inactive")))
+          assert_eq(fields.get("description"), Some(Json::string("root agent")))
+        }
+        _ => fail("root row shape")
+      }
+      match items[1] {
+        Object(fields) => {
+          assert_eq(fields.get("name"), Some(Json::string("reviewer")))
           assert_eq(fields.get("id"), Some(Json::string(child_id)))
           assert_eq(fields.get("status"), Some(Json::string("inactive")))
+          assert_eq(
+            fields.get("description"),
+            Some(Json::string("scout the repo")),
+          )
         }
-        _ => fail("entry shape")
+        _ => fail("child row shape")
+      }
+      let rendered = (listing.output.render)(Json::object({}), listed)
+      assert_eq(rendered.length(), 1)
+      match rendered[0] {
+        @llm.Text(payload) => {
+          assert_true(payload.text.contains("lead [inactive] — root agent"))
+          assert_true(
+            payload.text.contains("reviewer [inactive] — scout the repo"),
+          )
+        }
+        _ => fail("render shape")
       }
     }
     _ => fail("listing shape")

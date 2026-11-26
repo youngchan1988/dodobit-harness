@@ -139,7 +139,7 @@
 | `skill` | `skill/skill` + `skill-filesystem` + `tool-skill` | collect 缓存/revision 重试不移植（同步不可失效）；provider 同步 Result 化；watch（chokidar）不移植；frontmatter 为平面标量子集；durable session catalog 不移植 |
 | `interaction` | `user-approval` + `user-questions` + `tool-ask-user` + `permission-presets` | timed 问询窗口与其投影不移植；`answer` 用进程内登记表（重启丢失）；`/permission` 命令、settings 默认与 Typert `set` Remote 不移植（`set_preset` 以 `sessionId` 解析 live Session 并按 `gateway/bad-request` 拒绝）；回答者失败统一为 `PROVIDER_ERROR`，子代理按 Session `origin` 拒绝 `DELEGATED_CALLER`；sandbox/mode 事件与词汇落本包 |
 | `context` | `time-context` + `tmux-context` | `Intl.DateTimeFormat` → 可替换 formatter（默认 UTC）；浏览器时区恒 missing（无 user-rpc 生产者；上游取消的 `rpcId` 前置门在接缝上本就不存在）；tmux 查询为 `TmuxLocationSource` 接缝（tty 验证归宿主）；shell 执行器不移植 |
-| `subagent` | `subagent/subagent` + `subagent-spawn/fork-in-process` + `tool-subagent` + `tool-subagent-control` | 激活管理器塌缩为子会话创建（执行/续期/interrupt/drain/远程面不移植）；`subagent` 工具返回 child_id（不等结果）；模型/preset 选择与 `list_subagent_models` 不移植；`list_agents` 仅 children 范围；chunked catalog → 平面数组 |
+| `subagent` | `subagent/subagent` + `subagent-spawn/fork-in-process` + `tool-subagent` + `tool-subagent-control` | 激活管理器塌缩为子会话创建（执行/续期/interrupt/drain/远程面不移植）；`subagent` 工具返回 child_id（不等结果）；模型/preset 选择与 `list_subagent_models` 不移植；`list_agents` 遍历整树枝（`lead` 根行 + 名称/描述/状态，保留 id，无容量）；catalog v3 名称与兄弟名准入随会话落日志；chunked catalog → 平面数组；archive-admission、结构化输出与激活容量不移植 |
 
 ### 事件词汇的对齐
 

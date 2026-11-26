@@ -2,12 +2,14 @@
 // capability-validating start API.
 //
 // Ported from deepseek-harness `packages/subagent/subagent/src/index.ts`
-// (657 lines): the provider registry and its events at `:194-306` and
-// `:549-585`, the capability checks at `:633-653`, the depth vocabulary
-// from `src/depth.ts`, the in-process providers from
-// `subagent-spawn-in-process` (59 lines) and `subagent-fork-in-process`
-// (83 lines), and the child-session creation the TS manager owned
-// (`src/manager.ts`).
+// (`657` lines at the 0.2.1 baseline, `~640` after the 0.2.3-alpha.2
+// rewrites): the provider registry and its events at `:194-306` and
+// `:549-585`, the capability checks at `:633-653`, the depth vocabulary from
+// `src/depth.ts`, the child-depth budget from `src/child-agent.ts:31-62`,
+// sibling-name admission from `src/names.ts`, the
+// in-process providers from `subagent-spawn-in-process` (59 lines) and
+// `subagent-fork-in-process` (83 lines), and the child-session creation the
+// TS manager owned (`src/manager.ts`).
 //
 // # Deviations from the TS source, all deliberate
 //
@@ -15,22 +17,43 @@
 // `SubagentManager` owned execution, residency, parked queues, interrupts,
 // and drains (`src/manager.ts`, `src/activation.ts`); a synchronous port
 // has no execution to own. `start_activation` validates capabilities and
-// depth, asks the provider for its continuable contribution (the seed),
-// creates the child session and agent, appends the descriptor inside the
-// child's initial turn and the catalog entry on the parent, and publishes
-// the lifecycle pair. The child's EXECUTION and result delivery are the
-// host's, through the driver the child agent carries.
+// depth, admits a sibling name, asks the provider for its continuable
+// contribution (the seed), creates the child session and agent, appends the
+// descriptor inside the child's initial turn and the catalog entry on the
+// parent, and publishes the lifecycle pair. The child's EXECUTION and result
+// delivery are the host's, through the driver the child agent carries.
 //
 // **`SubagentResult` is not ported.** The awaited result promise, stop
 // reasons, and final-output selection belong to the execution the host
 // drives; the lifecycle end event carries the stop reason as data.
 //
 // **The remote/continuation surface is not ported.** `sendMessage`,
-// `prompt`, `interrupt`, `drainDescendants`, `waitForChildren`, and the
-// Typert remote faces are the async manager's.
+// `prompt`, `interrupt`, `drainDescendants`, `waitForChildren`, `capacityOf`,
+// `namesOf`, `resolveName`, and the Typert remote faces are the async
+// manager's; they need residency and an inbox. `root_of` derives the same
+// tree root from durable header lineage instead, and `list_descendants` walks
+// catalogs for discovery only.
 //
-// **Depth is header-derived.** `delegation_depth` on the session header
-// is the monotone floor the TS doc names; the child stamps parent + 1.
+// **Depth is header-derived.** `delegation_depth` on the session header is
+// the monotone floor the TS doc names; the child stamps parent + 1. The
+// runtime `AgentOptions.subagentDepth` arm of `delegationDepthOf`
+// (`depth.ts:27`) has no port: the port's `AgentOptions` carries no such
+// field, so `INVALID_DEPTH` has no producer.
+//
+// **Name admission holds no asynchronous window.** TS reserves a sibling name
+// before its first await in the manager (`manager.ts:315-321`); the port's
+// start is synchronous, so the reservation still runs — it keeps a failed
+// start from leaking the name and documents the admission order — but no
+// concurrent sibling can observe it between steps.
+//
+// **Archive admission is not ported.** `src/archive-admission.ts` answers
+// `workspace/session-activity` and `workspace/session-stop` and rejects steps
+// beneath archived ancestors; the workspace registry and archive lifecycle
+// live outside this port's package set (`docs/porting-deviations.zh-CN.md`).
+//
+// **Structured-output completion is not ported.** `src/structured.ts` maps a
+// blocked completion to `STRUCTURED_OUTPUT_PENDING_INPUT`; the port has no
+// structured-output runtime, so the code has no producer.
 
 ///|
 /// Identifies one accepted subagent run across its lifecycle pair.
@@ -74,6 +97,9 @@ pub(all) struct SubagentStartRequest[V] {
   prompt : Array[@llm.ContentBlock]
   /// Optional short display label persisted with the child.
   label : String?
+  /// Requested sibling name; omission selects the first free `agent-N`.
+  /// Source: `types.ts` `SubagentActivationSpec.name`.
+  name : String?
   /// Optional reserved identity for a local child.
   child_id : @session.SessionId?
   /// Delegation depth cap the provider enforces.
@@ -101,6 +127,13 @@ pub(all) struct SubagentProvider[V] {
 
 ///|
 /// Every failure the runtime raises.
+///
+/// The upstream `SubagentErrorCode` union is closed (0.2.2-alpha.2
+/// `d2d79aae65`); `subagent_error_codes` carries the full declarative list and
+/// `code()` answers for the arms this synchronous seam can produce. The
+/// manager-only arms (draining, activation capacity/closing/teardown, input
+/// closure, continuation/persistence, model and preset selection, external
+/// cwd, session-query control) have no producer here.
 pub(all) suberror SubagentError {
   /// No provider registered under the requested name.
   NoProvider(String)
@@ -108,14 +141,74 @@ pub(all) suberror SubagentError {
   DuplicateProvider(String)
   /// The provider must implement the capability the request named.
   UnsupportedCapability(String, String)
-  /// The depth limit is invalid or exceeded.
+  /// Starting the child would exceed the requested delegation depth.
   DepthExceeded(String)
+  /// A depth cap is not a non-negative integer (upstream throws `TypeError`).
+  InvalidMaxDepth(String)
+  /// A requested agent name does not satisfy the naming rule.
+  InvalidAgentName(String)
+  /// A requested agent name is already used by a sibling.
+  DuplicateAgentName(String)
   /// Subagent creation requires the exact live parent agent.
   Unauthorized
   /// The child creation failed.
   CreationFailed(String)
   /// The session log rejected a durable record.
   Session(String)
+}
+
+///|
+/// Every code the upstream `SubagentErrorCode` declares.
+/// Source: `subagent/src/error.ts:13-68` (0.2.3-alpha.2).
+pub let subagent_error_codes : Array[String] = [
+  "UNSUPPORTED_CAPABILITY", "DUPLICATE_PROVIDER", "NO_PROVIDER", "PROVIDER_CHANGED",
+  "PRESET_UNAVAILABLE", "PRESET_SELECTION_DISABLED", "PRESET_NOT_ALLOWED", "MODEL_SELECTION_DISABLED",
+  "INVALID_MODEL_SELECTION_SETTINGS", "MODEL_ROUTE_NOT_ALLOWED", "LLM_PROVIDER_NOT_FOUND",
+  "MODEL_DOES_NOT_SUPPORT_IMAGES", "DEPTH_EXCEEDED", "INVALID_DEPTH", "INVALID_CWD",
+  "WORKING_DIRECTORY_UNAVAILABLE", "UNAUTHORIZED", "ACTIVATION_LIMIT_REACHED", "ACTIVATION_CLOSING",
+  "ACTIVATION_TEARDOWN_FAILED", "DUPLICATE_CHILD", "DRAINING", "INPUT_CLOSED", "STRUCTURED_OUTPUT_PENDING_INPUT",
+  "CANCELLED", "NOT_RESUMABLE", "NOT_CONTINUABLE", "CONTINUATION_UNAVAILABLE", "PERSISTENCE_UNAVAILABLE",
+  "INVALID_AGENT_NAME", "DUPLICATE_AGENT_NAME", "AGENT_NAME_NOT_FOUND", "SUBAGENT_CONTROL_QUERY_UNAVAILABLE",
+  "SUBAGENT_CONTROL_PROJECTIONS_UNAVAILABLE", "SUBAGENT_CONTROL_SESSION_STORE_UNAVAILABLE",
+]
+
+///|
+/// The stable code one failure routes on, or `None` for the failures upstream
+/// raises as a plain `Error` or `TypeError` (child creation, the session log,
+/// and an invalid depth cap).
+pub fn SubagentError::code(self : SubagentError) -> String? {
+  match self {
+    NoProvider(_) => Some("NO_PROVIDER")
+    DuplicateProvider(_) => Some("DUPLICATE_PROVIDER")
+    UnsupportedCapability(_, _) => Some("UNSUPPORTED_CAPABILITY")
+    DepthExceeded(_) => Some("DEPTH_EXCEEDED")
+    InvalidAgentName(_) => Some("INVALID_AGENT_NAME")
+    DuplicateAgentName(_) => Some("DUPLICATE_AGENT_NAME")
+    Unauthorized => Some("UNAUTHORIZED")
+    InvalidMaxDepth(_) | CreationFailed(_) | Session(_) => None
+  }
+}
+
+///|
+/// Re-express one raised value as `(message, code)` when it is a coded
+/// `SubagentError`. Consumers that must surface the code through another error
+/// vocabulary (the tool result's `HarnessError`) use this instead of matching
+/// every arm.
+pub fn subagent_error_info(error : Error) -> (String, String)? {
+  match error {
+    NoProvider(_) as raised => Some((raised.message(), "NO_PROVIDER"))
+    DuplicateProvider(_) as raised =>
+      Some((raised.message(), "DUPLICATE_PROVIDER"))
+    UnsupportedCapability(_, _) as raised =>
+      Some((raised.message(), "UNSUPPORTED_CAPABILITY"))
+    DepthExceeded(_) as raised => Some((raised.message(), "DEPTH_EXCEEDED"))
+    InvalidAgentName(_) as raised =>
+      Some((raised.message(), "INVALID_AGENT_NAME"))
+    DuplicateAgentName(_) as raised =>
+      Some((raised.message(), "DUPLICATE_AGENT_NAME"))
+    Unauthorized as raised => Some((raised.message(), "UNAUTHORIZED"))
+    _ => None
+  }
 }
 
 ///|
@@ -132,6 +225,9 @@ pub fn SubagentError::message(self : SubagentError) -> String {
       capability +
       "\" capability"
     DepthExceeded(reason) => reason
+    InvalidMaxDepth(reason) => reason
+    InvalidAgentName(reason) => reason
+    DuplicateAgentName(reason) => reason
     Unauthorized => "subagent creation requires the exact live parent agent"
     CreationFailed(reason) => reason
     Session(reason) => reason
@@ -165,6 +261,34 @@ pub fn delegation_depth_of(header : @session.SessionHeader) -> Int {
   match header.delegation_depth {
     Some(depth) => depth
     None => 0
+  }
+}
+
+///|
+/// Resolve the child's delegation depth from its parent and enforce the
+/// optional cap.
+/// Source: `child-agent.ts:39-63` `resolveChildDepth`. The TS
+/// safe-integer guard has no subject: the port's depth is an `Int`.
+fn resolve_child_depth(
+  parent_depth : Int,
+  max_depth : Int?,
+) -> Result[Int, SubagentError] {
+  let depth = parent_depth + 1
+  match max_depth {
+    Some(max) =>
+      if depth > max {
+        Err(
+          DepthExceeded(
+            "subagent depth " +
+            depth.to_string() +
+            " exceeds maxDepth " +
+            max.to_string(),
+          ),
+        )
+      } else {
+        Ok(depth)
+      }
+    None => Ok(depth)
   }
 }
 
@@ -256,6 +380,9 @@ pub struct SubagentRuntime[V] {
   priv next_hook_id : Ref[Int]
   priv run_counter : Ref[Int]
   priv warning_sink : Ref[(String) -> Unit]
+  /// Sibling names held by creations that have not committed their catalog
+  /// entry, keyed by the creator's Session id.
+  priv name_reservations : Map[String, Map[String, Bool]]
 }
 
 ///|
@@ -283,6 +410,7 @@ pub fn[V] SubagentRuntime::new(
     next_hook_id: { val: 0, },
     run_counter: { val: 0, },
     warning_sink: { val: fn(_message) { () }, },
+    name_reservations: Map([]),
   })
 }
 
@@ -394,17 +522,20 @@ fn[V] SubagentRuntime::publish(
 pub(all) struct SubagentActivation {
   /// The child's durable session id.
   child_id : @session.SessionId
+  /// The child's admitted name, unique among its creator's children.
+  name : String
   /// The accepted run identity shared by the lifecycle pair.
   run_id : SubagentRunId
 }
 
 ///|
 /// Start one managed child under its provider: validate capabilities and
-/// depth, create the child session seeded with the provider's
-/// contribution, stamp the descriptor inside the child's initial turn,
-/// record the catalog entry on the parent, and publish the start edge.
-/// Source: `index.ts:257-286` `startActivation` + the manager's local
-/// creation, collapsed per the header's deviations.
+/// depth, admit a sibling name, create the child session seeded with the
+/// provider's contribution, stamp the descriptor inside the child's initial
+/// turn, record the catalog entry on the parent, and publish the start edge.
+/// Source: `index.ts:274-303` `startActivation` + `manager.ts:310-326`
+/// `startLocal` + `child-agent.ts:39-63` `resolveChildDepth`, collapsed per
+/// the header's deviations.
 pub fn[V] SubagentRuntime::start_activation(
   self : SubagentRuntime[V],
   provider_name : String,
@@ -418,7 +549,7 @@ pub fn[V] SubagentRuntime::start_activation(
   match request.max_depth {
     Some(depth) =>
       match assert_subagent_max_depth(depth) {
-        Err(reason) => raise DepthExceeded(reason)
+        Err(reason) => raise InvalidMaxDepth(reason)
         Ok(_) => ()
       }
     None => ()
@@ -432,89 +563,123 @@ pub fn[V] SubagentRuntime::start_activation(
       }
     None => raise Unauthorized
   }
-  // The provider's continuable contribution is the child's seed.
-  let seed = match (provider.prepare_continuable)(request) {
-    Ok(seed) => seed
+  // The child's depth is the parent's floor + 1, capped by the request.
+  let parent_depth = delegation_depth_of(request.parent.session().header)
+  let child_depth = match resolve_child_depth(parent_depth, request.max_depth) {
+    Ok(depth) => depth
+    Err(error) => raise error
+  }
+  // Claim the sibling name before any child record exists.
+  let committed = match self.list_children(request.parent.session()) {
+    Ok(entries) => catalog_names(entries)
     Err(reason) => raise CreationFailed(reason)
   }
-  let child_id = match request.child_id {
-    Some(child_id) => child_id
-    None =>
-      @session.session_id("subagent-" + (self.run_counter.val + 1).to_string())
+  let (name, release_name) = match
+    reserve_sibling_name(
+      self.name_reservations,
+      request.parent.id().value,
+      committed,
+      request.name,
+    ) {
+    Ok(reserved) => reserved
+    Err(error) => raise error
   }
-  self.run_counter.val = self.run_counter.val + 1
-  let parent_depth = delegation_depth_of(request.parent.session().header)
-  match assert_subagent_max_depth(parent_depth + 1) {
-    Err(reason) => raise DepthExceeded(reason)
-    Ok(_) => ()
-  }
-  // Create the child session, seeded and depth-stamped.
-  let child = self.sessions.create(
-    id=child_id,
-    options=@session.Created({
-      seed: Some(seed),
-      inherited_event_count: Some(
-        match @session.session_log_offset(seed.length()) {
-          Ok(offset) => offset
-          Err(message) => raise CreationFailed(message)
-        },
-      ),
-      meta: Some({
-        cwd: request.parent.session().header.cwd,
-        parent_session: Some(request.parent.id()),
-        created_at: None,
-        is_seeded: Some(seed.length() > 0),
-        origin: Some(@session.Subagent),
-        delegation_depth: Some(parent_depth + 1),
-        agent_preset: None,
+  let outcome : Result[SubagentActivation, SubagentError] = try {
+    let child_id = match request.child_id {
+      Some(child_id) => child_id
+      None =>
+        @session.session_id(
+          "subagent-" + (self.run_counter.val + 1).to_string(),
+        )
+    }
+    self.run_counter.val = self.run_counter.val + 1
+    // The provider's continuable contribution is the child's seed, and it
+    // sees the reserved identity.
+    let seed = match
+      (provider.prepare_continuable)({
+        ..request,
+        name: Some(name),
+        child_id: Some(child_id),
+      }) {
+      Ok(seed) => seed
+      Err(reason) => raise CreationFailed(reason)
+    }
+    // Create the child session, seeded and depth-stamped.
+    let child = self.sessions.create(
+      id=child_id,
+      options=@session.Created({
+        seed: Some(seed),
+        inherited_event_count: Some(
+          match @session.session_log_offset(seed.length()) {
+            Ok(offset) => offset
+            Err(message) => raise CreationFailed(message)
+          },
+        ),
+        meta: Some({
+          cwd: request.parent.session().header.cwd,
+          parent_session: Some(request.parent.id()),
+          created_at: None,
+          is_seeded: Some(seed.length() > 0),
+          origin: Some(@session.Subagent),
+          delegation_depth: Some(child_depth),
+          agent_preset: None,
+        }),
       }),
-    }),
-  ) catch {
-    error => raise CreationFailed(error.to_string())
-  }
-  // The descriptor lands inside the child's initial turn, before its first
-  // request.
-  let descriptor : SubagentDescriptorData = Continuable(provider_name, {
-    label,
-    agent_provider: None,
-    agent_model: None,
-    agent_reasoning_effort: None,
-    persona: None,
-    tool_allow: None,
-    tool_deny: None,
-  })
-  let outcome : Result[Unit, @session.SessionError] = try {
-    let _ = child.append(@session.TurnStart({ turn: 1, }))
-    let _ = child.append(
-      @session.Extension(descriptor_event, descriptor_to_json(descriptor)),
+    ) catch {
+      error => raise CreationFailed(error.to_string())
+    }
+    // The descriptor lands inside the child's initial turn, before its first
+    // request.
+    let descriptor : SubagentDescriptorData = Continuable(provider_name, {
+      label,
+      agent_provider: None,
+      agent_model: None,
+      agent_reasoning_effort: None,
+      persona: None,
+      tool_allow: None,
+      tool_deny: None,
+    })
+    let records : Result[Unit, @session.SessionError] = try {
+      let _ = child.append(@session.TurnStart({ turn: 1, }))
+      let _ = child.append(
+        @session.Extension(descriptor_event, descriptor_to_json(descriptor)),
+      )
+      Ok(())
+    } catch {
+      error => Err(error)
+    }
+    match records {
+      Ok(_) => ()
+      Err(error) => raise Session(error.message())
+    }
+    // The parent's catalog gains the direct-child fact under its name.
+    establish_catalog_child(
+      request.parent.session(),
+      child.header,
+      mode="continuable",
+      label~,
+      name~,
+    ) catch {
+      error => raise Session(error.message())
+    }
+    // Materialize the child agent with the unattached driver.
+    let _agent = @agent.Agent::new(
+      id=child.id(),
+      session=child,
+      ctx=self.service.ctx(),
     )
-    Ok(())
+    let run_id = subagent_run_id("run-" + self.run_counter.val.to_string())
+    let activation : SubagentActivation = { child_id, name, run_id, }
+    self.publish("subagent/start", run_id, child_id, true)
+    Ok(activation)
   } catch {
     error => Err(error)
   }
+  let _ = release_name()
   match outcome {
-    Ok(_) => ()
-    Err(error) => raise Session(error.message())
+    Ok(activation) => activation
+    Err(error) => raise error
   }
-  // The parent's catalog gains the direct-child fact.
-  establish_catalog_child(
-    request.parent.session(),
-    child.header,
-    mode="continuable",
-    label~,
-  ) catch {
-    error => raise Session(error.message())
-  }
-  // Materialize the child agent with the unattached driver.
-  let _agent = @agent.Agent::new(
-    id=child.id(),
-    session=child,
-    ctx=self.service.ctx(),
-  )
-  let run_id = subagent_run_id("run-" + self.run_counter.val.to_string())
-  let activation : SubagentActivation = { child_id, run_id, }
-  self.publish("subagent/start", run_id, child_id, true)
-  activation
 }
 
 ///|
@@ -565,4 +730,135 @@ pub fn[V] SubagentRuntime::list_children(
       }
     None => Ok([])
   }
+}
+
+///|
+/// One reachable catalog member below a requested root.
+/// Source: `list-children.ts:16-25` `SubagentDescendantListEntry`: a child row
+/// carries its catalog fields, a diagnostic row reports why its own
+/// descendants could not be read.
+pub(all) enum SubagentDescendantRow {
+  /// A readable member; the trailing fields are its catalog parent, edge
+  /// distance from the requested root, and full name path (absent when any
+  /// link below the root is unnamed).
+  Child(SubagentCatalogEntry, @session.SessionId, Int, String?)
+  /// A member whose own catalog could not be read (`unavailable`), or whose
+  /// mode no runtime can traverse (`unsupported`).
+  Diagnostic(@session.SessionId, @session.SessionId, Int, String?, String)
+}
+
+///|
+/// The live subagent-tree root that owns one member: the outermost ancestor
+/// whose header still names this member's creator lineage and whose agent is
+/// live. Ordinary forks stop the chain. `rootOf` reads manager residency; the
+/// port derives the same root from durable header lineage.
+/// Source: `index.ts:313-315` `rootOf` + `manager.ts:520-528`.
+pub fn[V] SubagentRuntime::root_of(
+  self : SubagentRuntime[V],
+  agent : @agent.Agent[V],
+) -> @agent.Agent[V] {
+  let mut current = agent
+  let visited : Map[String, Bool] = Map([])
+  visited[current.id().value] = true
+  while true {
+    let header = current.session().header
+    let parent_id = match (header.origin, header.parent_session) {
+      (Some(@session.Subagent), Some(parent_id)) => Some(parent_id)
+      _ => None
+    }
+    let parent = match parent_id {
+      None => None
+      Some(parent_id) =>
+        if visited.get(parent_id.value) == Some(true) {
+          None
+        } else {
+          match self.agents.get(parent_id) {
+            None => None
+            Some(parent) => {
+              visited[parent_id.value] = true
+              Some(parent)
+            }
+          }
+        }
+    }
+    match parent {
+      None => break
+      Some(parent) => current = parent
+    }
+  }
+  current
+}
+
+///|
+/// Walk one root's reachable catalogs in stable pre-order, following only
+/// durable parent-owned facts.
+/// Source: `list-children.ts:73-143` `listDescendants`. The port has no
+/// session-query service or cancellation: a released Session (or a projection
+/// read failure) marks that branch `unavailable`, while the query codes
+/// `SUBAGENT_CONTROL_*`/`SESSION_QUERY_*` have no producer, and `corrupt`
+/// (session-query source conflicts) has none either.
+pub fn[V] SubagentRuntime::list_descendants(
+  self : SubagentRuntime[V],
+  root : @session.Session,
+) -> Result[Array[SubagentDescendantRow], String] {
+  let root_children = match self.list_children(root) {
+    Ok(children) => children
+    Err(reason) => return Err(reason)
+  }
+  let rows : Array[SubagentDescendantRow] = []
+  let stack : Array[(SubagentCatalogEntry, @session.SessionId, Int, String?)] = []
+  let push_children = fn(
+    children : Array[SubagentCatalogEntry],
+    parent_id : @session.SessionId,
+    depth : Int,
+    parent_path : String?,
+  ) {
+    let mut index = children.length() - 1
+    while index >= 0 {
+      stack.push((children[index], parent_id, depth, parent_path))
+      index = index - 1
+    }
+  }
+  push_children(root_children, root.id(), 1, Some(""))
+  let visited : Map[String, Bool] = Map([])
+  visited[root.id().value] = true
+  while stack.length() > 0 {
+    let position = match stack.pop() {
+      Some(position) => position
+      None => break
+    }
+    let (entry, parent_id, depth, parent_path) = position
+    if visited.get(entry.id.value) == Some(true) {
+      continue
+    }
+    visited[entry.id.value] = true
+    let path = join_agent_path(parent_path, entry.name)
+    // External executions own no local Session and are leaves; every other
+    // mode reads its child catalog before it reports a row.
+    let children : Array[SubagentCatalogEntry]? = if entry.mode == "external" {
+      Some([])
+    } else {
+      match self.sessions.get(entry.id) {
+        None => None
+        Some(session) =>
+          match self.list_children(session) {
+            Ok(children) => Some(children)
+            Err(_) => None
+          }
+      }
+    }
+    match children {
+      None =>
+        rows.push(Diagnostic(entry.id, parent_id, depth, path, "unavailable"))
+      Some(children) => {
+        if entry.mode == "unknown" {
+          rows.push(Diagnostic(entry.id, parent_id, depth, path, "unsupported"))
+        } else {
+          rows.push(Child(entry, parent_id, depth, path))
+        }
+        push_children(children, entry.id, depth + 1, path)
+      }
+    }
+  }
+  Ok(rows)
 }

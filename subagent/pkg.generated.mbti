@@ -28,13 +28,13 @@ pub fn descriptor_from_json(Json) -> Result[SubagentDescriptorData?, String]
 
 pub fn descriptor_to_json(SubagentDescriptorData) -> Json
 
-pub fn establish_catalog_child(@session.Session, @session.SessionHeader, mode~ : String, label~ : String) -> Unit raise @session.SessionError
-
-pub let external_subagent_catalog_version : Int
+pub fn establish_catalog_child(@session.Session, @session.SessionHeader, mode~ : String, label~ : String, name~ : String) -> Unit raise @session.SessionError
 
 pub fn fold_subagent_descriptor(Array[@session.SessionEvent]) -> Result[SubagentDescriptorData?, String]
 
 pub fn[V] fork_provider(name? : String) -> SubagentProvider[V]
+
+pub let root_agent_name : String
 
 pub fn[V] spawn_provider(name? : String) -> SubagentProvider[V]
 
@@ -43,6 +43,10 @@ pub fn subagent_catalog_projection() -> @session_projection.ProjectionDefinition
 pub let subagent_catalog_version : Int
 
 pub let subagent_descriptor_version : Int
+
+pub let subagent_error_codes : Array[String]
+
+pub fn subagent_error_info(Error) -> (String, String)?
 
 pub fn subagent_run_id(String) -> @util.Branded[SubagentRunIdTag]
 
@@ -54,10 +58,14 @@ pub(all) suberror SubagentError {
   DuplicateProvider(String)
   UnsupportedCapability(String, String)
   DepthExceeded(String)
+  InvalidMaxDepth(String)
+  InvalidAgentName(String)
+  DuplicateAgentName(String)
   Unauthorized
   CreationFailed(String)
   Session(String)
 }
+pub fn SubagentError::code(Self) -> String?
 pub fn SubagentError::message(Self) -> String
 pub impl Show for SubagentError
 
@@ -78,6 +86,7 @@ pub(all) struct OneShotDescriptor {
 
 pub(all) struct SubagentActivation {
   child_id : @util.Branded[@session.SessionIdTag]
+  name : String
   run_id : @util.Branded[SubagentRunIdTag]
 }
 
@@ -93,7 +102,13 @@ pub(all) struct SubagentCatalogEntry {
   created_at : Int64
   mode : String
   label : String?
+  name : String?
 } derive(Eq, @debug.Debug)
+
+pub(all) enum SubagentDescendantRow {
+  Child(SubagentCatalogEntry, @util.Branded[@session.SessionIdTag], Int, String?)
+  Diagnostic(@util.Branded[@session.SessionIdTag], @util.Branded[@session.SessionIdTag], Int, String?, String)
+}
 
 pub(all) enum SubagentDescriptorData {
   OneShot(String, OneShotDescriptor)
@@ -120,10 +135,12 @@ pub struct SubagentRuntime[V] {
 pub fn[V] SubagentRuntime::get_provider(Self[V], String) -> SubagentProvider[V]?
 pub fn[V] SubagentRuntime::list(Self[V]) -> Array[String]
 pub fn[V] SubagentRuntime::list_children(Self[V], @session.Session) -> Result[Array[SubagentCatalogEntry], String]
+pub fn[V] SubagentRuntime::list_descendants(Self[V], @session.Session) -> Result[Array[SubagentDescendantRow], String]
 pub fn[V] SubagentRuntime::new(@cordis.Context[V], sessions~ : @session.SessionStore, agents~ : @agent.AgentRegistry[V], projections~ : @session_projection.SessionProjectionRegistry[V]) -> Result[Self[V], String]
 pub fn[V] SubagentRuntime::on_lifecycle(Self[V], (String, @util.Branded[SubagentRunIdTag], @util.Branded[@session.SessionIdTag], Bool) -> Unit raise) -> () -> Bool
 pub fn[V] SubagentRuntime::register_provider(Self[V], SubagentProvider[V]) -> Result[() -> Unit, SubagentError]
 pub fn[V] SubagentRuntime::register_service(Self[V], (Self[V]) -> V) -> Result[() -> Unit, @cordis.RegistryError]
+pub fn[V] SubagentRuntime::root_of(Self[V], @agent.Agent[V]) -> @agent.Agent[V]
 pub fn[V] SubagentRuntime::set_warning_sink(Self[V], (String) -> Unit) -> Unit
 pub fn[V] SubagentRuntime::start_activation(Self[V], String, String, SubagentStartRequest[V]) -> SubagentActivation raise SubagentError
 
@@ -131,6 +148,7 @@ pub(all) struct SubagentStartRequest[V] {
   parent : @agent.Agent[V]
   prompt : Array[@llm.ContentBlock]
   label : String?
+  name : String?
   child_id : @util.Branded[@session.SessionIdTag]?
   max_depth : Int?
 }

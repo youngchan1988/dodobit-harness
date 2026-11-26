@@ -3,6 +3,7 @@ import {
   "username/dodobit-harness/agent",
   "username/dodobit-harness/llm",
   "username/dodobit-harness/scope",
+  "username/dodobit-harness/session",
   "username/dodobit-harness/subagent",
   "username/dodobit-harness/tools",
   "username/dodobit-harness/util",

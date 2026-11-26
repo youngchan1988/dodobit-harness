@@ -2,11 +2,12 @@
 //
 // Ported from deepseek-harness
 // `packages/subagent/subagent/src/descriptor.ts` (269 lines) and
-// `src/catalog.ts` (164 lines): the descriptor version at `:48`, the
+// `src/catalog.ts` (201 lines): the descriptor version at `:48`, the
 // one-shot and continuable payloads at `:61-94`, the snapshot at
-// `:230-249`, the fold at `:263-269`, the catalog event at `catalog.ts:28-36`,
-// and the catalog projection at `:115-125` with `establishCatalogChild`
-// at `:133-145`.
+// `:230-249`, the fold at `:263-269`, the catalog event at `catalog.ts:28-45`,
+// the projection at `:77-110`, and `establishCatalogChild` at `:145-167`.
+// Catalog payload version 3 and its name/label/mode validation landed in
+// 0.2.2-alpha.2 (`ff563d07e0`, `a4c933ad1f`, `4618fddfb5`).
 //
 // # Deviations from the TS source, all deliberate
 //
@@ -19,6 +20,24 @@
 // one growing catalog across bounded events for the wire; the port's
 // projection state is the entry array itself, in event order, with the
 // inherited-prefix floor kept.
+//
+// **The catalog state and view schemas are hand-written decoders.** TS
+// builds them from zod (`catalog.ts:62-110`); the port walks the same
+// closed key sets, versions, modes, labels, and name grammar by hand. They
+// keep the restoration contract — a checkpoint holding an invalid own fact
+// rejects — while the `wire.view` stays total, dropping payloads it cannot
+// decode (chain theme 7).
+//
+// **External execution emission is absent.** `establishExternalCatalogChild`
+// (`catalog.ts:170-180`) records an out-of-process child without a local
+// Session; the port has no external provider, so
+// `external_subagent_catalog_version` was retired with it. Historical v2
+// facts still fold and present.
+//
+// **Sibling-name uniqueness among durable facts is not re-checked here.**
+// TS's native v4 admission rejects a repeated sibling name in own catalog
+// facts (`validation.ts:128`); the port's `session_format/v4_admission.mbt`
+// carries that check, so this projection validates each fact's shape only.
 
 ///|
 /// The durable descriptor event type.
@@ -37,14 +56,10 @@ pub let catalog_event : String = "subagent/catalog"
 pub let subagent_descriptor_version : Int = 3
 
 ///|
-/// The catalog payload version emitted by local child creation.
-/// Source: `catalog.ts:21`.
-pub let subagent_catalog_version : Int = 0
-
-///|
-/// The catalog payload version for external executions.
-/// Source: `catalog.ts:148`.
-pub let external_subagent_catalog_version : Int = 2
+/// The catalog payload version emitted by local child creation: v3 adds each
+/// child's name, unique among its siblings.
+/// Source: `catalog.ts:24`.
+pub let subagent_catalog_version : Int = 3
 
 ///|
 /// A session-backed subagent that cannot be cold-resumed after its run.
@@ -279,6 +294,9 @@ pub(all) struct SubagentCatalogEntry {
   mode : String
   /// The creation label.
   label : String?
+  /// The child's name, unique among its siblings; absent on historical
+  /// entries. Source: `projection-types.ts:22-35`.
+  name : String?
 } derive(Eq, @debug.Debug)
 
 ///|
@@ -292,7 +310,7 @@ pub let catalog_projection_key : String = "subagentCatalog"
 pub fn subagent_catalog_projection() -> @session_projection.ProjectionDefinition {
   @session_projection.ProjectionDefinition::new(
     catalog_projection_key,
-    fn(_state) { Ok(()) },
+    catalog_state_schema,
     fn(_header, inherited) {
       Json::object({
         "inherited": Json::number(inherited.value.to_double()),
@@ -318,7 +336,7 @@ pub fn subagent_catalog_projection() -> @session_projection.ProjectionDefinition
         _ => state
       }
     },
-    wire=@session_projection.ProjectionWire::new(fn(_view) { Ok(()) }, fn(
+    wire=@session_projection.ProjectionWire::new(catalog_view_schema, fn(
       state,
     ) {
       let (_, payloads) = catalog_state_payloads(state)
@@ -378,6 +396,10 @@ fn catalog_entry_json(entry : SubagentCatalogEntry) -> Json {
     Some(label) => fields["label"] = Json::string(label)
     None => ()
   }
+  match entry.name {
+    Some(name) => fields["name"] = Json::string(name)
+    None => ()
+  }
   Json::object(fields)
 }
 
@@ -402,20 +424,44 @@ fn catalog_entry_of(payload : Json) -> SubagentCatalogEntry? {
         Some(String(label)) => Some(label)
         _ => None
       }
-      Some({ id, created_at, mode, label, })
+      let name = match fields.get("name") {
+        Some(String(name)) =>
+          if is_agent_name(name) {
+            Some(name)
+          } else {
+            return None
+          }
+        _ => None
+      }
+      Some({ id, created_at, mode, label, name, })
     }
     _ => None
   }
 }
 
 ///|
+/// Collect the names recorded in one parent's catalog.
+/// Source: `catalog.ts:196-205` `catalogNames` (a `Set` becomes a key map).
+fn catalog_names(entries : Array[SubagentCatalogEntry]) -> Map[String, Bool] {
+  let names : Map[String, Bool] = Map([])
+  for entry in entries {
+    match entry.name {
+      Some(name) => names[name] = true
+      None => ()
+    }
+  }
+  names
+}
+
+///|
 /// Append a complete direct-child discovery fact to its parent session.
-/// Source: `catalog.ts:133-145` `establishCatalogChild`.
+/// Source: `catalog.ts:152-167` `establishCatalogChild`.
 pub fn establish_catalog_child(
   parent : @session.Session,
   child : @session.SessionHeader,
   mode~ : String,
   label~ : String,
+  name~ : String,
 ) -> Unit raise @session.SessionError {
   let _ = parent.append(
     @session.Extension(
@@ -426,7 +472,206 @@ pub fn establish_catalog_child(
         "childCreatedAt": Json::number(child.created_at.to_double()),
         "mode": Json::string(mode),
         "label": Json::string(label),
+        "name": Json::string(name),
       }),
     ),
   )
+}
+
+///|
+/// Validate the folded catalog state: the inherited floor, plus every own fact
+/// against its version's closed schema. Source: `catalog.ts:62-110` the zod
+/// `stateSchema`, which rejects a checkpoint carrying an invalid own fact.
+fn catalog_state_schema(state : Json) -> Result[Unit, String] {
+  let fields = match state {
+    Object(fields) => fields
+    _ => return Err("catalog state must be an object")
+  }
+  match fields.get("inherited") {
+    Some(value) =>
+      match catalog_nonnegative_integer(value, "catalog state inherited") {
+        Ok(_) => ()
+        Err(message) => return Err(message)
+      }
+    None => return Err("catalog state inherited must be a number")
+  }
+  match fields.get("entries") {
+    Some(Array(payloads)) =>
+      for payload in payloads {
+        match catalog_payload_error(payload) {
+          Ok(_) => ()
+          Err(message) => return Err(message)
+        }
+      }
+    Some(_) => return Err("catalog state entries must be an array")
+    None => return Err("catalog state entries must be an array")
+  }
+  Ok(())
+}
+
+///|
+/// Validate the emitted catalog view: one row per own fact.
+/// Source: `catalog.ts:84-108` the zod `viewSchema`.
+fn catalog_view_schema(view : Json) -> Result[Unit, String] {
+  match view {
+    Array(entries) =>
+      for entry in entries {
+        match catalog_entry_error(entry) {
+          Ok(_) => ()
+          Err(message) => return Err(message)
+        }
+      }
+    _ => return Err("catalog view must be an array")
+  }
+  Ok(())
+}
+
+///|
+/// Validate one catalog event payload. Source: `catalog.ts:62-95`.
+fn catalog_payload_error(payload : Json) -> Result[Unit, String] {
+  let fields = match payload {
+    Object(fields) => fields
+    _ => return Err("catalog fact must be an object")
+  }
+  let version = match fields.get("version") {
+    Some(value) =>
+      match catalog_nonnegative_integer(value, "catalog fact version") {
+        Ok(version) => version
+        Err(message) => return Err(message)
+      }
+    None => return Err("catalog fact version must be a number")
+  }
+  match fields.get("childId") {
+    Some(String(_)) => ()
+    _ => return Err("catalog fact childId must be a string")
+  }
+  match fields.get("childCreatedAt") {
+    Some(value) =>
+      match catalog_nonnegative_integer(value, "catalog fact childCreatedAt") {
+        Ok(_) => ()
+        Err(message) => return Err(message)
+      }
+    None => return Err("catalog fact childCreatedAt must be a number")
+  }
+  let mode = match fields.get("mode") {
+    Some(String(mode)) => mode
+    _ => return Err("catalog fact mode must be a string")
+  }
+  let mode_ok = match version {
+    0 => mode == "one-shot" || mode == "continuable"
+    1 => mode == "one-shot" || mode == "continuable" || mode == "unknown"
+    2 => mode == "external"
+    3 => mode == "continuable" || mode == "external"
+    _ =>
+      return Err(
+        "catalog fact version " + version.to_string() + " is unsupported",
+      )
+  }
+  if !mode_ok {
+    return Err(
+      "catalog fact mode \"" +
+      mode +
+      "\" is not supported at version " +
+      version.to_string(),
+    )
+  }
+  match fields.get("label") {
+    Some(String(_)) => ()
+    Some(_) => return Err("catalog fact label must be a string")
+    None =>
+      if mode == "continuable" {
+        return Err("catalog fact label must be a string")
+      }
+  }
+  let allowed = ["version", "childId", "childCreatedAt", "mode", "label"]
+  if version == 3 {
+    allowed.push("name")
+    let name = match fields.get("name") {
+      Some(String(name)) => name
+      _ => return Err("catalog fact name must be a string")
+    }
+    if !is_agent_name(name) {
+      return Err("catalog fact name is not a valid agent name")
+    }
+  }
+  for key in fields.keys() {
+    if !allowed.contains(key) {
+      return Err("catalog fact field \"" + key + "\" is not allowed")
+    }
+  }
+  Ok(())
+}
+
+///|
+/// Validate one emitted catalog view row. Source: `catalog.ts:84-108`.
+fn catalog_entry_error(entry : Json) -> Result[Unit, String] {
+  let fields = match entry {
+    Object(fields) => fields
+    _ => return Err("catalog entry must be an object")
+  }
+  match fields.get("id") {
+    Some(String(_)) => ()
+    _ => return Err("catalog entry id must be a string")
+  }
+  match fields.get("createdAt") {
+    Some(value) =>
+      match catalog_nonnegative_integer(value, "catalog entry createdAt") {
+        Ok(_) => ()
+        Err(message) => return Err(message)
+      }
+    None => return Err("catalog entry createdAt must be a number")
+  }
+  let mode = match fields.get("mode") {
+    Some(String(mode)) => mode
+    _ => return Err("catalog entry mode must be a string")
+  }
+  if mode != "one-shot" &&
+    mode != "continuable" &&
+    mode != "external" &&
+    mode != "unknown" {
+    return Err("catalog entry mode \"" + mode + "\" is unsupported")
+  }
+  match fields.get("label") {
+    Some(String(_)) => ()
+    Some(_) => return Err("catalog entry label must be a string")
+    None =>
+      if mode == "continuable" {
+        return Err("catalog entry label must be a string")
+      }
+  }
+  let allowed = ["id", "createdAt", "mode", "label"]
+  if mode == "continuable" || mode == "external" {
+    allowed.push("name")
+    match fields.get("name") {
+      Some(String(name)) =>
+        if !is_agent_name(name) {
+          return Err("catalog entry name is not a valid agent name")
+        }
+      Some(_) => return Err("catalog entry name must be a string")
+      None => ()
+    }
+  }
+  for key in fields.keys() {
+    if !allowed.contains(key) {
+      return Err("catalog entry field \"" + key + "\" is not allowed")
+    }
+  }
+  Ok(())
+}
+
+///|
+/// Read a non-negative integral JSON number.
+fn catalog_nonnegative_integer(
+  value : Json,
+  subject : String,
+) -> Result[Int, String] {
+  match value {
+    Number(number, ..) =>
+      if number < 0.0 || number != number.floor() {
+        Err(subject + " must be a non-negative integer")
+      } else {
+        Ok(number.to_int())
+      }
+    _ => Err(subject + " must be a number")
+  }
 }

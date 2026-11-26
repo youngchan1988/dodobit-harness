@@ -23,6 +23,17 @@
 // **`cwd` is not forwarded.** The child session inherits the parent's
 // header directory; a working-directory change belongs to the child's own
 // first request through the working-directory service.
+//
+// **Coded failures cross the tool boundary as `HarnessError`.** Upstream
+// attaches the `SubagentError` code to the tool result (`aa90f0be56`); the
+// port re-expresses the same code through the tool-result vocabulary's
+// `HarnessError` because MoonBit has no error subclassing, as the skill and
+// jobs tools do. The message is unchanged, and uncoded failures pass through.
+//
+// **The receipt stays the child id.** Upstream now returns the admitted name
+// (`{kind: 'activation', name}`) because `send_message` resolves names; the
+// port has no name resolution, so the durable child id remains the receipt
+// and the name rides the activation and catalog instead.
 
 ///|
 /// The default tool name. Source: `index.ts:88` the schema default.
@@ -43,6 +54,19 @@ pub fn provider_wording(inherits_conversation : Bool) -> (String, String) {
       "Delegate a self-contained task to a subagent (a separate agent that works in its own context) to offload focused, independent work — research, a scoped implementation, an analysis — so it does not consume this conversation's context. The subagent returns its result, not its intermediate steps.",
       "The complete, self-contained task for the subagent. It does not share this conversation's context, so include everything it needs.",
     )
+  }
+}
+
+///|
+/// Re-express one raised `SubagentError` as the tool result's `HarnessError`,
+/// keeping its code; other failures pass through unchanged.
+fn[T] with_subagent_error(action : () -> T raise Error) -> T raise Error {
+  action() catch {
+    error =>
+      match @subagent.subagent_error_info(error) {
+        Some((message, code)) => raise @llm.harness_error(message, code)
+        None => raise error
+      }
   }
 }
 
@@ -72,6 +96,12 @@ pub fn[V] subagent_tool(
         "required": Json::boolean(true),
         "description": Json::string(
           "A short (3-5 word) description of the delegated task, for display.",
+        ),
+      }),
+      "name": Json::object({
+        "type": Json::string("string"),
+        "description": Json::string(
+          "Optional short name for the subagent, unique among the subagents you create: lower-case letters, digits, and hyphens, starting with a letter, at most 32 characters; lead is reserved for the root agent. Omitted names default to agent-1, agent-2, and so on.",
         ),
       }),
       "prompt": Json::object({
@@ -111,7 +141,7 @@ pub fn[V] subagent_tool(
       },
       presentation_meta: None,
     },
-    is_concurrency_safe: None,
+    is_concurrency_safe: Some(fn(_arguments) { true }),
     present_call: None,
     present_result: None,
     timeout_ms: None,
@@ -126,6 +156,15 @@ pub fn[V] subagent_tool(
             _ => raise Failure("description is required")
           }
         _ => raise Failure("description is required")
+      }
+      let name = match arguments {
+        Object(fields) =>
+          match fields.get("name") {
+            None => None
+            Some(String(name)) => Some(name)
+            Some(_) => raise @tools.ToolArgsError(["name must be a string"])
+          }
+        _ => None
       }
       let prompt = match arguments {
         Object(fields) =>
@@ -142,12 +181,15 @@ pub fn[V] subagent_tool(
             "subagent delegation requires the exact live calling agent",
           )
       }
-      let activation = runtime.start_activation(provider_name, description, {
-        parent,
-        prompt: [@llm.Text({ text: prompt, })],
-        label: Some(description),
-        child_id: None,
-        max_depth: Some(1),
+      let activation = with_subagent_error(fn() raise Error {
+        runtime.start_activation(provider_name, description, {
+          parent,
+          prompt: [@llm.Text({ text: prompt, })],
+          label: Some(description),
+          name,
+          child_id: None,
+          max_depth: Some(1),
+        })
       })
       Json::object({ "child_id": Json::string(activation.child_id.value) })
     },

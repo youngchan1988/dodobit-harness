@@ -741,3 +741,87 @@ deprecated-syntax 告警）。聚焦 `moon test --target wasm-gc`：`-p jobs` 14
 `preset`、`telemetry` 接口无变化。全量 `moon info` 仍被 `abi/host.mbt` 的 27 个 wasm FFI stub 阻断（既有
 问题），故按包重生成。`moon fmt` 仅作用于本阶段文件；`abi/*` 的整包重排为基线未格式化差异，已回退，
 `git diff --check` 通过。
+
+## 阶段 9 交付（2026-11-26）
+
+**上游来源**：`ff563d07e0`（子代理在创建者 catalog 中命名：catalog v3、`names.ts`、兄弟名预留、
+`list_agents` 整棵树展示）、`a4c933ad1f`（名称准入收紧：`lead` 保留、`isAgentName` 词法、
+未匹配路径失败、诊断行说明）、`4618fddfb5`（v6 检查点保留无名历史事实）、`d2d79aae65`
+（`SubagentError` 封闭码表）、`aa90f0be56`（委托工具把码带到工具结果）。同区间其余提交为
+Team/消息面（`sendMessage`/`resolveName`/`wait_agent`/`interrupt_agent`、树内广播）、
+激活管理器重写（`manager.ts`、`activation.ts`、容量/结算/排空）、模型与 preset 选择、
+`archive-admission`、`structured.ts`、README/i18n/快照，无可同步到现有同步面的行为。
+
+**采纳的语义**：
+
+1. catalog v3：`subagent_catalog_version` 升到 3，`establish_catalog_child` 增加 `name~` 并写入
+   `name`；`SubagentCatalogEntry` 增加 `name : String?`；新增 `catalog_names`（名称集合 → 键表）。
+   `state_version` 保持 6：旧检查点中的 v0–v2 无名事实照旧折叠，命名只来自新增的 v3 后缀。
+   外部执行没有生产者，`external_subagent_catalog_version` 随 `establishExternalCatalogChild`
+   一并删除；历史 v2/external 事实仍可折叠与展示。
+2. catalog 校验：投影的 `state_schema` 与 `wire.view_schema` 改为手写封闭解码（版本 0–3、
+   mode 组合、continuable 必带 label、v3 必带合法 name、未知键拒绝、时间非负整数）。带非法自有
+   事实的检查点在 `restore` 时以 `state rejected` 拒绝；wire 仍逐条丢弃无法解码的载荷。
+   日志级“重复兄弟名”准入由已移植的 `session_format/v4_admission.mbt` 承担，本包不重复。
+3. 命名：新增 `subagent/names.mbt`，`root_agent_name`=`lead`、`^[a-z][a-z0-9-]{0,31}$` 且排除
+   `lead`、`join_agent_path` 与兄弟名预留；`is_agent_name` 保持包内（与上游入口只导出
+   `ROOT_AGENT_NAME` 一致）。`agentAddress`/`parentAgentPath` 属 manager 的 `namesOf`/发信面，
+   端口无消费者，省略。
+4. 兄弟名准入：创建前以父 catalog 已提交名称 + 在途预留判重；请求名非法 →
+   `INVALID_AGENT_NAME`，重复 → `DUPLICATE_AGENT_NAME`（文案与上游一致，含 JSON 引号）；省略时取
+   首个空闲 `agent-N`；预留只在实际准入后登记，失败路径释放，故失败后同名可重试。
+5. 深度预算：子深度 = 父 header `delegation_depth` + 1；`maxDepth` 存在且子深度超过时抛
+   `DEPTH_EXCEEDED`（`subagent depth N exceeds maxDepth M`）。非法 `maxDepth` 仍按上游
+   `TypeError` 语义处理为无码 `InvalidMaxDepth`；`INVALID_DEPTH`（`AgentOptions.subagentDepth`）
+   在端口无字段、无生产者。
+6. `SubagentError` 封闭码：新增 `code()`、`subagent_error_codes`（上游 35 码全表）与
+   `subagent_error_info`；`CreationFailed`/`Session`/`InvalidMaxDepth` 对应上游普通 `Error`/
+   `TypeError`，答 `None`。
+7. 委托工具错误映射：`subagent` 工具把带码 `SubagentError` 重述为工具结果词汇的
+   `HarnessError`（同名码、同文案），无码失败原样透传；新增可选 `name` 参数；声明
+   `isConcurrencySafe`。回执仍是 `child_id`（端口无 `send_message` 名称解析）。
+8. 树发现：`SubagentRuntime::root_of` 由 header 谱系推导 live 根；`list_descendants` 按父
+   catalog 稳定先序展开，产出 `Child`/`Diagnostic` 行（`parentId`、`depth`、`path`）。external
+   为叶子；未知模式在有可读会话时记 `unsupported`；会话已释放或投影读取失败记 `unavailable`；
+   visited 集合防环。
+9. `list_agents`：改为整棵树展示——`lead` 根行 + 可继续后代（one-shot/external 省略），名称为
+   根路径或 id，附带 label 描述与 `running/inactive/corrupt/unsupported/unavailable` 状态；
+   移除 `scope` 参数、声明并发安全。每行保留 durable id（端口无按名寻址）。
+
+**未采纳的上游用例及原因**：
+
+- Team/异步面：`send_message`、`resolveName`、`namesOf`、`wait_agent`、`interrupt_agent`、
+  树内广播、任务板、Typert Remote、容量 `capacityOf`、drain/激活关闭与结算
+  （`6e1eebe215` 工厂卸载结算、`d72d80bea7` 共享并发上限）：端口无驻留/执行/收件箱，
+  `DRAINING`/`ACTIVATION_*`/`INPUT_CLOSED`/`NOT_*`/`CONTINUATION_*`/`PERSISTENCE_UNAVAILABLE`/
+  `CANCELLED` 等码无生产者。
+- 模型/preset 选择（`714e2f2fef` 等）：工具面没有 `provider`/`model`/`reasoning_effort`/
+  `agent_preset` 参数，端口不装载 preset 组合；`PRESET_*`/`MODEL_*`/`LLM_PROVIDER_NOT_FOUND`
+  无生产者。
+- `archive-admission`：`workspace/session-activity`、`workspace/session-stop` 与归档祖先的
+  pre-step 拒绝依赖未移植的 workspace registry；`a71975faf6` 系列同前。
+- `structured.ts` 的 `STRUCTURED_OUTPUT_PENDING_INPUT`：端口无结构化输出运行时。
+- 外进程 provider（`INVALID_CWD`/`WORKING_DIRECTORY_UNAVAILABLE`）与 `DUPLICATE_CHILD`：
+  端口只有本地 provider，child id 冲突由 Session store 拒绝并归 `CreationFailed`。
+- `SESSION_QUERY_*`/`SUBAGENT_CONTROL_*` 与 `corrupt` 分支：端口直接读 live Session 与投影，
+  没有 session-query 服务，分支读取失败统一为 `unavailable`。
+- 人类署名的委托上下文（`8ca5019928`/`765d0de6fa`）：端口无子代理收件箱与消息源标签。
+- 上游回执 `{kind:'activation', name}` 与“自动送达完成通知”的措辞：端口保留 `child_id`
+  回执，不承诺未移植的投递面。
+
+**验收**：`moon check --target wasm-gc` 0 错误、732 警告（与基线相同：删除两个无消费者的名称
+辅助函数、`SubagentDescendantRow` 不派生 `Eq`/`Debug`、显式 `raise` 标注，抵平新增的 doc 与
+重排告警）。聚焦 `moon test --target wasm-gc -p subagent` 11/11（阶段 8 后 5；净增 6：命名
+catalog 1、兄弟名准入 1、深度上限 1、错误码 1、树发现 1、检查点校验 1，工具用例替换为树展示
+并扩展）；`tool-subagent` 与 `tool-subagent-control` 无独立测试目标（`moon test` 报
+`no test entry found`、退出 0），两者的工具行为在 `subagent/subagent_test.mbt` 覆盖（沿用
+阶段 8 的 `tool-skill` 归属）。全量 `moon test --target wasm-gc` 1,692/1,692。按包路径重新生成
+接口：`subagent` 新增 `root_agent_name`、`subagent_error_codes`、`subagent_error_info`、
+`SubagentError::code` 与 `InvalidMaxDepth`/`InvalidAgentName`/`DuplicateAgentName` 臂、
+`SubagentActivation.name`、`SubagentCatalogEntry.name`、`SubagentDescendantRow`、
+`SubagentRuntime::root_of`/`list_descendants`、`SubagentStartRequest.name`、`establish_catalog_child`
+的 `name~`，删除 `external_subagent_catalog_version`；`tool-subagent`、`tool-subagent-control`
+接口无变化（工具 schema 属运行期值）。全量 `moon info` 仍被 `abi/host.mbt` 的 27 个 wasm FFI
+stub 阻断（既有问题），故按包重生成。`moon fmt` 只作用于本阶段文件，`abi/*`、`agent-loop/agent.mbt`、
+`agent/model_selection.mbt`、`session/session_test.mbt` 的基线未格式化重排已回退；`git diff --check`
+通过。`docs/porting-deviations.zh-CN.md` 的 subagent 行按本阶段事实更新。
