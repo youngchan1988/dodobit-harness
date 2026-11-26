@@ -598,6 +598,46 @@ test "an ask decision with no reason degrades to deny with a default message (to
   assert_eq(result_texts(result), [
     "Error: tool \"echo\" requires approval (not yet supported)",
   ])
+  assert_true(
+    has_error_info(result, @tools.APPROVAL_ERROR_NAME, "APPROVAL_UNAVAILABLE"),
+  )
+}
+
+///|
+test "records ToolContextUnavailableError thrown by a tool body (tools.spec.ts:796)" {
+  let (ctx, runtime) = mount()
+  ignore(ctx)
+  let definition = @tools.define_tool({
+    defer_loading: false,
+    project_content: None,
+    name: "needs-agent",
+    description: "needs-agent",
+    parameters: jobj({}),
+    output: text_output(jobj({ "type": jstr("null") })),
+    timeout_ms: None,
+    is_concurrency_safe: None,
+    present_call: None,
+    present_result: None,
+    finalize_content: None,
+    execute: fn(_args, _exec) -> Json raise Error {
+      raise @tools.tool_context_unavailable_error(
+        "needs-agent requires a calling agent",
+      )
+    },
+  })
+  let _ = expect_ok(runtime.register(definition))
+  let result = runtime.execute(
+    execute_input("needs-agent", "needs-agent", jobj({})),
+  )
+  assert_true(result.is_error())
+  assert_eq(result_texts(result), [
+    "Error: needs-agent requires a calling agent",
+  ])
+  assert_true(
+    has_error_info(
+      result, "ToolContextUnavailableError", "TOOL_CONTEXT_UNAVAILABLE",
+    ),
+  )
 }
 
 // ---- ask routing through the approval channel (tools.spec.ts:755-856) ----
@@ -665,6 +705,9 @@ test "denies with the user-rejection reason on rejected (tools.spec.ts:777)" {
   )
   assert_true(result.is_error())
   assert_eq(result_texts(result), ["Error: the user rejected tool \"echo\""])
+  assert_true(
+    has_error_info(result, @tools.APPROVAL_ERROR_NAME, "APPROVAL_REJECTED"),
+  )
   let _ = seen
 }
 
@@ -690,6 +733,9 @@ test "denies with the cancellation reason on cancelled (tools.spec.ts:787)" {
   assert_eq(result_texts(result), [
     "Error: approval for tool \"echo\" was cancelled",
   ])
+  assert_true(
+    has_error_info(result, @tools.APPROVAL_ERROR_NAME, "APPROVAL_CANCELLED"),
+  )
   let _ = seen
 }
 
@@ -715,6 +761,9 @@ test "denies with the no-channel reason when the seam is mounted but nobody answ
   assert_eq(result_texts(result), [
     "Error: tool \"echo\" requires approval, but no approval channel is available",
   ])
+  assert_true(
+    has_error_info(result, @tools.APPROVAL_ERROR_NAME, "APPROVAL_UNAVAILABLE"),
+  )
   let _ = seen
 }
 
@@ -735,6 +784,9 @@ test "denies an agent-less execution without asking — nothing to route or audi
   assert_eq(result_texts(result), [
     "Error: tool \"echo\" requires approval, but the call has no agent to route it through",
   ])
+  assert_true(
+    has_error_info(result, @tools.APPROVAL_ERROR_NAME, "APPROVAL_UNAVAILABLE"),
+  )
   assert_eq(seen.length(), 0)
 }
 
@@ -768,6 +820,33 @@ test "a tools/post-execute block turns the call into an isError with corrective 
   )
   assert_true(result.is_error())
   assert_eq(result_texts(result), ["output rejected: try again"])
+  // A block without an identity records none, exactly as before 0.2.2.
+  match result.error() {
+    Some(failure) => {
+      assert_eq(failure.info, None)
+      assert_eq(failure.message, "output rejected: try again")
+    }
+    None => abort("expected the block to produce a failure")
+  }
+}
+
+///|
+test "records the structured identity of a post-execute block (tools.spec.ts:572)" {
+  let (ctx, runtime) = mount()
+  ignore(ctx)
+  let _ = expect_ok(runtime.register(echo_tool()))
+  let _ = runtime.register_post_execute(fn(_payload, _next) {
+    @tools.post_decision_block(
+      [text("blocked by hook")],
+      info=@tools.tool_error_info(name="HookBlockedError", code="HOOK_BLOCKED"),
+    )
+  })
+  let result = runtime.execute(
+    execute_input("c1", "block-info", jobj({ "text": jstr("hi") })),
+  )
+  assert_true(result.is_error())
+  assert_eq(result_texts(result), ["blocked by hook"])
+  assert_true(has_error_info(result, "HookBlockedError", "HOOK_BLOCKED"))
 }
 
 ///|
@@ -1806,10 +1885,14 @@ test "applies scoped guards after pre-execute and unwinds duplicate registration
   let _ = expect_ok(runtime.register(recording_tool("t", body_calls)))
   let scoped = scope_tools(scope)
   let lift_first = expect_ok(
-    scoped.register_guard(fn(_exec) { Some("terminal policy") }),
+    scoped.register_guard(fn(_exec) {
+      Some(@tools.tool_guard_denial("terminal policy"))
+    }),
   )
   let _ = expect_ok(
-    scoped.register_guard(fn(_exec) { Some("terminal policy") }),
+    scoped.register_guard(fn(_exec) {
+      Some(@tools.tool_guard_denial("terminal policy"))
+    }),
   )
   // A prepended waterfall listener cannot bypass the owner-level guard: the
   // gate runs first, the guard still denies.
@@ -1837,8 +1920,40 @@ test "composes global guards monotonically when one abstains and a later one den
   let body_calls : Array[String] = []
   let _ = expect_ok(runtime.register(recording_tool("t", body_calls)))
   let _ = expect_ok(runtime.register_guard(fn(_exec) { None }))
-  let _ = expect_ok(runtime.register_guard(fn(_exec) { Some("global denial") }))
+  let _ = expect_ok(
+    runtime.register_guard(fn(_exec) {
+      Some(@tools.tool_guard_denial("global denial"))
+    }),
+  )
   assert_eq(run_call(runtime, "t"), "Error: global denial")
+  assert_eq(body_calls.length(), 0)
+}
+
+///|
+test "records the structured identity of a guard denial (scoped.spec.ts:338)" {
+  let (ctx, runtime) = mount()
+  ignore(ctx)
+  let body_calls : Array[String] = []
+  let _ = expect_ok(runtime.register(recording_tool("t", body_calls)))
+  let _ = expect_ok(
+    runtime.register_guard(fn(_exec) {
+      Some(
+        @tools.tool_guard_denial(
+          "outside the shared workspace",
+          info=@tools.tool_error_info(
+            name="ForkDeniedError",
+            code="FORK_PATH_OUTSIDE_WORKSPACE",
+          ),
+        ),
+      )
+    }),
+  )
+  let result = runtime.execute(execute_input("c1", "t", jobj({})))
+  assert_true(result.is_error())
+  assert_eq(result_texts(result), ["Error: outside the shared workspace"])
+  assert_true(
+    has_error_info(result, "ForkDeniedError", "FORK_PATH_OUTSIDE_WORKSPACE"),
+  )
   assert_eq(body_calls.length(), 0)
 }
 
@@ -1854,7 +1969,7 @@ test "live-iterates a guard registered by an earlier guard (scoped.spec.ts:335)"
       if calls.length() == 1 {
         let _ = runtime.register_guard(fn(_exec) {
           calls.push("late")
-          Some("late denial")
+          Some(@tools.tool_guard_denial("late denial"))
         })
       }
       None
@@ -1880,7 +1995,7 @@ test "shares one token and materialized argument value across the pipeline (scop
   let _ = expect_ok(
     scoped.register_guard(fn(exec) {
       if exec.name == "danger" {
-        Some("danger denied")
+        Some(@tools.tool_guard_denial("danger denied"))
       } else {
         None
       }

@@ -55,7 +55,15 @@ test "the error-identity mapping covers HarnessError and every ported suberror (
   )
   assert_eq(
     execution_error_info(ToolArgsError(["bad"])),
-    Some({ name: "ToolArgsError", code: "INVALID_TOOL_ARGS", reason: None, }),
+    Some({ name: "ToolArgsError", code: "INVALID_ARGS", reason: None, }),
+  )
+  assert_eq(
+    execution_error_info(ToolContextUnavailableError("no agent")),
+    Some({
+      name: "ToolContextUnavailableError",
+      code: TOOL_CONTEXT_UNAVAILABLE,
+      reason: None,
+    }),
   )
   assert_eq(
     execution_error_info(JsonSchemaError(["bad"])),
@@ -297,7 +305,7 @@ test "the exported vocabulary builders round-trip through their accessors" {
       assert_eq(value, None)
       assert_eq(contexts.map(fn(entries) { entries.length() }), Some(0))
     }
-    Block(_, _) => abort("expected an accept decision")
+    Block(_, _, _) => abort("expected an accept decision")
   }
   match post_decision_accept() {
     Accept(content, value, contexts) => {
@@ -305,7 +313,7 @@ test "the exported vocabulary builders round-trip through their accessors" {
       assert_eq(value, None)
       assert_eq(contexts, None)
     }
-    Block(_, _) => abort("expected an accept decision")
+    Block(_, _, _) => abort("expected an accept decision")
   }
   match post_decision_accept_value(Json::number(1.0)) {
     Accept(content, value, contexts) => {
@@ -313,11 +321,12 @@ test "the exported vocabulary builders round-trip through their accessors" {
       assert_eq(value, Some(Json::number(1.0)))
       assert_eq(contexts, None)
     }
-    Block(_, _) => abort("expected an accept decision")
+    Block(_, _, _) => abort("expected an accept decision")
   }
   match post_decision_block([], additional_contexts=[]) {
     Accept(_, _, _) => abort("expected a block decision")
-    Block(feedback, contexts) => {
+    Block(feedback, info, contexts) => {
+      assert_eq(info, None)
       assert_eq(feedback.length(), 0)
       assert_eq(contexts.map(fn(entries) { entries.length() }), Some(0))
     }
@@ -548,7 +557,7 @@ test "an unrecognized suberror falls back to its own rendering (index.ts:610)" {
   // The TS fallback is `String(error)`; the port renders the suberror, and
   // gives it no structured identity — `instanceof HarnessError` would say the
   // same in TS, because `CodeRunFailedError` is not ported into that hierarchy.
-  let unlisted : Error = CodeRunFailedError("program died")
+  let unlisted : Error = code_run_failed_error("program died")
   assert_eq(execution_error_message(unlisted), unlisted.to_string())
   assert_eq(execution_error_info(unlisted), None)
 }

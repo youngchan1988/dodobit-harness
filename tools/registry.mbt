@@ -150,6 +150,18 @@
 //   registry, so "the provider that accepted a batch is unloaded before it
 //   settles" cannot arise.
 
+// **0.2.3-alpha.2 sync — tool error contracts (`3f3e9caeae`, `7e180cfd70`,
+// `3d8d0ba95c`, `3368b86e2c`, `09604ac04d`).** The registry half: a guard
+// returns a `ToolGuardDenial` (reason plus optional `ToolErrorInfo`), not a bare
+// reason, and `guard_reason` answers that record; `register_guard`'s contract
+// and the monotonic first-denial-wins chain are unchanged. Planner
+// (`pipeline.ts:211-214`) composes the denial with the pre-execute decision in
+// `execution.mbt`, which now records the identity on the failed result.
+// `ToolGuardDenial` is a struct rather than TS's `string | ToolGuardDenial`
+// union because MoonBit has no structural union; `tool_guard_denial` is the one
+// spelling and `None` remains abstain. The approval codes and
+// `ToolContextUnavailableError` live in `execution.mbt`.
+
 ///|
 /// The `tools` service name a context provides the registry under.
 /// Source: `index.ts:789` — `super(ctx, 'tools')`.
@@ -340,12 +352,34 @@ fn CompiledToolRestriction::admits(
 }
 
 ///|
+/// A guard denial: the model-facing reason and optional structured error
+/// identity recorded on the failed result. Upstream also lets a guard return a
+/// bare string; MoonBit has no structural union, so `reason` + `info` is the
+/// one spelling and `None` is still the abstain arm.
+/// Source: `contracts.ts:411-417` `ToolGuardDenial` (added upstream in 0.2.2).
+pub(all) struct ToolGuardDenial {
+  /// Model-facing reason rendered as the failed call's content.
+  reason : String
+  /// Structured error identity persisted beside the reason.
+  info : ToolErrorInfo?
+} derive(Eq, Debug)
+
+///|
+/// Build one guard denial.
+pub fn tool_guard_denial(
+  reason : String,
+  info? : ToolErrorInfo,
+) -> ToolGuardDenial {
+  { reason, info, }
+}
+
+///|
 /// A monotonic execution guard evaluated after every `tools/pre-execute`
-/// listener and before the tool body. Returning a reason denies the call;
+/// listener and before the tool body. Returning a denial rejects the call;
 /// returning `None` leaves it unchanged. Because guards have no allow result,
 /// listener ordering cannot turn a denial back into permission.
 /// Source: `index.ts:713` `ToolGuard`.
-pub type ToolGuard = (ToolExecution) -> String?
+pub type ToolGuard = (ToolExecution) -> ToolGuardDenial?
 
 ///|
 /// Opaque call identity that permits correlation without exposing mutable
@@ -757,11 +791,14 @@ fn ToolLayer::admits(self : ToolLayer, name : String) -> Bool {
 ///|
 /// First monotonic denial from this layer's live guard registrations.
 /// Source: `index.ts:748-754` `guardReason`.
-fn ToolLayer::guard_reason(self : ToolLayer, exec : ToolExecution) -> String? {
+fn ToolLayer::guard_reason(
+  self : ToolLayer,
+  exec : ToolExecution,
+) -> ToolGuardDenial? {
   let guards = self.guards.values()
   while guards.next() is Some(check) {
     match check(exec) {
-      Some(reason) => return Some(reason)
+      Some(denial) => return Some(denial)
       None => ()
     }
   }
@@ -1689,8 +1726,8 @@ pub fn[V] ToolRuntime::restrict(
 /// the name as close as the grammar allows. The registered value and its
 /// contract are unchanged. A plain-context guard applies globally; one registered through
 /// `agent.ctx` applies only to that agent. Any matching guard may deny by
-/// returning a reason, while no guard can force-allow a call another guard
-/// denied.
+/// returning a `ToolGuardDenial`, while no guard can force-allow a call another
+/// guard denied.
 /// Source: `index.ts:1116-1122` `guard`.
 pub fn[V] ToolRuntime::register_guard(
   self : ToolRuntime[V],
@@ -1714,9 +1751,9 @@ pub fn[V] ToolRuntime::register_guard(
 pub fn[V] ToolRuntime::guard_reason(
   self : ToolRuntime[V],
   exec : ToolExecution,
-) -> String? {
+) -> ToolGuardDenial? {
   match self.layers.global().guard_reason(exec) {
-    Some(reason) => return Some(reason)
+    Some(denial) => return Some(denial)
     None => ()
   }
   let agent = match exec.agent {
@@ -1725,7 +1762,7 @@ pub fn[V] ToolRuntime::guard_reason(
   }
   for layer in self.layers.chain_layers(Some(agent)) {
     match layer.guard_reason(exec) {
-      Some(reason) => return Some(reason)
+      Some(denial) => return Some(denial)
       None => ()
     }
   }
@@ -2125,10 +2162,14 @@ fn[V] ToolRuntime::require_ptc_transport(
         self.state.ptc_transport = Some(transport)
         Ok(transport)
       } catch {
-        // A runtime naming a language absent from the flavor table is exactly
-        // the rejection `resolve_flavor` raises. `view` records it on the view
-        // it returns and `wire_schemas` reports it as the assembly's failure,
-        // which is the boundary TS raises it at.
+        // A runtime whose language the executor cannot present is exactly the
+        // rejection `require_runtime_language` raises. `view` records it on the
+        // view it returns and `wire_schemas` reports it as the assembly's
+        // failure, which is the boundary TS raises it at. The suberror is
+        // matched before the generic chain because `error_chain` knows only
+        // `HarnessError` and `Failure` (the port's suberrors carry no base
+        // payload; see `execution.mbt`'s `execution_error_message`).
+        ToolContextUnavailableError(message) => Err(message)
         error => Err(@llm.error_chain(error))
       }
   }

@@ -49,7 +49,7 @@ test "commits the policy change immediately, cancels the calls it outdates, and 
     assert_eq(call.abort_reason(), Some("sandbox mode changed"))
     "first"
   }
-  let first = calls.run(session, fn() { standing[0] }, observe)
+  let first = calls.run(session, fn() { Some(standing[0]) }, observe)
   assert_eq(first, "first")
   assert_eq(observed, ["live", "live", "aborted"])
   // Settlement takes the call out and drops the emptied Session set.
@@ -57,30 +57,54 @@ test "commits the policy change immediately, cancels the calls it outdates, and 
 
   // The next admission reads the LATEST committed mode, not the one the
   // canceled predecessor stood under.
-  let modes : Array[String] = []
-  let second = calls.run(session, fn() { standing[0] }, (call : @tools.PtcCall) => {
+  let modes : Array[String?] = []
+  let second = calls.run(session, fn() { Some(standing[0]) }, (
+    call : @tools.PtcCall,
+  ) => {
     modes.push(call.mode)
     "second"
   })
   assert_eq(second, "second")
-  assert_eq(modes, ["read-only"])
+  assert_eq(modes, [Some("read-only")])
 
   // And it keeps tracking: a later commit moves what the next call sees.
   standing[0] = "danger-full-access"
   calls.sandbox_mode_changed(session, "danger-full-access")
-  let third = calls.run(session, fn() { standing[0] }, (call : @tools.PtcCall) => {
+  let third = calls.run(session, fn() { Some(standing[0]) }, (
+    call : @tools.PtcCall,
+  ) => {
     modes.push(call.mode)
     "third"
   })
   assert_eq(third, "third")
-  assert_eq(modes, ["read-only", "danger-full-access"])
+  assert_eq(modes, [Some("read-only"), Some("danger-full-access")])
+}
+
+///|
+test "never cancels an unconfined call on a policy change (ptc-calls.ts:22)" {
+  // 0.2.2 (`ffbdd6a670`): a runtime that does not confine programs reports no
+  // standing mode, so a `sandbox/mode` change has nothing to outdate and the
+  // call keeps running.
+  let calls = @tools.PtcCalls::new()
+  let session = "ptc-calls"
+  let observed : Array[String] = []
+  let result = calls.run(session, fn() { None }, (call : @tools.PtcCall) => {
+    assert_eq(call.mode, None)
+    calls.sandbox_mode_changed(session, "read-only")
+    observed.push(if call.is_aborted() { "aborted" } else { "live" })
+    assert_eq(call.abort_reason(), None)
+    "unconfined"
+  })
+  assert_eq(result, "unconfined")
+  assert_eq(observed, ["live"])
+  assert_true(calls.calls.is_empty())
 }
 
 ///|
 test "releases a failed call and admits the next call at the same policy (ptc-calls.spec.ts:44)" {
   let calls = @tools.PtcCalls::new()
   let session = "ptc-calls"
-  let standing = fn() { "workspace-write" }
+  let standing = fn() { Some("workspace-write") }
   let failure = try {
     let _ = calls.run(session, standing, fn(
       call : @tools.PtcCall,
@@ -103,7 +127,7 @@ test "releases a failed call and admits the next call at the same policy (ptc-ca
   // The successor is admitted rather than blocked, and it is a fresh record.
   let succeed = (call : @tools.PtcCall) => {
     assert_false(call.is_aborted())
-    assert_eq(call.mode, "workspace-write")
+    assert_eq(call.mode, Some("workspace-write"))
     "next"
   }
   let successor = calls.run(session, standing, succeed)
@@ -121,10 +145,10 @@ test "aborts live calls on disposal and refuses late admission (ptc-calls.spec.t
     // canceled at once, including this one.
     calls.dispose()
     observed.push(if call.is_aborted() { "aborted" } else { "live" })
-    assert_eq(call.abort_reason(), Some("PTC tool registry disposed"))
+    assert_eq(call.abort_reason(), Some("PTC tool executor disposed"))
     "first"
   }
-  let _ = calls.run(session, fn() { "workspace-write" }, refuse)
+  let _ = calls.run(session, fn() { Some("workspace-write") }, refuse)
   assert_eq(observed, ["aborted"])
   assert_true(calls.calls.is_empty())
   assert_true(calls.is_disposed())
@@ -134,7 +158,7 @@ test "aborts live calls on disposal and refuses late admission (ptc-calls.spec.t
   let mode_reads : Array[String] = []
   let read_mode = fn() {
     mode_reads.push("read")
-    "workspace-write"
+    Some("workspace-write")
   }
   let refusal = try {
     let _ = calls.run(session, read_mode, (_call : @tools.PtcCall) => {
@@ -142,22 +166,26 @@ test "aborts live calls on disposal and refuses late admission (ptc-calls.spec.t
     })
     "accepted"
   } catch {
-    Failure(message) => message
-    _ => abort("expected the call to be refused")
+    @tools.CodeRunFailedError(message, _) => message
+    _ => abort("expected a CodeRunFailedError")
   }
-  assert_eq(refusal, "PTC tool registry disposed")
+  assert_eq(refusal, "PTC tool executor disposed")
   assert_eq(mode_reads, [])
 
-  // And it stays refused for every later call.
-  let second_refusal = try {
+  // And it stays refused for every later call, with the routable code: a
+  // disposed executor is `CODE_RUN_UNAVAILABLE`, not a plain failure
+  // (`ptc-calls.spec.ts:70`).
+  try {
     let _ = calls.run(session, read_mode, (_call : @tools.PtcCall) => {
       "unexpected"
     })
-    "accepted"
+    abort("expected a CodeRunFailedError")
   } catch {
-    Failure(message) => message
-    _ => abort("expected the call to be refused")
+    @tools.CodeRunFailedError(message, code) => {
+      assert_eq(message, "PTC tool executor disposed")
+      assert_eq(code.code(), "CODE_RUN_UNAVAILABLE")
+    }
+    _ => abort("expected a CodeRunFailedError")
   }
-  assert_eq(second_refusal, "PTC tool registry disposed")
   assert_eq(mode_reads, [])
 }

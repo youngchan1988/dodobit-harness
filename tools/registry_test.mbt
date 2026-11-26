@@ -1394,16 +1394,16 @@ test "a refused section registration unwinds the presentation it was part of (pt
 }
 
 ///|
-test "a renderer for a language the run_code flavor table does not know rejects the assembly (ptc.spec.ts:384)" {
+test "a renderer for a language the executor cannot present rejects the assembly (ptc.spec.ts:384)" {
   let (ctx, runtime) = mount(config={
     ..@tools.ToolConfig::new(),
     mode: @tools.ToolPresentationMode::Ptc,
   })
   // The renderer table is open by design — this stage ships no renderers, so a
-  // deployment supplies them — while `run_code`'s flavor table is pinned to
-  // `PtcSdkLanguage`. A language on the first table but not the second is
-  // therefore reachable, and it is the one state where the reserved transport
-  // cannot be built at all.
+  // deployment supplies them — while `requireRuntimeLanguage` admits only
+  // TypeScript. A language on the first table but not the second is therefore
+  // reachable, and it is the one state where the reserved transport cannot be
+  // built at all.
   @tools.register_sdk_renderer("ruby", stub_sdk_renderer)
   runtime.mount_ptc_runtime(Some(runtime_seam("ruby")))
 
@@ -1414,18 +1414,12 @@ test "a renderer for a language the run_code flavor table does not know rejects 
   assert_true(
     result.failure
     .unwrap_or("")
-    .contains(
-      "no run_code schema flavor registered for runtime language \"ruby\"",
-    ),
+    .contains("unsupported PTC runtime language \"ruby\""),
   )
   // The assembly REJECTS. Without the view's failure being reported, `ptc` mode
   // would assemble a prompt whose schema list is empty while `tools:ptc-only`
   // still stated the run_code-only rule — a self-contradicting prompt that no
   // tool can satisfy, reported as success.
   let message = expect_err(prompt_of(ctx).assemble())
-  assert_true(
-    message.contains(
-      "no run_code schema flavor registered for runtime language \"ruby\"",
-    ),
-  )
+  assert_true(message.contains("unsupported PTC runtime language \"ruby\""))
 }

@@ -133,7 +133,7 @@ test "a layer's guard chain is first-denial-wins and cannot re-allow (index.ts:7
   })
   let _ = layer.guards.append(fn(_exec) {
     seen.push("deny")
-    Some("denied by the second guard")
+    Some(tool_guard_denial("denied by the second guard"))
   })
   let _ = layer.guards.append(fn(_exec) {
     seen.push("never reached")
@@ -149,7 +149,10 @@ test "a layer's guard chain is first-denial-wins and cannot re-allow (index.ts:7
     parent: None,
     token: tool_execution_token("t1"),
   }
-  assert_eq(layer.guard_reason(exec), Some("denied by the second guard"))
+  assert_eq(
+    layer.guard_reason(exec),
+    Some(tool_guard_denial("denied by the second guard")),
+  )
   // A later guard never runs once one denied: no guard can turn a denial back
   // into permission.
   assert_eq(seen, ["abstain", "deny"])
@@ -184,9 +187,13 @@ test "the change fan-out stops at the first rejection and dispenses per registra
 ///|
 test "the global layer's own guard runs before any scope layer's (index.ts:1125)" {
   let global = ToolLayer::new(None)
-  let _ = global.guards.append(fn(_exec) { Some("global denial") })
+  let _ = global.guards.append(fn(_exec) {
+    Some(tool_guard_denial("global denial"))
+  })
   let scoped = ToolLayer::new(Some(@scope.ScopeKey::new()))
-  let _ = scoped.guards.append(fn(_exec) { Some("scoped denial") })
+  let _ = scoped.guards.append(fn(_exec) {
+    Some(tool_guard_denial("scoped denial"))
+  })
   let exec : ToolExecution = {
     call_id: @llm.tool_call_id("c1"),
     root_call_id: @llm.tool_call_id("c1"),
@@ -197,8 +204,8 @@ test "the global layer's own guard runs before any scope layer's (index.ts:1125)
     parent: None,
     token: tool_execution_token("t2"),
   }
-  assert_eq(global.guard_reason(exec), Some("global denial"))
-  assert_eq(scoped.guard_reason(exec), Some("scoped denial"))
+  assert_eq(global.guard_reason(exec), Some(tool_guard_denial("global denial")))
+  assert_eq(scoped.guard_reason(exec), Some(tool_guard_denial("scoped denial")))
 }
 
 ///|

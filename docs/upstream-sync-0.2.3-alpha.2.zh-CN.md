@@ -404,3 +404,106 @@ resolveIntercept 重命名、root symbol）、
 `assemble_system_admission`/`assert_distinct_sections`、
 `section_admissions_definition`/`_to_json`/`_from_json`、`SystemPrompt::register_admission`；
 `SectionRegistration` 保持包内私有。`moon fmt` 仅作用于本阶段文件；`git diff --check` 通过。
+
+## 阶段 5 交付（2026-11-26）
+
+**上游来源**：`3f3e9caeae feat(tools): add ToolContextUnavailableError for missing call context`、
+`7e180cfd70 feat(tools): attach ApprovalError codes to approval denials`、
+`3d8d0ba95c feat(tools): let guard denials and post-execute blocks carry error info`、
+`3368b86e2c refactor(tools): keep approval and context codes off the plugin entry`、
+`09604ac04d refactor(tools): tighten cancellation, approval, and job error contracts`、
+`ffbdd6a670 fix(session): retain standard tool cancellation semantics`（mode 部分）、
+`656533bde1 refactor(ptc)!: remove all Python PTC support`、
+`dfc7dbf648`/`30dfcb7fae`（输出截断不中断执行）、
+`793ce790a6 feat(ptc): add scoped REPL execution`、`c6b8146b51`（`PtcProgramFormat` 四值）。
+`fc6afa97fe`/`9b4b278b3e`（抛出的 signal reason / `AbortError` 归类为 `ABORTED`）与
+`efc62d7b06`（未声明参数在配对/批准前拒绝）只采用其可表达部分，见「未采纳」。
+
+**采纳的语义**：
+
+1. 新增 `ToolContextUnavailableError`（`TOOL_CONTEXT_UNAVAILABLE`）：工具体缺少调用 Agent、
+   注入服务或开启的 turn 时的共享失败；`execution_error_info` 记录
+   `{ name: "ToolContextUnavailableError", code: TOOL_CONTEXT_UNAVAILABLE }`，
+   `execution_error_message` 读其 message。`PtcCalls::run` 的 disposed 拒绝同样带该身份
+   （见第 9 条）。
+2. `ApprovalErrorCode` 闭集（`Rejected`/`Cancelled`/`Unavailable`）与 `APPROVAL_ERROR_NAME`：
+   `service_ask` 的四种非授权结果（无 approval 服务、无 agent、用户拒绝、通道取消、通道不可用）
+   全部经 `approval_denial` 生成 `Deny(reason, Some({ name: "ApprovalError", code }))`；
+   模型可见文案逐字不变。
+3. 守卫拒绝升级为 `ToolGuardDenial { reason, info? }`：`ToolGuard` 返回
+   `ToolGuardDenial?`，`ToolLayer::guard_reason` / `ToolRuntime::guard_reason` 返回该记录，
+   `prepare_execution` 把 allow→guards、deny→自身 统一成同一 `{ reason, info }` 对，
+   失败结果同时记录 reason 与 info；首个拒绝者胜出、不能回转为允许的链语义不变。
+   TS 的 `string | ToolGuardDenial` 联合在 MoonBit 无结构联合，统一为 `tool_guard_denial`
+   一种构造，`None` 仍是弃权臂。
+4. `PostToolDecision::Block(feedback, info?, contexts?)`：post-execute 阻断可附带
+   `ToolErrorInfo`，`post_execute_stage` 将其写入 `ToolFailure.info`；未提供时为 `None`。
+5. `execution_error_info` 的 `ToolArgsError` 代码修正为 `INVALID_ARGS`（上游 `errorInfo`
+   读的是 `error.code`，即 `schema.ts:467` 的常量）；此前端口误记为 `INVALID_TOOL_ARGS`。
+6. PTC 仅保留 TypeScript：删除 `PtcSdkLanguage`、`flavor_of`、`run_code_flavors`、
+   `python_flavor`；`require_runtime_language` 对非 `typescript` 运行时报
+   `ToolContextUnavailableError`（`dsh-tools: unsupported PTC runtime language ...`），
+   `resolve_flavor` 只按 `program_format` 选择陈述式 flavor 或 `function-body` flavor。
+7. 共享程序格式文案：两种 TypeScript flavor 统一使用
+   `TYPESCRIPT_OUTPUT_INSTRUCTION`（`Show selected text and images with inspect(...values).`），
+   删除每种格式各自的「Curate the program output.」「Only what you print or return …」以及
+   description 末尾的「Image-bearing subtool results are attached after the run.」。
+8. `PtcProgramFormat` 扩展为 `function-body`/`repl`/`script`/`scoped-repl`；仅
+   `function-body` 选函数体 flavor，其余（含新增两值）都是陈述式 flavor。
+9. `run_code` 输出契约：删除 `result`（TypeScript 运行丢弃完成值），新增
+   `outputTruncated` 布尔与截断提示（`Program completed. Output was truncated; ...`）；
+   随之删除 `JSON_INDENT`/`MAX_JSON_INDENT_CHARS`/`JsonRenderTask`/`render_json_value`/
+   `render_value`（不再有生产者）。
+10. `CodeRunErrorCode`（`CODE_RUN_FAILED`/`CODE_RUN_UNAVAILABLE`）随
+    `CodeRunFailedError` 载荷化；`PtcCalls` 的 disposed 准入 raise
+    `CodeRunFailedError("PTC tool executor disposed", RunUnavailable)`，
+    中止原因文案由 `PTC tool registry disposed` 改为上游的 `PTC tool executor disposed`。
+11. `PtcCall.mode` 变为 `String?`：不约束程序的运行时没有 standing mode，
+    `sandbox_mode_changed` 只取消有 mode 且已变化的调用。
+12. 只读/并发安全元数据：本区间上游 `isConcurrencySafe` 的契约与线投影没有行为变化
+    （只有 `execution-mode.spec.ts`/`activation.spec.ts` 的 brand 重构），端口既有的
+    仅 `true` 才并行、其余 fail-closed exclusive 的分类与「分类器不进 wire schema」
+    保持原样，并用既有用例复核；同步端口一次只调度一个调用，重叠执行本身不可表达。
+
+**未采纳的上游用例及原因**：
+
+- `fc6afa97fe` / `9b4b278b3e`（工具体/`tools/execute` 包装层抛出的 signal reason 或
+  `AbortError` 归类为 `ABORTED` / `ABORTED_BEFORE_DISPATCH`）：判定读
+  `cancellationStates.callerSignal`，端口已整体删除 `AbortSignal` 与取消状态；没有可读的
+  caller signal，也没有 bodyInvoked 事实。`ApprovalErrorCode::Cancelled` 仍保留，
+  它记录的是 approval 通道报告的取消，不是 caller 取消。
+- `efc62d7b06`（run_code 在配对与批准前拒绝 runtime 未声明的 `sandbox_permissions`/
+  `justification`）：拒绝发生在 dispatch bridge 的 `execute` 里，本阶段不移植该 bridge；
+  schema 侧已按运行时能力省略这两个 control，二者一致。
+- PTC 运行时执行器与 dispatch bridge、保留环境的 reset（`PtcCalls.reset` 队列、release
+  失败、notice 顺序、`CodeResetFailedError`/`CODE_RESET_FAILED`）、宿主图像适配
+  （`PtcImage`/`PtcInspectableValue`/`inspect`、`program-images` 替换、有序
+  `PtcOutput` 文本/图像通道）、CUA bridge、`ToolCallLimitExceededError` 与每分钟调用预算、
+  `ts-types.ts` SDK 渲染器：均属宿主运行时或异步执行，端口无对应载体。
+- `renderRunOutput` 的 `PtcOutput[]` 有序文本/图像输入：端口 transport 输出只有
+  `logs: string[]` 文本通道，渲染器按同一顺序拼接日志与提示，图像语义不移植。
+- `3368b86e2c` 的「approval/context 码不进插件入口」：端口没有插件入口/再导出层，
+  码本来就是包内 `pub const`/`pub fn`，无再导出可收紧。
+- `09604ac04d` 的 `JOB_CONTROLLER_UNAVAILABLE` 与 jobs 契约：`jobs` 包属阶段 8。
+- 异步 reset 用例（`ptc-calls.spec.ts` 的 reset 三条）、`execution-signal-types.spec.ts`
+  的缺失 signal 类型断言、cancellation-receipts：对象是 `AbortSignal`/Promise 或未移植的
+  `preserveSuccessOnCancellation`，同步端口不可表达。
+- `Object.freeze`/`toBe`/Zod 规范化断言：与既有偏差一致（值语义、显式校验器），
+  用例改断言可观测结果。
+
+**验收**：`moon check --target wasm-gc` 0 错误、732 警告（与基线相同；删除
+`PtcSdkLanguage` 少 2 条、新增 `ToolGuardDenial` 的 `derive` 加 2 条，逐条核对）。
+聚焦 `moon test --target wasm-gc tools` 276/276；全量 `moon test --target wasm-gc`
+1,657/1,657（阶段 4 后 1,655，本阶段净增 2 条）。
+按包路径重新生成接口（`moon info tools`）：新增 `APPROVAL_ERROR_NAME`、
+`TOOL_CONTEXT_UNAVAILABLE`、`TYPESCRIPT_OUTPUT_INSTRUCTION`、`ApprovalErrorCode`、
+`CodeRunErrorCode`、`ToolGuardDenial`、`ToolContextUnavailableError`、`approval_denial`、
+`require_runtime_language`、`tool_guard_denial`；变更 `code_run_failed_error`（新增可省
+`code`）、`post_decision_block`（新增可省 `info`）、`run_code_flavor`（`output_instruction`
+改为必填第二参数）、`PostToolDecision::Block`、`PtcCall.mode`、`PtcCalls::run`、
+`ToolRuntime::guard_reason`、`PtcProgramFormat`（新增 `Script`/`ScopedRepl`）；
+删除 `PtcSdkLanguage`、`flavor_of`、`run_code_flavors`、`python_flavor`、`render_value`。
+`agent-loop/tool_calls.mbt` 无需调整（不引用守卫、`PostToolDecision::Block` 或
+`CodeRunFailedError`）；其余包接口无变化。全量 `moon info` 仍被 `abi/host.mbt` 的
+27 个 wasm FFI stub 阻断（既有问题），故按包重生成。`moon fmt` 仅作用于本阶段文件；
+`git diff --check` 通过。

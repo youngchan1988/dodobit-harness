@@ -18,6 +18,19 @@
 //
 // # Deviations from the TS source, all deliberate
 //
+// **The 0.2.2 error contracts are ported; only their cancellation arm is
+// not.** `ToolContextUnavailableError` (`contracts.ts:316`), the
+// `ApprovalError` codes (`error-codes.ts`), guard denials carrying
+// `ToolErrorInfo` (`contracts.ts:405-417`), and post-execute blocks carrying
+// one (`contracts.ts:389`) all land here. What does NOT: the two commits that
+// classify a thrown signal reason or `AbortError` as `ABORTED` /
+// `ABORTED_BEFORE_DISPATCH` (`fc6afa97fe`, `9b4b278b3e`) — both read
+// `state.callerSignal`, and `cancellationStates` does not exist without
+// `AbortSignal`. `ApprovalErrorCode::Cancelled` therefore records an approval
+// channel that reported `Cancelled`, which is the one cancellation fact the
+// port's approval seam still carries; there is no caller-cancellation arm to
+// merge into it.
+//
 // **Cancellation is deleted, not ported.** `AbortSignal`, `AbortController`,
 // `fuseToolSignals` (`:1898-1925`), `isAborted` (`:1890`),
 // `toolAbortedResult` (`:1928`), `toolAbortedBeforeDispatchResult` (`:1942`),
@@ -239,6 +252,52 @@ pub(all) enum ApprovalOutcome {
 } derive(Eq, Debug)
 
 ///|
+/// Error name the registry records when approval does not grant a call.
+/// Source: `error-codes.ts:9` `APPROVAL_ERROR_NAME`. `ApprovalError` names a
+/// denial, not a thrown class: no code path raises it.
+pub const APPROVAL_ERROR_NAME : String = "ApprovalError"
+
+///|
+/// One approval code recorded under `APPROVAL_ERROR_NAME`.
+/// Source: `error-codes.ts:21` `ApprovalErrorCode` — the closed union of the
+/// three non-granting outcomes, which TS derives from the constants.
+pub(all) enum ApprovalErrorCode {
+  /// A call the user rejected (`APPROVAL_REJECTED`).
+  Rejected
+  /// An approval request cancelled without a caller cancellation
+  /// (`APPROVAL_CANCELLED`).
+  Cancelled
+  /// A call that needs approval when no approval service, Agent, or channel can
+  /// answer it (`APPROVAL_UNAVAILABLE`).
+  Unavailable
+}
+
+///|
+/// The wire code of one approval denial.
+/// Source: `error-codes.ts:12-18` — the three string constants.
+pub fn ApprovalErrorCode::code(self : ApprovalErrorCode) -> String {
+  match self {
+    Rejected => "APPROVAL_REJECTED"
+    Cancelled => "APPROVAL_CANCELLED"
+    Unavailable => "APPROVAL_UNAVAILABLE"
+  }
+}
+
+///|
+/// One approval denial with its routable identity: the model-facing reason and
+/// the `ApprovalError` code recorded beside it.
+/// Source: `pipeline.ts:713` `approvalDenial`.
+pub fn approval_denial(
+  reason : String,
+  code : ApprovalErrorCode,
+) -> PreToolDecision {
+  Deny(
+    reason,
+    Some({ name: APPROVAL_ERROR_NAME, code: code.code(), reason: None, }),
+  )
+}
+
+///|
 /// One pending approval request.
 /// Source: `index.ts:1714-1720` — the object handed to `approval.request`.
 pub(all) struct ApprovalRequest {
@@ -356,6 +415,62 @@ pub fn ToolNotFoundError::message(self : ToolNotFoundError) -> String {
     ToolNotFoundError(tool_name, None) => "unknown tool \"" + tool_name + "\""
     ToolNotFoundError(tool_name, Some(reachable_from)) =>
       "unknown tool \"" + tool_name + "\": " + reachable_from
+  }
+}
+
+///|
+/// Thrown by a tool body when its composition or call lacks context the tool
+/// requires, such as a calling Agent, an injected service, or an open turn. The
+/// failure is not an argument the model can correct; `message` names the
+/// missing context.
+///
+/// Source: `contracts.ts:316-326` `ToolContextUnavailableError`. The TS class
+/// extends `HarnessError` with `TOOL_CONTEXT_UNAVAILABLE`; MoonBit has no
+/// subclassing, so the port carries the code as an accessor exactly as it does
+/// for `ToolNotFoundError`.
+pub(all) suberror ToolContextUnavailableError {
+  /// The detail naming the tool and the missing context.
+  ToolContextUnavailableError(String)
+}
+
+///|
+/// Stable machine-routable code of one unavailable-context failure.
+/// Source: `error-codes.ts:24` `TOOL_CONTEXT_UNAVAILABLE`.
+pub const TOOL_CONTEXT_UNAVAILABLE : String = "TOOL_CONTEXT_UNAVAILABLE"
+
+///|
+/// Build one unavailable-context failure.
+pub fn tool_context_unavailable_error(
+  message : String,
+) -> ToolContextUnavailableError {
+  ToolContextUnavailableError(message)
+}
+
+///|
+/// The failure's own name, which the TS class sets so a routed failure reads as
+/// `ToolContextUnavailableError` rather than as its base class.
+/// Source: `contracts.ts:323` `this.name = 'ToolContextUnavailableError'`.
+pub fn ToolContextUnavailableError::name(
+  _self : ToolContextUnavailableError,
+) -> String {
+  "ToolContextUnavailableError"
+}
+
+///|
+/// Stable machine-routable code of one unavailable-context failure.
+pub fn ToolContextUnavailableError::code(
+  _self : ToolContextUnavailableError,
+) -> String {
+  TOOL_CONTEXT_UNAVAILABLE
+}
+
+///|
+/// The rendered message of one unavailable-context failure.
+pub fn ToolContextUnavailableError::message(
+  self : ToolContextUnavailableError,
+) -> String {
+  match self {
+    ToolContextUnavailableError(message) => message
   }
 }
 
@@ -733,8 +848,9 @@ pub fn pre_decision_ask(
 pub(all) enum PostToolDecision {
   /// Keep the call successful, optionally replacing its content or value.
   Accept(Array[@llm.ContentBlock]?, Json?, Array[@llm.Message]?)
-  /// Turn the call into an `isError` whose content is the corrective feedback.
-  Block(Array[@llm.ContentBlock], Array[@llm.Message]?)
+  /// Turn the call into an `isError` whose content is the corrective feedback,
+  /// with an optional structured error identity recorded beside it.
+  Block(Array[@llm.ContentBlock], ToolErrorInfo?, Array[@llm.Message]?)
 } derive(Eq, Debug)
 
 ///|
@@ -763,12 +879,16 @@ pub fn post_decision_accept_value(
 }
 
 ///|
-/// A block decision carrying corrective feedback.
+/// A block decision carrying corrective feedback and an optional structured
+/// error identity.
+/// Source: `contracts.ts:389` — the `block` arm's optional `info` (added
+/// upstream in 0.2.2).
 pub fn post_decision_block(
   feedback : Array[@llm.ContentBlock],
+  info? : ToolErrorInfo,
   additional_contexts? : Array[@llm.Message],
 ) -> PostToolDecision {
-  Block(feedback, additional_contexts)
+  Block(feedback, info, additional_contexts)
 }
 
 ///|
@@ -1129,6 +1249,8 @@ fn execution_error_message(error : Error) -> String {
     @llm.HarnessError(message, _, _) => message
     Failure(message) => message
     ToolNotFoundError(_, _) as raised => ToolNotFoundError::message(raised)
+    ToolContextUnavailableError(_) as raised =>
+      ToolContextUnavailableError::message(raised)
     ToolOutputError(_, _) as raised => ToolOutputError::message(raised)
     ToolArgsError(_) as raised => ToolArgsError::message(raised)
     JsonSchemaError(_) as raised => JsonSchemaError::message(raised)
@@ -1139,13 +1261,21 @@ fn execution_error_message(error : Error) -> String {
 ///|
 /// Structured `{ name, code }` for a raised value that carries one.
 /// Source: `index.ts:644` `errorInfo` — `error instanceof HarnessError`, which
-/// in TS also covers the suberrors that extend it. All five are matched here.
+/// in TS also covers the suberrors that extend it. All six are matched here,
+/// each with the code its own accessor answers (`ToolArgsError` records
+/// `INVALID_ARGS`, the constant on `schema.ts:467`).
 fn execution_error_info(error : Error) -> ToolErrorInfo? {
   match error {
     @llm.HarnessError(_, code, _) =>
       Some({ name: "HarnessError", code, reason: None, })
     ToolNotFoundError(_, _) =>
       Some({ name: "ToolNotFoundError", code: "UNKNOWN_TOOL", reason: None, })
+    ToolContextUnavailableError(_) =>
+      Some({
+        name: "ToolContextUnavailableError",
+        code: TOOL_CONTEXT_UNAVAILABLE,
+        reason: None,
+      })
     ToolOutputError(_, _) =>
       Some({
         name: "ToolOutputError",
@@ -1153,7 +1283,7 @@ fn execution_error_info(error : Error) -> ToolErrorInfo? {
         reason: None,
       })
     ToolArgsError(_) =>
-      Some({ name: "ToolArgsError", code: "INVALID_TOOL_ARGS", reason: None, })
+      Some({ name: "ToolArgsError", code: "INVALID_ARGS", reason: None, })
     JsonSchemaError(_) =>
       Some({
         name: "JsonSchemaError",
@@ -1554,28 +1684,27 @@ fn[V] ToolRuntime::prepare_execution(
       Allow => Allow
       Deny(_, _) => gate
     }
-    let denial_reason = match decision {
+    // `pipeline.ts:211-214`: an allow decision defers to the monotonic guards;
+    // a deny decision is itself the denial. Both then read the same
+    // `{ reason, info }` pair.
+    let denial : ToolGuardDenial? = match decision {
       Allow => self.guard_reason(execution)
-      Deny(reason, _) => Some(reason)
+      Deny(reason, info) => Some({ reason, info, })
       // `service_ask` never returns `Ask`; it resolves the ask to allow or
       // deny. Kept total so the arm cannot be reached silently.
-      Ask(_, _) => Some("approval could not be resolved")
+      Ask(_, _) =>
+        Some({ reason: "approval could not be resolved", info: None, })
     }
-    let denial_info = match decision {
-      Deny(_, info) => info
-      Allow => None
-      Ask(_, _) => None
-    }
-    match denial_reason {
+    match denial {
       None => Dispatch(step)
-      Some(reason) =>
+      Some(denial) =>
         Post(
           step,
           materialize_final_result(
             Failed({
               canonical_for: None,
-              content: [@llm.Text({ text: "Error: " + reason, })],
-              error: { message: reason, info: denial_info, },
+              content: [@llm.Text({ text: "Error: " + denial.reason, })],
+              error: { message: denial.reason, info: denial.info, },
               meta: None,
               additional_contexts: None,
             }),
@@ -1597,7 +1726,9 @@ fn[V] ToolRuntime::prepare_execution(
 /// an agent there is no session to audit to and no UI to route to. Otherwise
 /// the outcome maps one-to-one — `allowed-once` proceeds; the three non-grants
 /// deny with distinct reasons so the model can tell a human "no" from an absent
-/// approval channel.
+/// approval channel. Every denial carries `ApprovalError` with
+/// `APPROVAL_REJECTED`, `APPROVAL_CANCELLED`, or `APPROVAL_UNAVAILABLE`
+/// (`pipeline.ts:449-492`).
 fn[V] ToolRuntime::service_ask(
   self : ToolRuntime[V],
   exec : ToolExecution,
@@ -1608,23 +1739,23 @@ fn[V] ToolRuntime::service_ask(
   let channel = match approval {
     Some(approval) => approval
     None =>
-      return Deny(
+      return approval_denial(
         match reason {
           Some(reason) => reason
           None =>
             "tool \"" + exec.name + "\" requires approval (not yet supported)"
         },
-        None,
+        Unavailable,
       )
   }
   let agent = match exec.agent {
     Some(agent) => agent
     None =>
-      return Deny(
+      return approval_denial(
         "tool \"" +
         exec.name +
         "\" requires approval, but the call has no agent to route it through",
-        None,
+        Unavailable,
       )
   }
   let outcome = (channel.request)({
@@ -1636,15 +1767,19 @@ fn[V] ToolRuntime::service_ask(
   })
   match outcome {
     AllowedOnce => Allow
-    Rejected => Deny("the user rejected tool \"" + exec.name + "\"", None)
+    Rejected =>
+      approval_denial("the user rejected tool \"" + exec.name + "\"", Rejected)
     Cancelled =>
-      Deny("approval for tool \"" + exec.name + "\" was cancelled", None)
+      approval_denial(
+        "approval for tool \"" + exec.name + "\" was cancelled",
+        Cancelled,
+      )
     Unavailable =>
-      Deny(
+      approval_denial(
         "tool \"" +
         exec.name +
         "\" requires approval, but no approval channel is available",
-        None,
+        Unavailable,
       )
   }
 }
@@ -1865,7 +2000,7 @@ fn[V] ToolRuntime::post_execute_stage(
       fn() { post_decision_accept() },
     )
     match decision {
-      Block(feedback, contexts) => {
+      Block(feedback, info, contexts) => {
         let message = failure_message_from_content(feedback)
         // TS omits the key entirely when the blocking decision supplied no
         // context (`:1763`), and the `accept` arm below collapses an empty
@@ -1883,7 +2018,7 @@ fn[V] ToolRuntime::post_execute_stage(
         Failed({
           canonical_for: Some(execution.token),
           content: feedback,
-          error: { message, info: None, },
+          error: { message, info, },
           meta: None,
           additional_contexts: contexts,
         })
