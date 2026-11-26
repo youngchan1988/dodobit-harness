@@ -60,6 +60,12 @@ struct HostState {
   mut provider : String
   mut model : String
   mut next_number : Int
+  /// Plugin-contributed tool names (mounted at build, for abi_status).
+  plugin_tools : Array[String]
+  /// Plugin-contributed prompt section entry ids (mounted at build).
+  plugin_prompt_sections : Array[String]
+  /// MCP proxy tool names in qualified form (mounted at build, for abi_status).
+  mcp_tools : Array[String]
 }
 
 ///|
@@ -96,6 +102,8 @@ fn host_build(
   provider : String,
   model : String,
   compaction_threshold : Int,
+  plugins : Json,
+  mcp : Json,
 ) -> HostState raise {
   let ctx : @cordis.Context[HostService] = @cordis.Context::new()
   let prompt = match @system_prompt.SystemPrompt::new(ctx) {
@@ -215,6 +223,9 @@ fn host_build(
     provider,
     model,
     next_number: 1,
+    plugin_tools: Array::new(),
+    plugin_prompt_sections: Array::new(),
+    mcp_tools: Array::new(),
   }
   mount_interaction(state)
   mount_local_tools(state)
@@ -222,6 +233,8 @@ fn host_build(
   mount_skills(state)
   mount_subagent(state)
   mount_ptc(state)
+  mount_plugins(state, plugins)
+  mount_mcp(state, mcp)
   state
 }
 
