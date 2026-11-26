@@ -26,6 +26,23 @@
 // replaces `randomUUID().slice(0, 16)`; the registry guarantees uniqueness
 // the same way (retry on collision), and the port's ids stay predictable.
 //
+// **`JobError` is the closed `JobsError` plus a code accessor.** Upstream
+// added a `JobError extends HarnessError` whose `code` is one of six
+// machine-routable values; the port's `JobsError` already distinguishes the
+// same failures, so `JobsError::code()` answers the upstream code (or
+// `None` for the plain `Error` sites) and `job_error_codes` mirrors the
+// closed table. `JOB_OWNER_REGISTRY_UNAVAILABLE` is declared for wire
+// compatibility but has no producer: the agent registry is a required
+// constructor argument here, so it cannot be missing at runtime. Tool
+// results re-express a coded failure as the port's `HarnessError`, whose
+// name is `HarnessError` rather than `JobError` because MoonBit has no
+// subclassing (see `llm/error.mbt`).
+//
+// **A producer's exit code rides the settlement.** `JobOutcome.exitCode`
+// and `JobView.exitCode` (added upstream in 0.2.3-alpha.2) are ported
+// verbatim: the value is recorded at settlement and projected only while
+// settled.
+//
 // **`{ owners: 'scope' }` subscriptions take the scope key directly.** The
 // TS filter derives the chain from the subscribing context; the port's
 // `subscribe` accepts the scope key the caller already holds.
@@ -177,6 +194,10 @@ pub(all) struct JobView {
   progress : String?
   /// Terminal reason; a recorded kill reason is merged in.
   detail : String?
+  /// Exit code of the process the job ran, once settled, for a producer
+  /// that reports one. A nonzero code on a `completed` job means the
+  /// command reported failure while the job itself finished.
+  exit_code : Int?
   /// Epoch ms when the job was registered.
   started_at : Int64
   /// Epoch ms when the job settled; `None` while live.
@@ -214,6 +235,9 @@ pub(all) struct JobOutcome {
   status : JobStatus
   /// Terminal reason rendered into status lines.
   detail : String?
+  /// Exit code of the process the job ran, for a producer that runs one.
+  /// Source: `types.ts:75` `JobOutcome.exitCode` (added in 0.2.3-alpha.2).
+  exit_code : Int?
   /// Return value for jobs whose result is a value rather than a stream;
   /// handed out once by the model's next read.
   result : String?
@@ -390,6 +414,55 @@ pub(all) suberror JobsError {
   InvalidArgument(String)
   /// The session log rejected a lifecycle record.
   Session(String)
+}
+
+///|
+/// Every `JobsError` code the upstream `JobError` declares.
+/// Source: `jobs/src/error.ts` `JOB_ERROR_CODES` (added in 0.2.3-alpha.2).
+/// `JOB_OWNER_REGISTRY_UNAVAILABLE` has no producer in this port: the agent
+/// registry is a required `LocalJobRegistry::new` argument, so a registry
+/// that resolves owners cannot lack it (see `registry.mbt`).
+pub let job_error_codes : Array[String] = [
+  "JOB_CONTROLLER_UNAVAILABLE", "JOB_NOT_FOUND", "JOB_FOREIGN_SESSION", "JOB_OWNER_NOT_LIVE",
+  "JOB_OWNER_REGISTRY_UNAVAILABLE", "JOB_LIMIT_REACHED",
+]
+
+///|
+/// The stable code one failure routes on, or `None` when upstream raises a
+/// plain `Error` for it (an invalid kind/label/limit or wait argument, a
+/// still-live removal, or a session-log failure).
+/// Source: `error.ts` `JobErrorCode`.
+pub fn JobsError::code(self : JobsError) -> String? {
+  match self {
+    NoController => Some("JOB_CONTROLLER_UNAVAILABLE")
+    UnknownJob(_) => Some("JOB_NOT_FOUND")
+    ForeignJob(_) => Some("JOB_FOREIGN_SESSION")
+    OwnerUnavailable(_) => Some("JOB_OWNER_NOT_LIVE")
+    LimitReached(_) => Some("JOB_LIMIT_REACHED")
+    InvalidIdentity(_)
+    | InvalidOutputLimit(_)
+    | StillLive(_)
+    | InvalidArgument(_)
+    | Session(_) => None
+  }
+}
+
+///|
+/// Re-express one raised value as `(message, code)` when it is a coded
+/// `JobsError`. Consumers that must surface the code through another error
+/// vocabulary (the tool result's `HarnessError`) use this instead of matching
+/// every arm.
+pub fn jobs_error_info(error : Error) -> (String, String)? {
+  match error {
+    NoController as raised =>
+      Some((raised.message(), "JOB_CONTROLLER_UNAVAILABLE"))
+    UnknownJob(_) as raised => Some((raised.message(), "JOB_NOT_FOUND"))
+    ForeignJob(_) as raised => Some((raised.message(), "JOB_FOREIGN_SESSION"))
+    OwnerUnavailable(_) as raised =>
+      Some((raised.message(), "JOB_OWNER_NOT_LIVE"))
+    LimitReached(_) as raised => Some((raised.message(), "JOB_LIMIT_REACHED"))
+    _ => None
+  }
 }
 
 ///|

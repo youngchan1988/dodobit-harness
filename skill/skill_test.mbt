@@ -70,7 +70,7 @@ fn fixed_provider(
       if fail {
         Err("provider offline")
       } else {
-        Ok(candidates)
+        Ok(@skill.skill_observation(candidates))
       }
     },
     get: fn(candidate, _lookup) {
@@ -245,9 +245,14 @@ test "scoped layers shadow the global layer" {
 fn memory_skill_fs(
   directories? : Array[String] = [],
   files? : Map[String, String] = Map([]),
+  fail_list? : Array[String] = [],
+  fail_read? : Array[String] = [],
 ) -> @skill.SkillFs {
   {
     list_dir: fn(path) {
+      if fail_list.contains(path) {
+        return Err("EACCES: permission denied")
+      }
       let entries : Array[@skill.SkillRootEntry] = []
       for directory in directories {
         if @skill.parent_directory(directory) == path {
@@ -271,6 +276,9 @@ fn memory_skill_fs(
       Ok(entries)
     },
     read_text: fn(path) {
+      if fail_read.contains(path) {
+        return Err("EACCES: permission denied")
+      }
       match files.get(path) {
         Some(content) => Ok(Some(content))
         None => Ok(None)
@@ -345,7 +353,7 @@ test "the filesystem provider discovers bundles, flat files, and skips system" {
     },
   ])
   let candidates = match (provider.list)({ cwd: None, }) {
-    Ok(candidates) => candidates
+    Ok(observation) => observation.candidates
     Err(reason) => fail("discovery failed: " + reason)
   }
   let names = candidates.map(fn(candidate) { candidate.summary.name })
@@ -425,8 +433,8 @@ test "the skill tool validates, finds, and loads" {
     }
     _ => fail("result shape")
   }
-  // Unknown and invalid names are refused.
-  let outcome : Result[Unit, Error] = try {
+  // Unknown and malformed names are refused with the tool-result vocabulary.
+  let unknown : Result[Unit, Error] = try {
     let _ = (definition.execute)(
       Json::object({ "name": Json::string("missing") }),
       run,
@@ -435,12 +443,417 @@ test "the skill tool validates, finds, and loads" {
   } catch {
     error => Err(error)
   }
+  match unknown {
+    Ok(_) => fail("the unknown skill must be refused")
+    Err(error) =>
+      match error {
+        @llm.HarnessError(message, code, _) => {
+          assert_eq(
+            message, "skill \"missing\" is unknown or no longer available",
+          )
+          assert_eq(code, "SKILL_NOT_FOUND")
+        }
+        _ => fail("the unknown skill must carry SKILL_NOT_FOUND")
+      }
+  }
+  let malformed : Result[Unit, Error] = try {
+    let _ = (definition.execute)(
+      Json::object({ "name": Json::string("Bad_Name") }),
+      run,
+    )
+    Ok(())
+  } catch {
+    error => Err(error)
+  }
+  match malformed {
+    Ok(_) => fail("the malformed name must be refused")
+    Err(@tools.ToolArgsError(violations)) =>
+      assert_eq(violations, ["invalid skill name \"Bad_Name\""])
+    Err(_) => fail("the malformed name must be a ToolArgsError")
+  }
+}
+
+///|
+/// The message and code one raising call produced, or `None` when accepted.
+fn[T] skill_rejection(
+  action : () -> T raise @skill.SkillError,
+) -> (String, String)? {
+  let outcome : Result[T, @skill.SkillError] = Ok(action()) catch {
+    error => Err(error)
+  }
+  match outcome {
+    Ok(_) => None
+    Err(error) => Some((error.message(), error.code()))
+  }
+}
+
+///|
+/// One registry with one provider registered on a fresh context.
+fn registry_with_provider(
+  provider : @skill.SkillProvider,
+) -> @skill.SkillRegistry[Unit] {
+  let ctx : @cordis.Context[Unit] = @cordis.Context::new()
+  let registry = match @skill.SkillRegistry::new(ctx) {
+    Ok(registry) => registry
+    Err(message) => abort("registry rejected: " + message)
+  }
+  let _ = match registry.register_provider(ctx, provider) {
+    Ok(dispose) => dispose
+    Err(message) => abort("provider rejected: " + message)
+  }
+  registry
+}
+
+///|
+test "provider candidates and loaded definitions fail fast as SKILL_INVALID_DEFINITION (skill.spec.ts)" {
+  // A malformed candidate name is rejected before the registry merges it.
+  let bad_name : @skill.SkillCandidate = {
+    summary: { ..summary("Bad_Name"), provider: "p-bad-name", },
+    rank: 1.0,
+    locator: Json::null(),
+    metadata: None,
+  }
   assert_eq(
-    match outcome {
-      Ok(_) => "accepted"
-      Err(Failure(message)) => message
-      Err(_error) => "other"
-    },
-    "skill \"missing\" is unknown or no longer available",
+    skill_rejection(fn() raise @skill.SkillError {
+      let _ = registry_with_provider(
+        fixed_provider("p-bad-name", [bad_name], false),
+      ).snapshot({ cwd: None, })
+      ()
+    }),
+    Some(
+      (
+        "skill provider \"p-bad-name\" returned invalid skill name \"Bad_Name\"",
+        "SKILL_INVALID_DEFINITION",
+      ),
+    ),
   )
+  // The description, provider ownership, and rank are checked too.
+  let no_description : @skill.SkillCandidate = {
+    summary: {
+      ..summary("no-description"),
+      provider: "p-no-description",
+      description: "",
+    },
+    rank: 1.0,
+    locator: Json::null(),
+    metadata: None,
+  }
+  assert_eq(
+    skill_rejection(fn() raise @skill.SkillError {
+      let _ = registry_with_provider(
+        fixed_provider("p-no-description", [no_description], false),
+      ).snapshot({ cwd: None, })
+      ()
+    }),
+    Some(
+      (
+        "skill provider \"p-no-description\" returned skill \"no-description\" without a description",
+        "SKILL_INVALID_DEFINITION",
+      ),
+    ),
+  )
+  let foreign_owner : @skill.SkillCandidate = {
+    summary: { ..summary("foreign-owner"), provider: "elsewhere", },
+    rank: 1.0,
+    locator: Json::null(),
+    metadata: None,
+  }
+  assert_eq(
+    skill_rejection(fn() raise @skill.SkillError {
+      let _ = registry_with_provider(
+        fixed_provider("p-owner", [foreign_owner], false),
+      ).snapshot({ cwd: None, })
+      ()
+    }),
+    Some(
+      (
+        "skill provider \"p-owner\" returned skill \"foreign-owner\" for provider \"elsewhere\"",
+        "SKILL_INVALID_DEFINITION",
+      ),
+    ),
+  )
+  let bad_rank : @skill.SkillCandidate = {
+    summary: { ..summary("bad-rank"), provider: "p-bad-rank", },
+    rank: 1.0 / 0.0,
+    locator: Json::null(),
+    metadata: None,
+  }
+  assert_eq(
+    skill_rejection(fn() raise @skill.SkillError {
+      let _ = registry_with_provider(
+        fixed_provider("p-bad-rank", [bad_rank], false),
+      ).snapshot({ cwd: None, })
+      ()
+    }),
+    Some(
+      (
+        "skill provider \"p-bad-rank\" returned skill \"bad-rank\" with an invalid rank",
+        "SKILL_INVALID_DEFINITION",
+      ),
+    ),
+  )
+  // A provider-loaded definition is validated before it is returned.
+  let loaded_provider : @skill.SkillProvider = {
+    name: "p-loaded",
+    list: fn(_lookup) {
+      Ok(
+        @skill.skill_observation([
+          {
+            summary: { ..summary("loaded"), provider: "p-loaded", },
+            rank: 1.0,
+            locator: Json::null(),
+            metadata: None,
+          },
+        ]),
+      )
+    },
+    get: fn(_candidate, _lookup) {
+      Ok(
+        Some({
+          summary: {
+            ..summary("loaded"),
+            provider: "p-loaded",
+            description: "",
+          },
+          content: "body",
+          metadata: None,
+        }),
+      )
+    },
+  }
+  assert_eq(
+    skill_rejection(fn() raise @skill.SkillError {
+      let _ = registry_with_provider(loaded_provider).get("loaded", {
+        cwd: None,
+      })
+      ()
+    }),
+    Some(
+      (
+        "loaded skill \"loaded\" requires a description", "SKILL_INVALID_DEFINITION",
+      ),
+    ),
+  )
+}
+
+///|
+test "an explicit incomplete observation still contributes its candidates (skill.spec.ts)" {
+  let provider : @skill.SkillProvider = {
+    name: "partial",
+    list: fn(_lookup) {
+      Ok({ candidates: [candidate("kept", 1.0, "partial")], complete: false, })
+    },
+    get: fn(_candidate, _lookup) { Ok(None) },
+  }
+  let snapshot = registry_with_provider(provider).snapshot({ cwd: None, }) catch {
+    error => abort("snapshot rejected: " + error.message())
+  }
+  // The readable candidate is listed, and the catalog says it is incomplete.
+  assert_eq(snapshot.complete, false)
+  assert_eq(snapshot.skills.map(fn(skill) { skill.name }), ["kept"])
+}
+
+///|
+test "an unreadable root is isolated and retried without losing readable roots (skill-filesystem.spec.ts)" {
+  let failures : Array[String] = ["/broken"]
+  let fs = memory_skill_fs(
+    directories=[
+      "/before/before-skill", "/broken/recovered-skill", "/after/after-skill",
+    ],
+    files={
+      "/before/before-skill/SKILL.md": "---\nname: before-skill\ndescription: Readable earlier root\n---\nBody.\n",
+      "/broken/recovered-skill/SKILL.md": "---\nname: recovered-skill\ndescription: Recoverable root\n---\nBody.\n",
+      "/after/after-skill/SKILL.md": "---\nname: after-skill\ndescription: Readable later root\n---\nBody.\n",
+    },
+    fail_list=failures,
+  )
+  let warnings : Array[String] = []
+  let provider = @skill.filesystem_provider(
+    fs,
+    [
+      {
+        path: "/before",
+        source: "project-dsh",
+        rank: @skill.project_dsh_rank,
+        skip_system: false,
+      },
+      {
+        path: "/broken",
+        source: "project-dsh",
+        rank: @skill.project_dsh_rank,
+        skip_system: false,
+      },
+      {
+        path: "/after",
+        source: "project-dsh",
+        rank: @skill.project_dsh_rank,
+        skip_system: false,
+      },
+    ],
+    warn=fn(message) { warnings.push(message) },
+  )
+  let first = match (provider.list)({ cwd: None, }) {
+    Ok(observation) => observation
+    Err(reason) => fail("discovery failed: " + reason)
+  }
+  assert_eq(first.complete, false)
+  assert_eq(first.candidates.map(fn(entry) { entry.summary.name }), [
+    "before-skill", "after-skill",
+  ])
+  assert_eq(warnings.length(), 1)
+  assert_true(warnings[0].contains("/broken"))
+  assert_true(warnings[0].contains("Discovery retries on the next lookup"))
+  // The next lookup recovers the root instead of caching the miss.
+  let _ = failures.remove(0)
+  let recovered = match (provider.list)({ cwd: None, }) {
+    Ok(observation) => observation
+    Err(reason) => fail("discovery failed: " + reason)
+  }
+  assert_eq(recovered.complete, true)
+  assert_eq(recovered.candidates.map(fn(entry) { entry.summary.name }), [
+    "before-skill", "recovered-skill", "after-skill",
+  ])
+}
+
+///|
+test "a skill-file read failure skips its root, not the catalog (skill-filesystem.spec.ts)" {
+  let fs = memory_skill_fs(
+    directories=[
+      "/healthy/healthy-skill", "/broken/a-sibling", "/broken/recovered-skill",
+    ],
+    files={
+      "/healthy/healthy-skill/SKILL.md": "---\nname: healthy-skill\ndescription: Healthy root\n---\nBody.\n",
+      "/broken/a-sibling/SKILL.md": "---\nname: a-sibling\ndescription: Readable sibling\n---\nBody.\n",
+      "/broken/recovered-skill/SKILL.md": "---\nname: recovered-skill\ndescription: Unreadable entry\n---\nBody.\n",
+    },
+    fail_read=["/broken/recovered-skill/SKILL.md"],
+  )
+  let warnings : Array[String] = []
+  let provider = @skill.filesystem_provider(
+    fs,
+    [
+      {
+        path: "/healthy",
+        source: "project-dsh",
+        rank: @skill.project_dsh_rank,
+        skip_system: false,
+      },
+      {
+        path: "/broken",
+        source: "project-dsh",
+        rank: @skill.project_dsh_rank,
+        skip_system: false,
+      },
+    ],
+    warn=fn(message) { warnings.push(message) },
+  )
+  let observation = match (provider.list)({ cwd: None, }) {
+    Ok(observation) => observation
+    Err(reason) => fail("discovery failed: " + reason)
+  }
+  // The failing entry aborts its whole root; the sibling is not merged
+  // alone, and the healthy root still answers.
+  assert_eq(observation.complete, false)
+  assert_eq(observation.candidates.map(fn(entry) { entry.summary.name }), [
+    "healthy-skill",
+  ])
+  assert_eq(warnings.length(), 1)
+}
+
+///|
+test "a failed skill body read is SKILL_READ_FAILED (skill-filesystem.spec.ts)" {
+  // A skill provider may list a candidate and fail only when loading its
+  // body (a remote or lazily-materialized source). The typed read failure
+  // keeps the candidate's path and the backend message.
+  let provider : @skill.SkillProvider = {
+    name: "lazy",
+    list: fn(_lookup) {
+      Ok(
+        @skill.skill_observation([
+          {
+            summary: {
+              ..summary("deploy-web"),
+              provider: "lazy",
+              path: Some("/s/deploy-web/SKILL.md"),
+            },
+            rank: 1.0,
+            locator: Json::null(),
+            metadata: None,
+          },
+        ]),
+      )
+    },
+    get: fn(_candidate, _lookup) { Err("EACCES: permission denied") },
+  }
+  let registry = registry_with_provider(provider)
+  assert_eq(
+    skill_rejection(fn() raise @skill.SkillError {
+      let _ = registry.get("deploy-web", { cwd: None, })
+      ()
+    }),
+    Some(
+      (
+        "failed to read skill file /s/deploy-web/SKILL.md: EACCES: permission denied",
+        "SKILL_READ_FAILED",
+      ),
+    ),
+  )
+}
+
+///|
+test "the skill tool refuses a model-hidden skill with SKILL_NOT_MODEL_INVOCABLE (tool-skill.spec.ts)" {
+  let ctx : @cordis.Context[Unit] = @cordis.Context::new()
+  let registry = match @skill.SkillRegistry::new(ctx) {
+    Ok(registry) => registry
+    Err(message) => abort("registry rejected: " + message)
+  }
+  let _ = match
+    registry.register(ctx, {
+      summary: {
+        ..summary("hidden-skill"),
+        invocation: { model_invocable: false, user_invocable: true, },
+      },
+      content: "hidden body",
+      metadata: None,
+    }) {
+    Ok(dispose) => dispose
+    Err(message) => abort("register rejected: " + message)
+  }
+  let definition = @tool_skill.skill_tool(registry) catch {
+    error => abort("tool rejected: " + error.to_string())
+  }
+  let run : @tools.ToolRunContext = {
+    call_id: @llm.tool_call_id("call-hidden"),
+    root_call_id: @llm.tool_call_id("call-hidden"),
+    name: "skill",
+    schema: None,
+    arguments: Json::object({}),
+    agent: None,
+    parent: None,
+    token: @util.brand_string("token-hidden", @tools.ToolExecutionTokenTag),
+    defer_context: fn(_message) { () },
+    conclude_turn: fn() { () },
+  }
+  let outcome : Result[Unit, Error] = try {
+    let _ = (definition.execute)(
+      Json::object({ "name": Json::string("hidden-skill") }),
+      run,
+    )
+    Ok(())
+  } catch {
+    error => Err(error)
+  }
+  match outcome {
+    Ok(_) => fail("the model-hidden skill must be refused")
+    Err(error) =>
+      match error {
+        @llm.HarnessError(message, code, _) => {
+          assert_eq(
+            message, "skill \"hidden-skill\" is not available for model invocation",
+          )
+          assert_eq(code, "SKILL_NOT_MODEL_INVOCABLE")
+        }
+        _ => fail("the refusal must carry SKILL_NOT_MODEL_INVOCABLE")
+      }
+  }
 }

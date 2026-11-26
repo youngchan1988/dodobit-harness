@@ -33,6 +33,25 @@
 // other waterfalls: the delivered cordis `EventValue` cannot carry a
 // payload, so the registry hosts its own listener table with contained
 // delivery (`notifyChange` at `:648-659`).
+//
+// **`SkillError` is a closed suberror; validation failures throw it.**
+// Upstream added `SkillError extends HarnessError` with four codes in
+// 0.2.3-alpha.2 and moved every provider/candidate/definition rejection
+// onto it. The port's `SkillError` keeps the same code table and messages,
+// and `SkillRegistry::list`/`snapshot`/`get` raise it: a malformed provider
+// observation or candidate, a malformed loaded definition, and a failed
+// skill-file read fail fast instead of being silently dropped. Tool results
+// re-express a coded failure as the port's `HarnessError` because MoonBit
+// has no subclassing (`tool-skill`). The structural `typeof` arms have no
+// counterpart — typed payloads already guarantee the field types (theme 7).
+//
+// **A provider reports its own completeness.** Upstream's provider `list`
+// returns either candidates or `{ candidates, complete }`, so a provider
+// whose discovery partially failed still contributes what it read and marks
+// the catalog incomplete. The port's `SkillProviderObservation` is that
+// second shape; the registry merges the candidates and ANDs `complete`, so
+// `SkillCatalogSnapshot.complete` still distinguishes failed discovery from
+// confirmed absence.
 
 ///|
 /// The runtime provider's reserved name.
@@ -159,15 +178,102 @@ pub(all) struct SkillLookup {
 }
 
 ///|
+/// Every `SkillError` code.
+/// Source: `error.ts` `SKILL_ERROR_CODES` (added in 0.2.3-alpha.2).
+pub let skill_error_codes : Array[String] = [
+  "SKILL_NOT_FOUND", "SKILL_NOT_MODEL_INVOCABLE", "SKILL_INVALID_DEFINITION", "SKILL_READ_FAILED",
+]
+
+///|
+/// Every failure the registry and the `skill` tool report.
+/// Source: `error.ts` `SkillError` — the four codes, with the port's field
+/// types in place of the structural checks.
+pub(all) suberror SkillError {
+  /// No visible skill has the name, or it disappeared.
+  NotFound(String)
+  /// The skill exists but its invocation policy excludes model calls.
+  NotModelInvocable(String)
+  /// A provider returned a candidate, definition, or observation that
+  /// violates the registry contract.
+  InvalidDefinition(String)
+  /// Reading a skill path failed for a reason other than its absence; the
+  /// fields are the path and the backend message.
+  ReadFailed(String, String)
+}
+
+///|
+/// The stable code one skill failure routes on.
+/// Source: `error.ts` `SkillErrorCode`.
+pub fn SkillError::code(self : SkillError) -> String {
+  match self {
+    NotFound(_) => "SKILL_NOT_FOUND"
+    NotModelInvocable(_) => "SKILL_NOT_MODEL_INVOCABLE"
+    InvalidDefinition(_) => "SKILL_INVALID_DEFINITION"
+    ReadFailed(_, _) => "SKILL_READ_FAILED"
+  }
+}
+
+///|
+/// The message of one skill failure.
+pub fn SkillError::message(self : SkillError) -> String {
+  match self {
+    NotFound(name) => "skill \"" + name + "\" is unknown or no longer available"
+    NotModelInvocable(name) =>
+      "skill \"" + name + "\" is not available for model invocation"
+    InvalidDefinition(reason) => reason
+    ReadFailed(path, reason) =>
+      "failed to read skill file " + path + ": " + reason
+  }
+}
+
+///|
+/// Re-express one raised value as `(message, code)` when it is a
+/// `SkillError`. Consumers that must surface the code through another error
+/// vocabulary (a tool result's `HarnessError`) use this instead of matching
+/// every arm.
+pub fn skill_error_info(error : Error) -> (String, String)? {
+  match error {
+    NotFound(_) as raised => Some((raised.message(), "SKILL_NOT_FOUND"))
+    NotModelInvocable(_) as raised =>
+      Some((raised.message(), "SKILL_NOT_MODEL_INVOCABLE"))
+    InvalidDefinition(_) as raised =>
+      Some((raised.message(), "SKILL_INVALID_DEFINITION"))
+    ReadFailed(_, _) as raised => Some((raised.message(), "SKILL_READ_FAILED"))
+    _ => None
+  }
+}
+
+///|
+/// One provider's catalog observation: its candidates plus whether its own
+/// discovery completed. A partially failed provider still contributes the
+/// candidates it read.
+/// Source: `index.ts:231` `SkillProviderObservation`.
+pub(all) struct SkillProviderObservation {
+  /// Candidates this provider found in this observation.
+  candidates : Array[SkillCandidate]
+  /// Whether every root or backend this provider covers answered.
+  complete : Bool
+}
+
+///|
+/// Build one provider observation, complete unless stated otherwise.
+pub fn skill_observation(
+  candidates : Array[SkillCandidate],
+  complete? : Bool = true,
+) -> SkillProviderObservation {
+  { candidates, complete, }
+}
+
+///|
 /// One source of skills, such as local directories or a remote registry.
 /// Source: `index.ts:247` `SkillProvider`, with `list` returning an
 /// observation: candidates plus whether discovery completed.
 pub(all) struct SkillProvider {
   /// Unique provider name in the registry.
   name : String
-  /// List available candidates for the lookup context; a `Err` provider is
+  /// List available candidates for the lookup context; an `Err` provider is
   /// skipped and marks the observation incomplete.
-  list : (SkillLookup) -> Result[Array[SkillCandidate], String]
+  list : (SkillLookup) -> Result[SkillProviderObservation, String]
   /// Load a complete body for a previously listed candidate; `Ok(None)`
   /// when it is no longer loadable.
   get : (SkillCandidate, SkillLookup) -> Result[SkillDefinition?, String]
@@ -509,7 +615,7 @@ pub fn[V] SkillRegistry::list(
   self : SkillRegistry[V],
   lookup : SkillLookup,
   scope? : @scope.ScopeKey,
-) -> Array[SkillSummary] {
+) -> Array[SkillSummary] raise SkillError {
   self.snapshot(lookup, scope?).skills
 }
 
@@ -521,7 +627,7 @@ pub fn[V] SkillRegistry::snapshot(
   self : SkillRegistry[V],
   lookup : SkillLookup,
   scope? : @scope.ScopeKey,
-) -> SkillCatalogSnapshot {
+) -> SkillCatalogSnapshot raise SkillError {
   let collected = self.collect(lookup, scope)
   let skills = collected.0.map(fn(entry) { entry.candidate.summary })
   // Sorted by name in UTF-16 code-unit order (`:797-799`).
@@ -538,7 +644,7 @@ pub fn[V] SkillRegistry::get(
   name : String,
   lookup : SkillLookup,
   scope? : @scope.ScopeKey,
-) -> SkillDefinition? {
+) -> SkillDefinition? raise SkillError {
   if !is_skill_name(name) {
     return None
   }
@@ -561,21 +667,30 @@ pub fn[V] SkillRegistry::get(
             Some(provider) =>
               match (provider.get)(entry.candidate, lookup) {
                 Ok(definition) => definition
-                // A raising provider is the TS contained-and-undefined path.
-                Err(_reason) => None
+                // A provider read failure is typed as the shared read code;
+                // the path names the file when the candidate carries one.
+                Err(reason) =>
+                  raise ReadFailed(
+                    entry.candidate.summary.path.unwrap_or(
+                      entry.candidate.summary.name,
+                    ),
+                    reason,
+                  )
               }
             None => None
           }
       }
       match loaded {
         None => None
-        Some(definition) =>
+        Some(definition) => {
+          validate_definition(definition)
           if definition.summary.name != entry.candidate.summary.name {
             // A stale definition: the winner it selected no longer matches.
             None
           } else {
             Some(definition)
           }
+        }
       }
     }
   }
@@ -591,7 +706,7 @@ fn[V] SkillRegistry::collect(
   self : SkillRegistry[V],
   lookup : SkillLookup,
   scope : @scope.ScopeKey?,
-) -> (Array[IndexedCandidate], Bool) {
+) -> (Array[IndexedCandidate], Bool) raise SkillError {
   let mut complete = true
   let merged : @util.KeyedValues[String, IndexedCandidate] = @util.KeyedValues::new()
   let layers : Array[SkillLayer] = [self.layers.global()]
@@ -616,7 +731,7 @@ fn[V] collect_layer(
   registry : SkillRegistry[V],
   layer : SkillLayer,
   lookup : SkillLookup,
-) -> (Array[IndexedCandidate], Bool) {
+) -> (Array[IndexedCandidate], Bool) raise SkillError {
   let listed = list_layer_candidates(registry, layer, lookup)
   let candidates = listed.0
   let complete = listed.1
@@ -660,7 +775,7 @@ fn[V] list_layer_candidates(
   registry : SkillRegistry[V],
   layer : SkillLayer,
   lookup : SkillLookup,
-) -> (Array[IndexedCandidate], Bool) {
+) -> (Array[IndexedCandidate], Bool) raise SkillError {
   let candidates : Array[IndexedCandidate] = []
   let mut complete = true
   // Runtime skills first, in name order, at the runtime rank.
@@ -686,7 +801,7 @@ fn[V] list_layer_candidates(
   for registered in layer.providers.values().to_array() {
     let mut local_order = 0
     let observation = match (registered.provider.list)(lookup) {
-      Ok(candidates_list) => candidates_list
+      Ok(observation) => observation
       Err(reason) => {
         complete = false
         (registry.warning_sink.val)(
@@ -698,7 +813,12 @@ fn[V] list_layer_candidates(
         continue
       }
     }
-    for candidate in observation {
+    // An explicit incomplete observation still contributes its candidates.
+    if !observation.complete {
+      complete = false
+    }
+    for candidate in observation.candidates {
+      validate_candidate(candidate, registered.provider.name)
       candidates.push({
         candidate,
         provider_order: registered.order,
@@ -710,6 +830,74 @@ fn[V] list_layer_candidates(
     }
   }
   (candidates, complete)
+}
+
+///|
+/// Validate one provider-returned candidate before the registry merges or
+/// loads it. Structural field types are already guaranteed by the port's
+/// typed payloads; the semantic checks match upstream.
+/// Source: `:709-741` `validateCandidate`.
+fn validate_candidate(
+  candidate : SkillCandidate,
+  provider_name : String,
+) -> Unit raise SkillError {
+  let summary = candidate.summary
+  if !is_skill_name(summary.name) {
+    raise InvalidDefinition(
+      "skill provider \"" +
+      provider_name +
+      "\" returned invalid skill name \"" +
+      summary.name +
+      "\"",
+    )
+  }
+  if summary.description.length() == 0 {
+    raise InvalidDefinition(
+      "skill provider \"" +
+      provider_name +
+      "\" returned skill \"" +
+      summary.name +
+      "\" without a description",
+    )
+  }
+  if summary.provider != provider_name {
+    raise InvalidDefinition(
+      "skill provider \"" +
+      provider_name +
+      "\" returned skill \"" +
+      summary.name +
+      "\" for provider \"" +
+      summary.provider +
+      "\"",
+    )
+  }
+  if candidate.rank.is_nan() || candidate.rank.is_inf() {
+    raise InvalidDefinition(
+      "skill provider \"" +
+      provider_name +
+      "\" returned skill \"" +
+      summary.name +
+      "\" with an invalid rank",
+    )
+  }
+}
+
+///|
+/// Validate one loaded definition before the registry returns it.
+/// Source: `:759-770` `validateDefinition`, reduced to the semantic checks
+/// the port's typed fields still permit.
+fn validate_definition(definition : SkillDefinition) -> Unit raise SkillError {
+  let summary = definition.summary
+  if !is_skill_name(summary.name) {
+    raise InvalidDefinition(
+      "loaded skill has invalid name \"" + summary.name + "\"",
+    )
+  }
+  if summary.description.length() == 0 {
+    raise InvalidDefinition(
+      "loaded skill \"" + summary.name + "\" requires a description",
+    )
+  }
 }
 
 ///|

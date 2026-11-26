@@ -83,13 +83,25 @@ fn owner_context(fixture : ToolFixture, name : String) -> @tools.ToolRunContext 
 }
 
 ///|
-/// The error message one raising call produced, or `"accepted"`.
-fn rejection(action : () -> Unit raise) -> String {
-  let outcome : Result[Unit, Error] = Ok(action()) catch { error => Err(error) }
+/// The structured error one raising call produced: message plus the code the
+/// tool-result classifier reports; `None` when the call was accepted.
+fn error_info(action : () -> Unit raise) -> (String, String)? {
+  let outcome : Result[Unit, Error] = try {
+    action()
+    Ok(())
+  } catch {
+    error => Err(error)
+  }
   match outcome {
-    Ok(_) => "accepted"
-    Err(Failure(message)) => message
-    Err(error) => error.to_string()
+    Ok(_) => None
+    Err(error) =>
+      match error {
+        @llm.HarnessError(message, code, _) => Some((message, code))
+        @tools.ToolArgsError(_) as raised =>
+          Some((@tools.ToolArgsError::message(raised), "INVALID_ARGS"))
+        Failure(message) => Some((message, ""))
+        _ => Some((error.to_string(), ""))
+      }
   }
 }
 
@@ -128,6 +140,7 @@ test "public_job collapses progress and detail into one qualifier" {
     status: @jobs.Running,
     progress: Some("3/10"),
     detail: None,
+    exit_code: None,
     started_at: 0L,
     finished_at: None,
     output: { total: 0, earliest: 0, spill_paths: None, },
@@ -187,6 +200,7 @@ test "the three tools read, list, and kill over the registry" {
               (handle.settle)({
                 status: @jobs.Killed,
                 detail: Some("signal: SIGTERM"),
+                exit_code: None,
                 result: None,
               })
             None => ()
@@ -246,17 +260,45 @@ test "the three tools read, list, and kill over the registry" {
       }
     _ => fail("kill result shape")
   }
-  // An unknown job id is refused.
-  assert_eq(
-    rejection(fn() raise Error {
+  // Only the read-only listing is parallel-safe.
+  match list_tool.is_concurrency_safe {
+    Some(safe) => assert_eq(safe(Json::object({})), true)
+    None => fail("job_list must declare parallel safety")
+  }
+  assert_true(output_tool.is_concurrency_safe is None)
+  assert_true(kill_tool.is_concurrency_safe is None)
+  // An empty job id is a hand-checked argument error, not a registry lookup.
+  match
+    error_info(fn() raise Error {
+      let _ = (output_tool.execute)(
+        Json::object({ "job_id": Json::string("") }),
+        owner_context(fixture, "job_output"),
+      )
+      ()
+    }) {
+    Some((message, code)) => {
+      assert_eq(
+        message, "invalid arguments: invalid job_id: expected a non-empty string, got \"\"",
+      )
+      assert_eq(code, "INVALID_ARGS")
+    }
+    None => fail("the empty job id must be refused")
+  }
+  // An unknown job id is refused with the registry's code.
+  match
+    error_info(fn() raise Error {
       let _ = (output_tool.execute)(
         Json::object({ "job_id": Json::string("bash-nope") }),
         owner_context(fixture, "job_output"),
       )
       ()
-    }),
-    "unknown job bash-nope",
-  )
+    }) {
+    Some((message, code)) => {
+      assert_eq(message, "unknown job bash-nope")
+      assert_eq(code, "JOB_NOT_FOUND")
+    }
+    None => fail("the unknown job id must be refused")
+  }
 }
 
 ///|
@@ -278,6 +320,7 @@ test "settlement injects one completion notice unless the model killed" {
       (handle.settle)({
         status: @jobs.Completed,
         detail: Some("exit code: 0"),
+        exit_code: None,
         result: None,
       })
       { cancel: fn(_reason) { () }, }
@@ -310,6 +353,7 @@ test "settlement injects one completion notice unless the model killed" {
           (handle.settle)({
             status: @jobs.Killed,
             detail: Some("signal"),
+            exit_code: None,
             result: None,
           })
         },

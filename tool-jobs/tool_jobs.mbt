@@ -32,6 +32,26 @@
 // named job's `outputLimitBytes` in a WeakMap so `finalizeContent` could
 // bound the rendered result; the port's tool renders through its own
 // output schema and the limit applies to notices only.
+//
+// **Argument constraints the schema cannot express raise `ToolArgsError`.**
+// Upstream moved the hand-checked empty `job_id` and the positive
+// `timeout_ms` into `ToolArgsError` (0.2.3-alpha.2), so they surface as
+// `INVALID_ARGS` with the `invalid arguments:` prefix instead of a plain
+// failure. The port keeps the `job_id` check; `timeout_ms` is absent with
+// the `wait` path (the synchronous `job_output` has no wait to bound), so
+// its check has no counterpart.
+//
+// **Coded registry refusals keep their code in the tool result.** The
+// registry raises `JobsError`, whose `code()` is the upstream `JobError`
+// code; the tool re-expresses a coded failure as the port's `HarnessError`
+// (name `HarnessError`, same code), because MoonBit has no error
+// subclassing and the tool-result classifier reads `HarnessError`. Uncoded
+// failures pass through unchanged.
+//
+// **`job_list` is the only parallel-safe job tool.** Upstream declares the
+// read-only listing concurrency-safe in 0.2.3-alpha.2; listing consumes no
+// output cursor and no completion notice, so a sibling call can overlap it.
+// The reading and killing tools stay exclusive.
 
 ///|
 /// The tool names. Source: `index.ts:433/:541/:561`.
@@ -227,6 +247,47 @@ fn public_job_property() -> Json {
 let notice_counter : Ref[Int] = { val: 0, }
 
 ///|
+/// Run one registry call, re-expressing a coded `JobsError` as the port's
+/// `HarnessError` so an errored tool result keeps the machine-routable code.
+/// Source: the `job_output`/`job_kill` handlers' reliance on the
+/// `JobError` code upstream (0.2.3-alpha.2).
+fn[T] with_tool_error(action : () -> T raise Error) -> T raise Error {
+  action() catch {
+    error =>
+      match @jobs.jobs_error_info(error) {
+        Some((message, code)) => raise @llm.harness_error(message, code)
+        None => raise error
+      }
+  }
+}
+
+///|
+/// Validate the non-empty `job_id` constraint the parameter schema cannot
+/// express and brand the id.
+/// Source: `index.ts:208-214` `validateJobId`.
+fn parse_job_id(arguments : Json) -> @jobs.JobId raise Error {
+  let value = match arguments {
+    Object(entries) =>
+      match entries.get("job_id") {
+        Some(String(value)) => value
+        _ =>
+          raise @tools.ToolArgsError([
+            "invalid job_id: expected a non-empty string",
+          ])
+      }
+    _ =>
+      raise @tools.ToolArgsError(["invalid job_id: expected a non-empty string"])
+  }
+  if value.length() == 0 {
+    raise @tools.ToolArgsError([
+      "invalid job_id: expected a non-empty string, got " +
+      Json::string(value).stringify(),
+    ])
+  }
+  @jobs.job_id(value)
+}
+
+///|
 /// One completion notice's text: the delta and result inline when they fit
 /// `inline_output_bytes`, else the pointer to `job_output`.
 /// Source: `index.ts:160-200` `fitCompletionNotice` reduced to the fitting
@@ -354,19 +415,9 @@ pub fn[V] job_output_tool(
     finalize_content: None,
     project_content: None,
     execute: fn(arguments, exec) raise Error {
-      let id = match arguments {
-        Object(entries) =>
-          match entries.get("job_id") {
-            Some(String(id)) => @jobs.job_id(id)
-            _ => raise Failure("invalid job_id: expected a non-empty string")
-          }
-        _ => raise Failure("invalid job_id: expected a non-empty string")
-      }
-      if id.value.length() == 0 {
-        raise Failure("invalid job_id: expected a non-empty string, got \"\"")
-      }
+      let id = parse_job_id(arguments)
       let caller = session_of_scope(agents, exec.agent)
-      let read = registry.read(id, caller?)
+      let read = with_tool_error(fn() raise { registry.read(id, caller?) })
       let body = read_body(read)
       Json::object({
         "text": Json::string(body.0),
@@ -429,6 +480,9 @@ pub fn[V] job_list_tool(
     name: job_list_name,
     description: "List your background jobs (running and finished) with their ids, kinds, and statuses.",
     parameters: Json::object({}),
+    // Listing reads a status snapshot and consumes no output cursor or
+    // completion notice.
+    is_concurrency_safe: Some(fn(_arguments) { true }),
     output: {
       schema: Json::object({
         "type": Json::string("array"),
@@ -473,7 +527,6 @@ pub fn[V] job_list_tool(
       },
       presentation_meta: None,
     },
-    is_concurrency_safe: None,
     present_call: None,
     present_result: None,
     timeout_ms: None,
@@ -572,14 +625,7 @@ pub fn[V] job_kill_tool(
     finalize_content: None,
     project_content: None,
     execute: fn(arguments, exec) raise Error {
-      let id = match arguments {
-        Object(entries) =>
-          match entries.get("job_id") {
-            Some(String(id)) => @jobs.job_id(id)
-            _ => raise Failure("invalid job_id: expected a non-empty string")
-          }
-        _ => raise Failure("invalid job_id: expected a non-empty string")
-      }
+      let id = parse_job_id(arguments)
       let reason = match arguments {
         Object(entries) =>
           match entries.get("reason") {
@@ -593,11 +639,13 @@ pub fn[V] job_kill_tool(
       // because the registry settles synchronously when the producer
       // settles inside its own cancel.
       mark_killed_by_model(id)
-      let result = registry.kill(id, caller?, reason?)
+      let result = with_tool_error(fn() raise {
+        registry.kill(id, caller?, reason?)
+      })
       if result is AlreadyFinished {
         let _ = killed_by_model_table.delete(id.value)
       }
-      let job = registry.get(id, caller?)
+      let job = with_tool_error(fn() raise { registry.get(id, caller?) })
       Json::object({
         "outcome": Json::string(
           match result {

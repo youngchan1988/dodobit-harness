@@ -85,11 +85,11 @@ fn job_start_bash_background(
               let exit_code = field_int(data, "exitCode").unwrap_or(-1)
               let signal = field_string(data, "signal").unwrap_or("")
               let outcome : @jobs.JobOutcome = if signal != "" {
-                @jobs.JobOutcome::{ status: @jobs.Killed, detail: Some("killed by signal: \{signal}"), result: None }
+                @jobs.JobOutcome::{ status: @jobs.Killed, detail: Some("killed by signal: \{signal}"), exit_code: None, result: None }
               } else if exit_code == 0 {
-                @jobs.JobOutcome::{ status: @jobs.Completed, detail: Some("exit code: 0"), result: None }
+                @jobs.JobOutcome::{ status: @jobs.Completed, detail: Some("exit code: 0"), exit_code: Some(exit_code), result: None }
               } else {
-                @jobs.JobOutcome::{ status: @jobs.Failed, detail: Some("exit code: \{exit_code}"), result: None }
+                @jobs.JobOutcome::{ status: @jobs.Failed, detail: Some("exit code: \{exit_code}"), exit_code: Some(exit_code), result: None }
               }
               (handle.settle)(outcome)
             }
@@ -118,7 +118,7 @@ fn job_start_bash_background(
           if !settled.val {
             settled.val = true
             (handle.settle)(
-              @jobs.JobOutcome::{ status: @jobs.Killed, detail: Some(reason.unwrap_or("cancelled")), result: None },
+              @jobs.JobOutcome::{ status: @jobs.Killed, detail: Some(reason.unwrap_or("cancelled")), exit_code: None, result: None },
             )
           }
         },

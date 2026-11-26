@@ -665,3 +665,79 @@ relocate 等服务，无可同步移植的行为。
 `PermissionPresetService::new` 增加 `sessions~`；`context` 接口无变化。全量 `moon info` 仍被
 `abi/host.mbt` 的 27 个 wasm FFI stub 阻断（既有问题），故按包重生成。`moon fmt` 仅作用于本阶段文件；
 `git diff --check` 通过。
+
+## 阶段 8 交付（2026-11-26）
+
+**上游来源**：jobs 侧 `1b2cac01e4`（`JobError` 与封闭失败码）、`09604ac04d`（取消/审批/任务错误契约，
+jobs 的 `AbortError` 名）、`c14b6860b4`（注册表拒绝与 job 工具参数错误带码）、`449addf2c9`（缺失 owner
+注册表码）、`235be2dd8e`（进程退出码上视图）、`270e7c5a56`（只读工具并行安全：`job_list`）、
+`5e7206f6c6`（`brandString` 子路径，仅形式）；skill 侧 `cb046fde2c`（隔离不可读根并发布可用技能）、
+`ef0e2b3461`（澄清不完整目录并固定根失败行为）、`5393d6d05b`（`SkillError`）、`4f62401683`（畸形技能名
+归 `INVALID_ARGS`；空白 URL 属未移植的 `tool-web`）、`3259436cb1`（provider 读取 `scope` 的类型放宽）、
+`d0be6ccd9d`（`excludedSkills` 与 SDK 目录，插件 bundle 配置）。preset 区间内只有 `display.ts` 类型搬家、
+loader/Typert/Cordis 4 改名与 `stringifyEntryYaml`；telemetry 只有测试的 `brandString`/`import type`
+与 fixture 的根 agent 选择，源码无变化。其余提交为 release 打包、README/i18n、`brandString`/`import type`
+形式，无可移植行为。
+
+**采纳的语义**：
+
+1. jobs 拒绝码：`JobsError` 增加 `code()`，映射上游 `JobError` 的
+   `JOB_CONTROLLER_UNAVAILABLE`/`JOB_NOT_FOUND`/`JOB_FOREIGN_SESSION`/`JOB_OWNER_NOT_LIVE`/
+   `JOB_LIMIT_REACHED`；上游用普通 `Error` 的 kind/label/limit/wait 校验、仍存活删除与日志失败答 `None`。
+   `job_error_codes` 保留上游六码表（`JOB_OWNER_REGISTRY_UNAVAILABLE` 无生产者：agent 注册表是端口
+   `LocalJobRegistry::new` 的必需参数）。
+2. 进程退出码：`JobOutcome.exitCode` 由 `settle` 记入作业记录，`JobView.exitCode` 仅结算后投影；强制结算
+   记 `None`。`abi/jobs_wire.mbt` 的 completed/failed 结算现在携带真实退出码，killed 不携带。
+3. tool-jobs 参数/错误契约：空 `job_id` 改为 `ToolArgsError(["invalid job_id: ... got \"\""])`
+   （`INVALID_ARGS`）；带码的注册表拒绝在工具边界重述为 `HarnessError`（同名码），未带码失败原样透传。
+   上游新增的 `timeout_ms` 正数校验随 `wait` 参数一起省略（同步 `job_output` 无等待窗口）。
+4. `job_list` 声明 `isConcurrencySafe: true`：列举只读状态快照，不消费输出游标或完成通知；读取/终止工具保持独占。
+5. `SkillError`：新增四码封闭 suberror 与 `skill_error_codes`/`code()`/`message()`/`skill_error_info`；
+   `list`/`snapshot`/`get` 现在会抛出它（`SkillProviderObservation` 或候选/定义违规、技能体读取失败），
+   不再静默丢弃。`ToolArgsError` 与技能错误在 `skill` 工具边界同样重述为 `HarnessError` 以保留码。
+6. 目录校验：provider 返回的候选在合并前校验 kebab-case 名、非空描述、provider 归属与有限 rank；
+   provider 载入的定义在返回前校验名称与描述（`SKILL_INVALID_DEFINITION`）。字段 `typeof` 分支由类型化
+   载荷承担（链级主题 7）。
+7. 不可读根隔离：文件系统 provider 逐根捕获失败，保留其它根候选、经可选 `warn` 回调输出上游文案、
+   以 `complete = false` 报告；`abi/skills.mbt` 把该回调接到宿主 warning。根内单个技能文件读取失败
+   现在中止该根（而不是逐条静默丢弃），下次查询重试。
+8. 不完整观测：`SkillProvider` 的 `list` 返回 `SkillProviderObservation`（候选 + `complete`）；显式不完整
+   观测仍贡献候选，注册表把完整性与 provider 失败合并进 `SkillCatalogSnapshot.complete`。
+9. `SKILL_READ_FAILED`：provider `get` 的 `Err(reason)` 由注册表转为 `SkillError::ReadFailed`（路径取候选
+   的 `path`，否则技能名）。端口无 collect 缓存，文件系统读取失败通常在发现阶段表现为“不可读根”；
+   该码覆盖“已列出候选、仅载入失败”的 provider（远端/惰性来源）。
+10. preset：仅把 `agentPreset` 投影注释对齐上游（子代理恢复独立读取保存的选择），无行为改动。
+11. telemetry：复核 coordinator/redaction/seam 与上游最终源码一致，本区间无源码差异。
+
+**未采纳的上游用例及原因**：
+
+- 作业执行宿主、`RandomUUID` 形式与 `JobError` 类名：`jobs-local` 的执行宿主与 `AbortSignal` 未移植；
+  端口保持同步状态机与封闭 suberror，`HarnessError` 名承载码（MoonBit 无子类化）。
+- `job_output` 的 `wait`/`timeout_ms`/`AbortError` 与待通知退役：同步端口没有前台等待窗口；
+  `job_list` 的并发安全是唯一可观测的并行契约。
+- `tool:jobs` 系统提示 section 的 `retirement`：端口未注册该 section（提示由宿主装配），且插件 loader/HMR
+  未移植，退役文案没有触发者。
+- `excludedSkills`：面向插件 bundle/profile 的 Creator 技能裁剪；端口没有 bundle/profile 配置，目录与
+  用户 `/name` 调用面属于宿主，排除列表没有生产者。
+- 技能目录发布（`SkillCatalogSource` 的 incomplete 文案、恢复重发、digest）：端口目录由宿主从
+  `SkillRegistry::list` 组装，没有 session 目录投影；只保留快照 `complete` 与 provider 观测语义。
+- skill watcher/office providers/URL 技能、`tool-web` 的空白 URL 校验：这些包或宿主接缝未移植。
+- provider 读取 `scope` 的类型放宽：端口 provider 接收 `SkillLookup`，无按作用域缓存或依赖 viewer 的
+  provider 消费者。
+- preset 的 `mount`/`composeFrom`/`recompose`、`EntryTree.commit`、tool-executor 预设对象保留、
+  `readDocument` 的 loader YAML dump：Cordis loader/Typert 未移植，端口按声明表 + 诊断 + 会话绑定实现。
+- telemetry 的 OTel SDK 导出、异步结算/`shutdown` 等待：沿用既有偏差（seam 同步、导出归宿主）。
+
+**验收**：`moon check --target wasm-gc` 0 错误、732 警告（与基线相同：新增 `SkillError` 无 derive/Show
+告警，`SkillProviderObservation` 不带 derive，三处 `with_*_error` 闭包显式标注 `raise` 消除临时的
+deprecated-syntax 告警）。聚焦 `moon test --target wasm-gc`：`-p jobs` 14/14、`-p tool-jobs` 4/4、
+`-p skill` 15/15、`-p preset` 7/7、`-p telemetry` 8/8（`tool-skill` 无独立测试目标，加载器工具用例沿用
+`skill/skill_test.mbt` 的既有归属）。全量 `moon test --target wasm-gc` 1,686/1,686（阶段 7 后 1,678，
+净增 8：jobs 2、skill 6）。按包路径重新生成接口（`moon info -p jobs`/`-p skill`）：`jobs` 新增
+`job_error_codes`、`jobs_error_info`、`JobsError::code`、`JobOutcome.exit_code`、`JobView.exit_code`；
+`skill` 新增 `skill_error_codes`、`skill_error_info`、`skill_observation`、`SkillProviderObservation`、
+`SkillError`（四个臂与 `code`/`message`），变更 `SkillProvider.list`（返回观测）、`filesystem_provider`
+（新增可省 `warn`）、`SkillRegistry::list`/`snapshot`/`get`（抛 `SkillError`）；`tool-jobs`、`tool-skill`、
+`preset`、`telemetry` 接口无变化。全量 `moon info` 仍被 `abi/host.mbt` 的 27 个 wasm FFI stub 阻断（既有
+问题），故按包重生成。`moon fmt` 仅作用于本阶段文件；`abi/*` 的整包重排为基线未格式化差异，已回退，
+`git diff --check` 通过。

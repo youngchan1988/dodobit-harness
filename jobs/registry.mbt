@@ -37,6 +37,12 @@
 //
 // **Job ids are counter-minted.** `<kind>-<counter hex>` replaces the
 // 16-hex UUID slice; uniqueness is structural.
+//
+// **A settled job keeps the producer's exit code.** `settle` records
+// `JobOutcome.exitCode` (added upstream in 0.2.3-alpha.2) and `view`
+// projects it; a forced settlement records `None`. Refusals keep raising
+// the closed `JobsError`, whose `code()` is the upstream `JobError` code
+// (`types.mbt`).
 
 ///|
 /// One unscoped listener registration.
@@ -99,6 +105,8 @@ priv struct TrackedJob {
   mut progress : String?
   /// Terminal reason; a recorded kill reason is merged in at settlement.
   mut detail : String?
+  /// Exit code the producer reported at settlement, for a process job.
+  mut exit_code : Int?
   mut result : String?
   started_at : Int64
   mut finished_at : Int64?
@@ -370,6 +378,7 @@ pub fn[V] LocalJobRegistry::start(
     result_delivered: false,
     progress: staged_progress.val,
     detail: None,
+    exit_code: None,
     result: None,
     started_at: now_ms(),
     finished_at: None,
@@ -504,6 +513,7 @@ fn[V] LocalJobRegistry::view(
     status: job.status,
     progress: job.progress,
     detail: job.detail,
+    exit_code: job.exit_code,
     started_at: job.started_at,
     finished_at: job.finished_at,
     output: {
@@ -907,6 +917,7 @@ fn[V] LocalJobRegistry::settle(
     job.detail = outcome.detail
   }
   job.progress = None
+  job.exit_code = outcome.exit_code
   job.result = outcome.result
   job.finished_at = Some(now_ms())
   let registered : JobRegisteredData = {
@@ -1023,7 +1034,12 @@ fn[V] LocalJobRegistry::cancel_for_teardown(
         )
         self.settle(
           job,
-          { status: Failed, detail: Some(detail), result: None, },
+          {
+            status: Failed,
+            detail: Some(detail),
+            exit_code: None,
+            result: None,
+          },
           Teardown,
           false,
         )

@@ -8,6 +8,22 @@
 // the event filters.
 
 ///|
+/// The code of one raising call, or `None` when it was accepted or the
+/// failure is outside the coded taxonomy.
+fn rejection_code(action : () -> Unit raise @jobs.JobsError) -> String? {
+  let outcome : Result[Unit, @jobs.JobsError] = try {
+    action()
+    Ok(())
+  } catch {
+    error => Err(error)
+  }
+  match outcome {
+    Ok(_) => None
+    Err(error) => error.code()
+  }
+}
+
+///|
 /// The error message one raising call produced, or `"accepted"`.
 fn rejection(action : () -> Unit raise @jobs.JobsError) -> String {
   let outcome : Result[Unit, @jobs.JobsError] = try {
@@ -107,6 +123,7 @@ test "the registry commits a job, isolates owners, and hands the result once" {
   settle_started_job(fixture, id, {
     status: @jobs.Completed,
     detail: Some("exit code: 0"),
+    exit_code: Some(0),
     result: Some("done"),
   })
   assert_eq(settled.has(id.value), true)
@@ -233,6 +250,7 @@ test "kill requests cancellation and merges the reason into the settlement" {
           (handle.settle)({
             status: @jobs.Killed,
             detail: Some("signal: SIGTERM"),
+            exit_code: None,
             result: None,
           })
         },
@@ -467,4 +485,116 @@ test "teardown cancels live jobs and drops the records" {
     }),
     "unknown job " + id.value,
   )
+}
+
+///|
+test "registry refusals carry the upstream JobError codes (jobs.spec.ts)" {
+  let fixture = mount_registry()
+  let owner = Some(@session.session_id("owner"))
+  // The closed table mirrors upstream's six codes.
+  assert_eq(@jobs.job_error_codes.length(), 6)
+  assert_eq(
+    rejection_code(fn() raise @jobs.JobsError {
+      let _ = fixture.registry.start(plain_spec("bash", "x", owner))
+      ()
+    }),
+    Some("JOB_CONTROLLER_UNAVAILABLE"),
+  )
+  let _ = match fixture.registry.attach_controller("host", fixture.ctx) {
+    Ok(dispose) => dispose
+    Err(message) => abort("controller rejected: " + message)
+  }
+  // Unknown ids and foreign callers are distinct coded refusals.
+  assert_eq(
+    rejection_code(fn() raise @jobs.JobsError {
+      let _ = fixture.registry.get(
+        @jobs.job_id("bash-99"),
+        caller=@session.session_id("owner"),
+      )
+      ()
+    }),
+    Some("JOB_NOT_FOUND"),
+  )
+  let id = start_plain(fixture.registry, plain_spec("bash", "owned", owner))
+  assert_eq(
+    rejection_code(fn() raise @jobs.JobsError {
+      let _ = fixture.registry.read(id, caller=@session.session_id("other"))
+      ()
+    }),
+    Some("JOB_FOREIGN_SESSION"),
+  )
+  // An owner session with no live agent is the missing-owner refusal.
+  assert_eq(
+    rejection_code(fn() raise @jobs.JobsError {
+      let _ = fixture.registry.start(
+        plain_spec("bash", "ghost", Some(@session.session_id("ghost"))),
+      )
+      ()
+    }),
+    Some("JOB_OWNER_NOT_LIVE"),
+  )
+  // The limit refusal is coded; validation failures upstream raised as
+  // plain errors stay uncoded.
+  let config : @jobs.JobsConfig = {
+    ..@jobs.jobs_config(),
+    max_concurrent_jobs_per_owner: 1,
+  }
+  let limited = @jobs.LocalJobRegistry::new(
+    agents=fixture.agents,
+    sessions=fixture.sessions,
+    config~,
+  )
+  let _ = match limited.attach_controller("host", fixture.ctx) {
+    Ok(dispose) => dispose
+    Err(message) => abort("controller rejected: " + message)
+  }
+  let _first = start_plain(limited, plain_spec("bash", "one", owner))
+  assert_eq(
+    rejection_code(fn() raise @jobs.JobsError {
+      let _ = limited.start(plain_spec("bash", "two", owner))
+      ()
+    }),
+    Some("JOB_LIMIT_REACHED"),
+  )
+  assert_eq(
+    rejection_code(fn() raise @jobs.JobsError {
+      let _ = limited.start(plain_spec("", "blank-kind", owner))
+      ()
+    }),
+    None,
+  )
+}
+
+///|
+test "reports the producer exit code on the view only once settled (jobs.spec.ts)" {
+  let fixture = mount_registry()
+  let _ = match fixture.registry.attach_controller("host", fixture.ctx) {
+    Ok(dispose) => dispose
+    Err(message) => abort("controller rejected: " + message)
+  }
+  let id = start_with(
+    fixture,
+    "bash",
+    "build",
+    Some(@session.session_id("owner")),
+    fn(handle) {
+      (handle.append)("partial\n", None)
+      { cancel: fn(_reason) { () }, }
+    },
+  )
+  // Nothing to report while the process is live.
+  assert_eq(
+    fixture.registry.get(id, caller=@session.session_id("owner")).exit_code,
+    None,
+  )
+  settle_started_job(fixture, id, {
+    status: @jobs.Completed,
+    detail: Some("exit code: 71"),
+    exit_code: Some(71),
+    result: None,
+  })
+  let view = fixture.registry.get(id, caller=@session.session_id("owner"))
+  assert_eq(view.status, @jobs.Completed)
+  assert_eq(view.detail, Some("exit code: 71"))
+  assert_eq(view.exit_code, Some(71))
 }

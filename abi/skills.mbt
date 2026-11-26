@@ -118,7 +118,9 @@ fn mount_skills(state : HostState) -> Unit raise {
   }
   let _ = state.skills.register_provider(
     state.ctx,
-    @skill.filesystem_provider(fs, roots),
+    @skill.filesystem_provider(fs, roots, warn=fn(message) {
+      emit_warning(message)
+    }),
   )
   let _ = match state.tools.register(@tool_skill.skill_tool(state.skills)) {
     Ok(_) => ()

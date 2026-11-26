@@ -254,7 +254,9 @@ fn payload_preset(data : Json) -> String? {
 
 ///|
 /// Build the `agentPreset` projection definition: initialized from the
-/// header's creation-time preset and advanced by selection events.
+/// header's creation-time preset and advanced by selection events. The
+/// saved selection is authoritative for restoration: subagent composition
+/// reads it independently of its creator (`dsh-subagent` README).
 /// Source: `session.ts:38-47` `agentPresetProjectionDefinition`.
 pub fn agent_preset_projection() -> @session_projection.ProjectionDefinition {
   @session_projection.ProjectionDefinition::new(

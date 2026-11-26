@@ -12,6 +12,8 @@ import {
 }
 
 // Values
+pub let job_error_codes : Array[String]
+
 pub fn job_id(String) -> @util.Branded[JobIdTag]
 
 pub fn job_registered_to_json(JobRegisteredData) -> Json
@@ -19,6 +21,8 @@ pub fn job_registered_to_json(JobRegisteredData) -> Json
 pub fn job_settled_to_json(JobSettledData) -> Json
 
 pub fn jobs_config() -> JobsConfig
+
+pub fn jobs_error_info(Error) -> (String, String)?
 
 pub let registered_event : String
 
@@ -41,6 +45,7 @@ pub(all) suberror JobsError {
   InvalidArgument(String)
   Session(String)
 }
+pub fn JobsError::code(Self) -> String?
 pub fn JobsError::message(Self) -> String
 pub impl Show for JobsError
 
@@ -104,6 +109,7 @@ pub impl @scope.ScopeLayer for JobLayer
 pub(all) struct JobOutcome {
   status : JobStatus
   detail : String?
+  exit_code : Int?
   result : String?
 } derive(Eq, @debug.Debug)
 
@@ -202,6 +208,7 @@ pub(all) struct JobView {
   status : JobStatus
   progress : String?
   detail : String?
+  exit_code : Int?
   started_at : Int64
   finished_at : Int64?
   output : JobOutputView

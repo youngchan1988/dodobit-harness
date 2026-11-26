@@ -47,7 +47,15 @@ pub fn abi_list_skills(session_id : String) -> String {
     }
     ok_json(Json::array(items))
   } catch {
-    error => error_json(@llm.error_chain(error))
+    // A provider's malformed catalog fails as a coded SkillError; its
+    // message is the useful text (the type has no Show impl).
+    error =>
+      error_json(
+        match @skill.skill_error_info(error) {
+          Some((message, _)) => message
+          None => @llm.error_chain(error)
+        },
+      )
   }
 }
 
