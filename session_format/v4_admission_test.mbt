@@ -281,6 +281,155 @@ test "v4 restore rejects duplicate catalog children and keeps valid facts" {
 }
 
 ///|
+/// A native version-3 catalog payload, with the caller's overrides applied.
+/// Source: `codec.spec.ts:172` the `{ ...catalog.data, ...descriptor }` shape.
+fn native_catalog_fact(overrides : Map[String, Json]) -> Json {
+  let fields : Map[String, Json] = {
+    "version": Json::number(3.0),
+    "childId": Json::string("child"),
+    "childCreatedAt": Json::number(2.0),
+    "mode": Json::string("continuable"),
+    "label": Json::string("Named"),
+    "name": Json::string("reviewer"),
+  }
+  for key, value in overrides {
+    fields[key] = value
+  }
+  Json::object(fields)
+}
+
+///|
+/// Restore one `subagent/catalog` row through the native v4 reader, returning
+/// the accepted event count or the rejection text.
+fn v4_catalog_outcome(rows : Array[Json]) -> Result[Int, String] {
+  let known = v4_add_type(v4_known_types(), "subagent/catalog")
+  let artifact = match v4_artifact(rows, false, None) {
+    Ok(artifact) => artifact
+    Err(error) => abort("fixture failed: " + error)
+  }
+  match @session_format.restore_released_v4_artifact(artifact, known) {
+    Ok(restored) => Ok(restored.events.length())
+    Err(error) => Err(error.message())
+  }
+}
+
+///|
+/// The rejection text of one catalog payload, or `"accepted"`.
+fn v4_catalog_error(data : Json) -> String {
+  match v4_catalog_outcome([v4_row("subagent/catalog", data)]) {
+    Ok(_) => "accepted"
+    Err(message) => message
+  }
+}
+
+///|
+test "v4 restore admits a native named catalog fact (codec.spec.ts:203)" {
+  let descriptors : Array[Map[String, Json]] = [
+    {},
+    { "mode": Json::string("external") },
+  ]
+  for overrides in descriptors {
+    match
+      v4_catalog_outcome([
+        v4_row("subagent/catalog", native_catalog_fact(overrides)),
+      ]) {
+      Ok(count) => assert_eq(count, 1)
+      Err(message) => abort("named catalog fact was refused: " + message)
+    }
+  }
+  // An external child may omit the label entirely.
+  let external = native_catalog_fact({ "mode": Json::string("external") })
+  match external {
+    Object(fields) => {
+      let _ = fields.remove("label")
+      match
+        v4_catalog_outcome([v4_row("subagent/catalog", Json::object(fields))]) {
+        Ok(count) => assert_eq(count, 1)
+        Err(message) =>
+          abort("label-free external fact was refused: " + message)
+      }
+    }
+    _ => abort("expected an object payload")
+  }
+}
+
+///|
+test "v4 restore rejects invalid names in native catalog v3 (codec.spec.ts:172)" {
+  let names : Array[Json] = [
+    Json::string(""),
+    Json::string("Reviewer"),
+    Json::string("a/b"),
+    Json::string("1reviewer"),
+    Json::string("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+    Json::string("lead"),
+  ]
+  for name in names {
+    for mode in ["continuable", "external"] {
+      let message = v4_catalog_error(
+        native_catalog_fact({ "mode": Json::string(mode), "name": name }),
+      )
+      assert_eq(
+        message, "subagent/catalog requires a supported versioned catalog fact",
+      )
+    }
+  }
+}
+
+///|
+test "v4 restore rejects an invalid native named catalog fact (codec.spec.ts:216)" {
+  let descriptors : Array[Map[String, Json]] = [
+    { "label": Json::null() },
+    { "name": Json::null() },
+    { "mode": Json::string("external"), "label": Json::number(1.0) },
+    { "mode": Json::string("one-shot") },
+    { "mode": Json::string("unknown") },
+    { "childId": Json::number(1.0) },
+  ]
+  for overrides in descriptors {
+    assert_eq(
+      v4_catalog_error(native_catalog_fact(overrides)),
+      "subagent/catalog requires a supported versioned catalog fact",
+    )
+  }
+  // A missing name is not a version-3 fact either.
+  let without_name = native_catalog_fact({})
+  match without_name {
+    Object(fields) => {
+      let _ = fields.remove("name")
+      assert_eq(
+        v4_catalog_error(Json::object(fields)),
+        "subagent/catalog requires a supported versioned catalog fact",
+      )
+    }
+    _ => abort("expected an object payload")
+  }
+}
+
+///|
+test "v4 restore rejects a repeated sibling name in own catalog facts (codec.spec.ts:184)" {
+  let named = fn(child_id : String, name : String) -> Json {
+    v4_row(
+      "subagent/catalog",
+      native_catalog_fact({
+        "childId": Json::string(child_id),
+        "name": Json::string(name),
+      }),
+    )
+  }
+  match
+    v4_catalog_outcome([named("first", "reviewer"), named("second", "checker")]) {
+    Ok(count) => assert_eq(count, 2)
+    Err(message) => abort("distinct sibling names were refused: " + message)
+  }
+  match
+    v4_catalog_outcome([named("first", "reviewer"), named("second", "reviewer")]) {
+    Ok(_) => fail("expected the repeated sibling name to be refused")
+    Err(message) =>
+      assert_true(message.contains("duplicate catalog child name reviewer"))
+  }
+}
+
+///|
 test "v4 restore refuses an unknown required type but admits the catalog vocabulary" {
   // `restore` only interprets the types its caller declares known.
   let artifact = match

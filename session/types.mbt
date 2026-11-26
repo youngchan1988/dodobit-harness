@@ -846,6 +846,27 @@ pub(all) struct SessionEvent {
 } derive(Eq, Debug)
 
 ///|
+/// One event proposed for a batched append, without an assigned sequence or
+/// time.
+///
+/// The TS `SessionEventInput` (`types.ts:492`) is a positional tuple
+/// `[type, data, opts?]`, where `opts` exists only for surface event types.
+/// The port derives the type from the payload and has no type-level union
+/// discrimination on tuple arity, so one record carries the payload and the
+/// optional surface intent, and `session.mbt`'s `surface_op_of` enforces the
+/// same "surface metadata only on surface types" rule at admission.
+/// Source: `types.ts:492` `SessionEventInput`.
+pub(all) struct SessionAppendInput {
+  /// The event payload; snapshotted before any sequence is assigned.
+  data : SessionEventData
+  /// How the event enters the ordered surface; required for message-producing
+  /// types and forbidden on log-only ones.
+  surface_op : SurfaceOp?
+  /// Complete non-empty set of known earlier source-event seqs.
+  source_event_seqs : Array[SessionSeq]?
+}
+
+///|
 /// The appendable event-type key of one event, plugin-owned extensions included.
 /// Source: `types.ts:409` `SessionEventType`.
 pub fn SessionEvent::event_type(self : SessionEvent) -> String {

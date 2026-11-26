@@ -44,6 +44,7 @@ pub struct ProjectionHandle {
   // private fields
 }
 pub fn ProjectionHandle::dispose(Self) -> Unit
+pub fn ProjectionHandle::reader_for(Self, @session.Session) -> () -> Json raise ProjectionError
 pub fn ProjectionHandle::state_of(Self, @session.Session) -> Json raise ProjectionError
 
 pub(all) struct ProjectionRestore {

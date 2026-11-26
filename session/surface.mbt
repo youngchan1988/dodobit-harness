@@ -429,6 +429,23 @@ fn create_fold_state() -> SurfaceFoldState {
 }
 
 ///|
+/// Clone one fold state so a batch can be planned against a copy.
+/// Source: `surface.ts:663-668` `prepareBatch`'s staged state.
+fn clone_fold_state(state : SurfaceFoldState) -> SurfaceFoldState {
+  let messages : Map[SessionSeq, @llm.Message] = Map([])
+  for entry in state.projected_messages {
+    messages.set(entry.0, entry.1)
+  }
+  {
+    nodes: state.nodes.copy(),
+    replace_generation: state.replace_generation,
+    content_generation: state.content_generation,
+    projected_messages: messages,
+    projections: state.projections.copy(),
+  }
+}
+
+///|
 /// Validate event-local surface eligibility and return its operation.
 /// Source: `surface.ts:281` `surfaceOpOf`.
 fn surface_op_of(event : SessionEvent) -> SurfaceOp? raise SessionSurfaceError {
@@ -527,10 +544,13 @@ fn assert_source_event_references(
 /// referenced earlier `request/header`. The `deferLoading !== true`
 /// rejection has no counterpart — the port's `Bool` encodes the absent field
 /// as `false` (see the file header).
+///
+/// `read` resolves an absolute seq to the event at that position, including
+/// candidates the caller has not committed yet; `None` is a seq outside the
+/// readable window (TS's `undefined` array slot).
 fn assert_developer_header(
   event : SessionEvent,
-  events : Array[SessionEvent],
-  base_seq : SessionLogOffset,
+  read : (Int) -> SessionEvent?,
 ) -> Unit raise SessionSurfaceError {
   let data = match event.data {
     DeveloperMessage(data) => data
@@ -544,12 +564,7 @@ fn assert_developer_header(
     None => return
     Some(header_seq) => header_seq
   }
-  let header_index = header_seq.value - base_seq.value
-  let header_event = if header_index >= 0 && header_index < events.length() {
-    Some(events[header_index])
-  } else {
-    None
-  }
+  let header_event = read(header_seq.value)
   let tools = match header_event {
     Some({ data: RequestHeader(header), .. }) =>
       if header_seq.value < event.seq.value {
@@ -720,8 +735,7 @@ fn tool_result_shape(data : ToolResultData) -> ToolResultData {
 fn assert_tool_result_rewrite(
   event : SessionEvent,
   shadowed_seqs : Array[SessionSeq],
-  events : Array[SessionEvent],
-  base_seq : SessionLogOffset,
+  read : (Int) -> SessionEvent?,
 ) -> Unit raise SessionSurfaceError {
   let replacement = match event.data {
     ToolResult(data) => data
@@ -733,14 +747,9 @@ fn assert_tool_result_rewrite(
     )
   }
   for original_seq in shadowed_seqs {
-    let index = original_seq.value - base_seq.value
-    let original = if index >= 0 && index < events.length() {
-      match events[index].data {
-        ToolResult(data) => Some(data)
-        _ => None
-      }
-    } else {
-      None
+    let original = match read(original_seq.value) {
+      Some({ data: ToolResult(data), .. }) => Some(data)
+      _ => None
     }
     match original {
       None =>
@@ -768,16 +777,15 @@ fn assert_system_head_rewrite(
   state : SurfaceFoldState,
   start_idx : Int,
   shadowed_seqs : Array[SessionSeq],
-  events : Array[SessionEvent],
-  base_seq : SessionLogOffset,
+  read : (Int) -> SessionEvent?,
 ) -> Unit raise SessionSurfaceError {
   if start_idx != 0 {
     return
   }
-  let head_index = state.nodes[0].value - base_seq.value
-  let head_is_system = head_index >= 0 &&
-    head_index < events.length() &&
-    events[head_index].data is SystemMessage(_)
+  let head_is_system = match read(state.nodes[0].value) {
+    Some({ data: SystemMessage(_), .. }) => true
+    _ => false
+  }
   if !head_is_system {
     return
   }
@@ -829,9 +837,44 @@ fn find_projection(
 }
 
 ///|
+/// Resolve one absolute seq against the committed window plus, when supplied,
+/// the candidates immediately following it. TS's `read` closure in
+/// `planSurfaceEvent` has the same offset arithmetic and returns `undefined`
+/// outside the combined window.
+/// Source: `surface.ts:526-529` `planSurfaceEvent`'s `read`.
+fn read_window_event(
+  events : Array[SessionEvent],
+  base_seq : SessionLogOffset,
+  candidates : Array[SessionEvent]?,
+  seq : Int,
+) -> SessionEvent? {
+  let index = seq - base_seq.value
+  if index < 0 {
+    return None
+  }
+  if index < events.length() {
+    return Some(events[index])
+  }
+  match candidates {
+    None => None
+    Some(candidates) => {
+      let offset = index - events.length()
+      if offset < candidates.length() {
+        Some(candidates[offset])
+      } else {
+        None
+      }
+    }
+  }
+}
+
+///|
 /// Validate one event at its replay boundary and prepare its atomic fold
 /// transition.
-/// Source: `surface.ts:461` `planSurfaceEvent`.
+/// Source: `surface.ts:461` `planSurfaceEvent`. `candidates` are the
+/// consecutive events that will follow the committed window; a projection's
+/// context sees the combined window, and every earlier-position read resolves
+/// through both, which is what lets one batch reference an event inside it.
 fn plan_surface_event(
   state : SurfaceFoldState,
   event : SessionEvent,
@@ -839,6 +882,7 @@ fn plan_surface_event(
   events : Array[SessionEvent],
   base_seq : SessionLogOffset,
   projections : Array[&SessionMessageProjection],
+  candidates? : Array[SessionEvent],
 ) -> SurfacePlan? raise SessionSurfaceError {
   if event.seq != expected_seq {
     raise Rejected(
@@ -846,13 +890,28 @@ fn plan_surface_event(
     )
   }
   let surface_op = validate_surface_metadata_raise(event)
-  assert_developer_header(event, events, base_seq)
+  let read = fn(seq : Int) -> SessionEvent? {
+    read_window_event(events, base_seq, candidates, seq)
+  }
+  assert_developer_header(event, read)
   match find_projection(projections, event.event_type()) {
     Some(projection) => {
+      // The TS getter materializes the combined window only when a projection
+      // reads it; the port builds the one array at the same point.
+      let window = match candidates {
+        None => events
+        Some(candidates) => {
+          let window = events.copy()
+          for event in candidates {
+            window.push(event)
+          }
+          window
+        }
+      }
       let messages = match
         projection.project(event, {
           nodes: state.nodes,
-          events,
+          events: window,
           base_seq,
           messages: state.projected_messages,
         }) {
@@ -878,14 +937,13 @@ fn plan_surface_event(
     Replace(start, end) => {
       let range = replacement_range(state, start, end)
       assert_source_event_references(event, range.shadowed_seqs)
-      assert_tool_result_rewrite(event, range.shadowed_seqs, events, base_seq)
+      assert_tool_result_rewrite(event, range.shadowed_seqs, read)
       assert_system_head_rewrite(
         event,
         state,
         range.start_idx,
         range.shadowed_seqs,
-        events,
-        base_seq,
+        read,
       )
       Some(
         ReplacePlan({
@@ -1117,6 +1175,105 @@ fn SurfaceManager::validate_next_raise(
     self.projections,
   )
   self.pending_plan = Some({ event, expected_seq, plan, })
+}
+
+///|
+/// Validate consecutive candidates against an isolated surface fold and return
+/// the callback that adopts the validated result.
+/// Source: `surface.ts:660` `prepareBatch`.
+///
+/// The committed surface is untouched until the returned callback runs, so a
+/// rejected member leaves both the log and the surface at their previous
+/// position. A batch of plain appends is planned against the live state (pure
+/// reads only); any replacement or projected event stages the plan on a copy of
+/// the fold state, because the next member must see the previous member's
+/// effect.
+pub fn SurfaceManager::prepare_batch(
+  self : SurfaceManager,
+  events : Array[SessionEvent],
+) -> Result[() -> Unit, SessionSurfaceError] {
+  Ok(self.prepare_batch_raise(events)) catch {
+    error => Err(error)
+  }
+}
+
+///|
+/// The raising body of `prepare_batch`.
+fn SurfaceManager::prepare_batch_raise(
+  self : SurfaceManager,
+  events : Array[SessionEvent],
+) -> (() -> Unit) raise SessionSurfaceError {
+  self.assert_projections()
+  self.process_delta()
+  if events.length() == 0 {
+    return fn() { () }
+  }
+  let start = self.base_seq.value + self.log.length()
+  let last_seq = seq_of(start + events.length() - 1)
+  let plans : Array[SurfacePlan?] = []
+  if self.batch_is_append_only(events) {
+    for index, event in events {
+      plans.push(
+        plan_surface_event(
+          self.state,
+          event,
+          seq_of(start + index),
+          self.log,
+          self.base_seq,
+          self.projections,
+          candidates=events,
+        ),
+      )
+    }
+    return fn() {
+      for plan in plans {
+        apply_surface_plan(self.state, plan) |> ignore
+      }
+      self.last_processed_seq = At(last_seq)
+      self.pending_plan = None
+    }
+  }
+  let staged = clone_fold_state(self.state)
+  for index, event in events {
+    let plan = plan_surface_event(
+      staged,
+      event,
+      seq_of(start + index),
+      self.log,
+      self.base_seq,
+      self.projections,
+      candidates=events,
+    )
+    apply_surface_plan(staged, plan) |> ignore
+    plans.push(plan)
+  }
+  fn() {
+    for plan in plans {
+      apply_surface_plan(self.state, plan) |> ignore
+    }
+    self.last_processed_seq = At(last_seq)
+    self.pending_plan = None
+  }
+}
+
+///|
+/// Whether every member only appends and no member needs a projection.
+/// Source: `surface.ts:664-666` the fast-path predicate.
+fn SurfaceManager::batch_is_append_only(
+  self : SurfaceManager,
+  events : Array[SessionEvent],
+) -> Bool {
+  for event in events {
+    match event.surface_op {
+      None => ()
+      Some(Append) => ()
+      Some(Replace(_, _)) => return false
+    }
+    if find_projection(self.projections, event.event_type()) is Some(_) {
+      return false
+    }
+  }
+  true
 }
 
 ///|

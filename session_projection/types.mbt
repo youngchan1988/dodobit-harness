@@ -129,8 +129,12 @@ pub(all) struct ProjectionDefinition {
   /// Client view. `None` for host-only units, which are omitted from client
   /// snapshots and checkpointed like every other unit.
   wire : ProjectionWire?
-  /// Persisted-cache invalidation version: bump whenever the serialized state
-  /// fields or the fold semantics change. Non-negative.
+  /// Non-negative persisted-cache invalidation version. Bump when state fields
+  /// or fold semantics change, except for optional additions whose absence
+  /// preserves historical meaning and whose old-checkpoint suffix replay
+  /// matches full replay. Test that equivalence before retaining a version;
+  /// schema acceptance alone is insufficient.
+  /// Source: `index.ts:124-129` `stateVersion`.
   state_version : Int
 }
 

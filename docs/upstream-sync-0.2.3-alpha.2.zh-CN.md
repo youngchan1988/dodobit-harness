@@ -246,3 +246,82 @@ resolveIntercept 重命名、root symbol）、
 会重排 `abi/*`、`agent-loop/agent.mbt`、`agent/model_selection.mbt`、
 `session/session_test.mbt` 等基线未格式化文件，这些纯格式差异已回退，不计入本阶段。
 `git diff --check` 通过。
+
+## 阶段 3 交付（2026-11-26）
+
+**上游来源**：`b5969f9e8d`/`748c53b865`/`b3d570cdf8`（`append` 的多事件、单对象与位置元组三种
+形态）、`5e77db2d5c`（拒绝稀疏成员、隔离 surface 选项）、`92f6142abd`（按绝对 seq 的可选读取）、
+`9d18b68095`（快照后再分配批次序号）、`876c4a4f78`/`1e7f265cfd`/`e767bef144`（批次 API 声明与
+覆盖）、`143fabbc34`（共享 live append 校验、暴露批次发布）、`e00af4f994`（批次前的惰性 surface
+读取）、`7f6b7ba4b6`（批次发布元数据收窄为当前事件）、`e25df02c51`（`buildSessionHeader`、
+`validateSessionLog`、`needsInheritedSeedMarker`、`SessionForkError` 模块化）、
+`eb1713f856`（已释放单位保留在 checkpoint）、`fcca540841`（`ProjectionHandle.readerFor`）、
+`bfc89ed4a9`（`stateVersion` 的保留规则）、`3259436cb1`/`0eb1bb52e2`/`a0cda70705`
+（`action-cards/decision`、`team/mode`、`workspace-root/change` 词汇）、
+`ff563d07e0`/`a7f21a8dd6`/`4c933aad1f`/`6c0b6c7aa3`（原生 v4 目录事实 v3：子代理名称与校验）。
+
+**采纳的语义**：
+
+1. `Session::append_batch` 承接 TS 的 `append(inputs)` 重载：整批先快照（`copy_event_data` +
+   `sourceEventSeqs` 拷贝）、再按 `log.length` 连续分配 seq、逐条验证、`SurfaceManager::prepare_batch`
+   一次性规划后提交；任一条被拒时日志与 surface 均不变。空批次不记录任何事件，单成员批次等价于单条
+   `append`，但两者都先过 `publication_entry` 的存储成员检查。`session/event` 监听器快照整批只取
+   一次（`SessionStore::publish_batch`）：批内 member 0 发布期间新注册的监听器不会收到本批后续
+   成员，只会收到之后 append 的事件。
+2. `SurfaceManager::prepare_batch` 按「已提交日志 + 本批候选」的合并窗口规划：`developer/message`
+   的 `headerSeq`、`tool/result` 重写与 node 0 系统头保护都通过同一个 `read(seq)` 闭包解析，因此
+   同批前面的成员可以被后面的成员引用或替换；纯追加批次直接在 live 状态上规划，含替换/投影的批次先
+   在状态副本上演练，接受后一次性应用。
+3. `Session::current_batch_publication` 在每条成员发布时返回该成员事件（`7f6b7ba4b6` 的收窄形状），
+   监听器因此看到完整日志、最终 surface 与当前成员；批内重入 `append` 由既有包含逻辑拒绝并告警，
+   延迟 detach 在最后一条成员发布后才生效。
+4. 会话创建/校验入口按上游拆分：`build_session_header`（`SessionStore::build_created` 的唯一实现）、
+   `validate_session_log`（五种组合的接受/拒绝与 `Session::create`/`from_restore` 一致，含 snapshot
+   模式先校验事件、restored 模式先校验头部的顺序）、`needs_inherited_seed_marker`（cut 上的标记
+   判定）。fork 错误分类（`SessionNotFound`/`SessionNotLive`/`SessionAlreadyExists`/
+   `InvalidBoundary`）与 `build_fork_seed` 维持上一轮语义，只补公开入口与用例。
+5. `session_projection` 的已释放单位语义：最后一次 `dispose` 后注册项以 `refs == 0` 留在表中，
+   驱动/`snapshot`/`cached_snapshot`/`state_of`/`view_checkpoint`/`restore`/`restore_floor`/
+   `hydrate`/`summary_keys`/`on_session_created` 全部跳过它；`checkpoint` 仍返回该 Session 的最后
+   一个 cell（保留句柄的读取可继续推进它，未读过则无行）；同 key 重新注册会替换为全新单位并重新折叠
+   日志，而不是续用冻结的 cell。`ProjectionHandle::reader_for` 提供绑定到单个 Session 的读取闭包，
+   绑定本身不读取状态。
+6. 事件词汇按上游生成顺序补入 `action-cards/decision`、`team/mode`、`workspace-root/change`
+   （65 项），使上游写出的持久日志在本仓仍可读。
+7. v4 原生目录事实接受 `version: 3`：`childId` 字符串、`mode` ∈ {`continuable`, `external`}、
+   `name` 满足 `^[a-z][a-z0-9-]{0,31}$` 且不等于保留名 `lead`、`continuable` 必须带字符串
+   `label`、`label` 出现时必须是字符串、`childCreatedAt` 仍是计数；同一 artifact 内兄弟名称重复
+   以 `duplicate catalog child name <name>` 拒绝，`childId` 重复规则不变；v0–v2 仍走原
+   `catalog_fact`。
+
+**未采纳的上游用例及原因**：
+
+- 稀疏批次成员（`append.spec.ts:9`）：MoonBit `Array` 没有空洞，`empty member at index N` 无
+  生产者；空批次与单成员批次覆盖其余形态（见 `append_batch_test.mbt` 头部）。
+- 位置元组与 `Proxy` 包装（`append.spec.ts:47`）：`SessionAppendInput` 是记录而非
+  `[type, data, opts?]` 元组，直接以 `append`/`append_batch` 两种调用形态覆盖。
+- 载荷 getter 重入与 `internal/dispatch` 否决（`append.spec.ts:126`, `:196`）：类型化载荷没有
+  getter；监听器失败按既有包含策略告警而不否决提交。`assigns consecutive sequences…` 改由
+  「整批快照后再分配序号」用例覆盖可观测部分。
+- 共享 fork 的父前缀持久化顺序（`e50e24de40`，`agent-loop/tests/fork-source.spec.ts`）：该语义
+  完全落在 `dsh-agent-loop` + SQLite/JSONL 宿主持久化事务里，本轮不移植宿主持久化；`fork`/
+  `build_fork_seed` 的会话侧语义保持上一轮实现。
+- `onEventChanged` 事件级变更帧与 `945006c984` 的逐事件帧发布：对应客户端帧生产者未移植；
+  `onChanged` 每键投递保持原样（`projection.mbt` 头部记录）。
+- `register` 的异步获取窗口（await-before-publish、unload-before-handoff、未处理拒绝日志）与
+  Typert 远端查找：端口无 Promise/异步激活与 Typert 机制，`reader_for` 只保留同步句柄契约。
+- `SessionHeader.cwd` 的「生产者先规范化」注释、`system/message` 的新文档块与 README/i18n、
+  `package.json` 变更：文档/宿主打包内容，行为由阶段 4（system-prompt）与阶段 7
+  （working-directory）承接。
+- `Object.freeze`/`Object.isFrozen` 断言与 TS 原型/信封形状检查：与既有偏差一致（值语义、类型化
+  信封），用例改断言可观测结果。
+
+**验收**：`moon check --target wasm-gc` 0 错误、732 警告（与基线相同，逐条核对新增告警为 0）；
+聚焦测试 `moon test --target wasm-gc session` 309/309、`session_format` 172/172、
+`session_projection` 58/58；全量 `moon test --target wasm-gc` 1,616/1,616。
+按包路径重新生成接口：`session` 新增 `build_session_header`、`validate_session_log`、
+`needs_inherited_seed_marker`、`SessionAppendInput`、`Session::append_batch`、
+`Session::current_batch_publication`、`SurfaceManager::prepare_batch`；`session_projection`
+新增 `ProjectionHandle::reader_for`；`session_format` 无接口变化（v3 目录事实校验是包内私有）。
+`moon fmt` 仅作用于本阶段文件；全量格式化会重排的 `session/session_test.mbt` 已回退。
+`git diff --check` 通过。
