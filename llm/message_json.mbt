@@ -33,6 +33,10 @@
 // cannot hold in the first place: `MessageSource.Model`'s replay state is
 // `String?` here (`llm/types.mbt`) where TS carries arbitrary lossless JSON, so
 // the codec stores it as a JSON string, which is exactly the port's domain.
+//
+// The 0.2.3-alpha.2 sync added `MessageSource.SystemPrompt`'s admission flags
+// (`reset`, `complete`) and its per-source `sections` attribution; both ride
+// the durable wire because the Session log stores the source verbatim.
 
 ///|
 /// The object payload of one JSON value, when it is an object.
@@ -458,6 +462,154 @@ fn context_form_from_json(fields : Map[String, Json]) -> ContextForm? {
 }
 
 ///|
+/// Project one system-prompt section record into JSON. Field order and names
+/// match the producer's object literal (`kind`, then `sections`, `reset`,
+/// `complete` on the source; `name`, `order`, `state`, `contentIndex`,
+/// `noticeIndex` on a section):
+/// `SystemPromptSectionState` in `message.ts` and `admission.ts`
+/// `appendSection`/`appendRetirement`.
+fn system_prompt_section_to_json(section : SystemPromptSectionState) -> Json {
+  let fields : Map[String, Json] = Map([])
+  fields["name"] = Json::string(section.name)
+  match section.state {
+    Active(order, content_index) => {
+      fields["order"] = Json::number(order.to_double())
+      fields["state"] = Json::string("active")
+      fields["contentIndex"] = Json::number(content_index.to_double())
+    }
+    Retired => fields["state"] = Json::string("retired")
+  }
+  match section.notice_index {
+    Some(indexes) => {
+      let encoded : Array[Json] = []
+      for index in indexes {
+        encoded.push(Json::number(index.to_double()))
+      }
+      fields["noticeIndex"] = Json::array(encoded)
+    }
+    None => ()
+  }
+  Json::object(fields)
+}
+
+///|
+/// Read one system-prompt section record. An `active` section requires its
+/// order and content index; a `retired` section carries no content index, so
+/// one that names a `contentIndex` is refused.
+fn system_prompt_section_from_json(value : Json) -> SystemPromptSectionState? {
+  match as_object(value) {
+    None => None
+    Some(fields) => {
+      let name = match fields.get("name").bind(as_string) {
+        Some(name) => name
+        None => return None
+      }
+      let notice_index : Array[Int]? = match fields.get("noticeIndex") {
+        None => None
+        Some(value) =>
+          match as_array(value) {
+            None => return None
+            Some(items) => {
+              let indexes : Array[Int] = []
+              for item in items {
+                match as_number(item) {
+                  Some(number) => indexes.push(number.to_int())
+                  None => return None
+                }
+              }
+              Some(indexes)
+            }
+          }
+      }
+      let state = match fields.get("state").bind(as_string) {
+        Some("active") =>
+          match
+            (int_field(fields, "order"), int_field(fields, "contentIndex")) {
+            (Some(order), Some(content_index)) => Active(order, content_index)
+            _ => return None
+          }
+        Some("retired") =>
+          if fields.contains("contentIndex") {
+            return None
+          } else {
+            Retired
+          }
+        _ => return None
+      }
+      Some({ name, state, notice_index, })
+    }
+  }
+}
+
+///|
+/// Project one system-prompt source into JSON. Absent flags stay absent;
+/// `sections` is omitted on legacy whole-prompt messages.
+/// Source: `message.ts` `SystemPromptMessageSource` and `admission.ts`
+/// `replaceSystemPrompt`.
+fn system_prompt_source_to_json(source : SystemPromptSource) -> Json {
+  let fields : Map[String, Json] = Map([])
+  fields["kind"] = Json::string("system-prompt")
+  match source.sections {
+    Some(sections) => {
+      let encoded : Array[Json] = []
+      for section in sections {
+        encoded.push(system_prompt_section_to_json(section))
+      }
+      fields["sections"] = Json::array(encoded)
+    }
+    None => ()
+  }
+  if source.reset {
+    fields["reset"] = Json::boolean(true)
+  }
+  if source.complete {
+    fields["complete"] = Json::boolean(true)
+  }
+  Json::object(fields)
+}
+
+///|
+/// Read one system-prompt source. The two flags are `true`-only upstream, so
+/// any other representation is refused rather than coerced.
+fn system_prompt_source_from_json(
+  fields : Map[String, Json],
+) -> SystemPromptSource? {
+  let reset = match fields.get("reset") {
+    None => false
+    Some(value) =>
+      match value {
+        True => true
+        _ => return None
+      }
+  }
+  let complete = match fields.get("complete") {
+    None => false
+    Some(value) =>
+      match value {
+        True => true
+        _ => return None
+      }
+  }
+  match fields.get("sections") {
+    None => Some({ complete, reset, sections: None, })
+    Some(value) =>
+      match as_array(value) {
+        None => None
+        Some(items) => {
+          let decoded : Array[SystemPromptSectionState] = []
+          for item in items {
+            match system_prompt_section_from_json(item) {
+              Some(section) => decoded.push(section)
+              None => return None
+            }
+          }
+          Some({ complete, reset, sections: Some(decoded), })
+        }
+      }
+  }
+}
+
+///|
 /// Project one message source into JSON. Source: the `MessageSourceMap` field
 /// names at `packages/llm/llm/src/message.ts:104-138`.
 pub fn message_source_to_json(source : MessageSource) -> Json {
@@ -489,7 +641,7 @@ pub fn message_source_to_json(source : MessageSource) -> Json {
         "kind": Json::string("tool"),
         "callId": Json::string(call_id.value),
       })
-    SystemPrompt => Json::object({ "kind": Json::string("system-prompt") })
+    SystemPrompt(source) => system_prompt_source_to_json(source)
   }
 }
 
@@ -504,7 +656,10 @@ pub fn message_source_from_json(value : Json) -> MessageSource? {
         Some(kind) =>
           match kind {
             "user" => Some(User)
-            "system-prompt" => Some(SystemPrompt)
+            "system-prompt" =>
+              system_prompt_source_from_json(fields).map(source => {
+                SystemPrompt(source)
+              })
             "model" =>
               match
                 (

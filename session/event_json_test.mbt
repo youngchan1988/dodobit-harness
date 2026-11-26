@@ -148,9 +148,12 @@ test "round-trips user, system, and developer messages" {
     ej_round_trip(ej_event(0, @session.UserMessage(user))).data,
     @session.UserMessage(user),
   )
-  let system = ej_message("system", System, @llm.SystemPrompt, [
-    @llm.Text({ text: "prompt", }),
-  ])
+  let system = ej_message(
+    "system",
+    System,
+    @llm.SystemPrompt(@llm.system_prompt_source()),
+    [@llm.Text({ text: "prompt", })],
+  )
   assert_eq(
     ej_round_trip(
       ej_event(

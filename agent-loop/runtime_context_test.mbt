@@ -272,7 +272,10 @@ test "appends the first rendered prompt, skips an unchanged one, and replaces th
   assert_eq(first.message.role, @llm.System)
   // Upstream's `createSystemMessage` attributes to the system-prompt producer,
   // so the source is the first-class `SystemPrompt` kind.
-  assert_eq(first.message.source, @llm.SystemPrompt)
+  assert_eq(
+    first.message.source,
+    @llm.SystemPrompt(@llm.system_prompt_source()),
+  )
   let head = commit(session, 1, first)
   let _ = append_user(session, "hello")
 

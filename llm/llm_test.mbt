@@ -666,11 +666,8 @@ test "project_tool_updates activates explicitly deferred baseline tools on addit
     Some(@llm.ToolUpdate::AdditionOnly),
     history=Some(history),
   )
-  assert_eq(projected.tools, [deferred])
-  assert_eq(projected.messages, [
-    @llm.Durable(prompt_message()),
-    @llm.Durable(added),
-  ])
+  assert_eq(projected.tools, [search_tool()])
+  assert_eq(projected.messages, [@llm.Durable(prompt_message())])
 }
 
 ///|
@@ -789,7 +786,8 @@ test "project_tool_updates omits removed definitions and removal blocks for addi
     @llm.Durable(prompt_message()),
     @llm.Durable(prompt_message()),
   ])
-  // A still-active fetched tool survives: only the removal block is dropped.
+  // A rebuilt baseline already declares the fetched tool: the prefix changes
+  // and the recorded addition blocks disappear with it.
   let partial = @llm.project_tool_updates(
     [
       @llm.Durable(prompt_message()),
@@ -800,11 +798,11 @@ test "project_tool_updates omits removed definitions and removal blocks for addi
     Some(@llm.ToolUpdate::AdditionOnly),
     history=Some({ tools: [search_tool()], updates: [history.updates[0]], }),
   )
-  assert_eq(partial.tools, [fetch_tool(defer_loading=true)])
-  assert_eq(durable_of(partial.messages[1]).content, [
-    @llm.ToolAddition("fetch"),
+  assert_eq(partial.tools, [fetch_tool()])
+  assert_eq(partial.messages, [
+    @llm.Durable(prompt_message()),
+    @llm.Durable(prompt_message()),
   ])
-  assert_eq(developer_contents(partial.messages), [[@llm.ToolAddition("fetch")]])
 }
 
 ///|
@@ -842,8 +840,10 @@ test "project_tool_updates re-offers an unchanged restored tool through its reco
     Some(@llm.ToolUpdate::AdditionOnly),
     history=Some(history),
   )
-  assert_eq(addition_only.tools, [search_tool(), fetch_tool()])
-  assert_eq(developer_contents(addition_only.messages), [])
+  assert_eq(addition_only.tools, [fetch_tool(), search_tool(defer_loading=true)])
+  assert_eq(developer_contents(addition_only.messages), [
+    [@llm.ToolAddition("search")],
+  ])
 }
 
 ///|
@@ -887,6 +887,374 @@ test "project_tool_updates declares a deferred tool once across removal and re-a
   ])
 }
 
+// --- content.spec.ts cases added by the 0.2.3-alpha.2 sync ---
+
+///|
+/// A tool schema with a free-form name and the empty parameter object the
+/// specs use.
+fn named_tool(name : String) -> @llm.ToolSchema {
+  {
+    defer_loading: false,
+    name,
+    description: name,
+    parameters: Json::object({}),
+  }
+}
+
+///|
+test "project_tool_updates rebuilds when adding the first tools to an empty set (content.spec.ts:461, removed=false)" {
+  let added = developer_message("d1", [
+    @llm.ToolAddition("fetch"),
+    @llm.Text({ text: "Keep this guidance.", }),
+  ])
+  let later = developer_message("d2", [@llm.ToolAddition("search")])
+  let history : @llm.ToolHistory = {
+    tools: [],
+    updates: [
+      { message_id: added.id, additions: [fetch_tool()], },
+      { message_id: later.id, additions: [search_tool()], },
+    ],
+  }
+  let messages : Array[@llm.RequestMessage] = [
+    @llm.Durable(prompt_message()),
+    @llm.Durable(added),
+    @llm.Durable(prompt_message()),
+    @llm.Durable(later),
+  ]
+  let projected = @llm.project_tool_updates(
+    messages,
+    [fetch_tool(), search_tool()],
+    Some(@llm.ToolUpdate::AdditionOnly),
+    history=Some(history),
+  )
+  assert_eq(projected.tools, [fetch_tool(), search_tool(defer_loading=true)])
+  assert_eq(developer_contents(projected.messages), [
+    [@llm.Text({ text: "Keep this guidance.", })],
+    [@llm.ToolAddition("search")],
+  ])
+  // The same request on an in-history route keeps its recorded blocks.
+  let in_history = @llm.project_tool_updates(
+    messages,
+    [fetch_tool(), search_tool()],
+    Some(@llm.ToolUpdate::InHistory),
+    history=Some(history),
+  )
+  assert_true(developer_contents(in_history.messages).contains(added.content))
+}
+
+///|
+test "project_tool_updates rebuilds when adding the first tools after a baseline removal (content.spec.ts:461, removed=true)" {
+  let removal = developer_message("d0", [@llm.ToolRemoval("search")])
+  let added = developer_message("d1", [
+    @llm.ToolAddition("fetch"),
+    @llm.Text({ text: "Keep this guidance.", }),
+  ])
+  let later = developer_message("d2", [@llm.ToolAddition("search")])
+  let history : @llm.ToolHistory = {
+    tools: [search_tool()],
+    updates: [
+      { message_id: removal.id, additions: [], },
+      { message_id: added.id, additions: [fetch_tool()], },
+      { message_id: later.id, additions: [search_tool()], },
+    ],
+  }
+  let projected = @llm.project_tool_updates(
+    [
+      @llm.Durable(prompt_message()),
+      @llm.Durable(removal),
+      @llm.Durable(added),
+      @llm.Durable(prompt_message()),
+      @llm.Durable(later),
+    ],
+    [fetch_tool(), search_tool()],
+    Some(@llm.ToolUpdate::AdditionOnly),
+    history=Some(history),
+  )
+  assert_eq(projected.tools, [fetch_tool(), search_tool(defer_loading=true)])
+  assert_eq(developer_contents(projected.messages), [
+    [@llm.Text({ text: "Keep this guidance.", })],
+    [@llm.ToolAddition("search")],
+  ])
+}
+
+///|
+test "project_tool_updates keeps additions deferred when an unactivated deferred declaration exists (content.spec.ts:493)" {
+  let deferred = search_tool(defer_loading=true)
+  let added = developer_message("d1", [@llm.ToolAddition("fetch")])
+  let messages : Array[@llm.RequestMessage] = [
+    @llm.Durable(prompt_message()),
+    @llm.Durable(added),
+  ]
+  let projected = @llm.project_tool_updates(
+    messages,
+    [deferred, fetch_tool()],
+    Some(@llm.ToolUpdate::AdditionOnly),
+    history=Some({
+      tools: [deferred],
+      updates: [{ message_id: added.id, additions: [fetch_tool()], }],
+    }),
+  )
+  assert_eq(projected.tools, [deferred, fetch_tool(defer_loading=true)])
+  assert_eq(projected.messages, messages)
+}
+
+///|
+test "project_tool_updates rebases on a baseline removal and defers additions after the reset (content.spec.ts:618)" {
+  let later = named_tool("later")
+  let added = developer_message("d1", [
+    @llm.ToolAddition("fetch"),
+    @llm.Text({ text: "Keep this guidance.", }),
+  ])
+  let removed = developer_message("d2", [
+    @llm.ToolRemoval("search"),
+    @llm.Text({ text: "Keep this too.", }),
+  ])
+  let next = developer_message("d3", [@llm.ToolAddition("later")])
+  let history : @llm.ToolHistory = {
+    tools: [search_tool()],
+    updates: [
+      { message_id: added.id, additions: [fetch_tool()], },
+      { message_id: removed.id, additions: [], },
+      { message_id: next.id, additions: [later], },
+    ],
+  }
+  let projected = @llm.project_tool_updates(
+    [
+      @llm.Durable(prompt_message()),
+      @llm.Durable(added),
+      @llm.Durable(prompt_message()),
+      @llm.Durable(removed),
+      @llm.Durable(prompt_message()),
+      @llm.Durable(next),
+    ],
+    [fetch_tool(), later],
+    Some(@llm.ToolUpdate::AdditionOnly),
+    history=Some(history),
+  )
+  assert_eq(projected.tools, [fetch_tool(), { ..later, defer_loading: true, }])
+  assert_eq(developer_contents(projected.messages), [
+    [@llm.Text({ text: "Keep this guidance.", })],
+    [@llm.Text({ text: "Keep this too.", })],
+    [@llm.ToolAddition("later")],
+  ])
+  // The last developer message is untouched.
+  assert_eq(projected.messages[5], @llm.Durable(next))
+}
+
+///|
+test "project_tool_updates rebuilds after removing a later-activated tool (content.spec.ts:638, replacement=false)" {
+  let retained = named_tool("retained")
+  let later = named_tool("later")
+  let added = developer_message("d1", [
+    @llm.ToolAddition("fetch"),
+    @llm.ToolAddition("retained"),
+  ])
+  let swapped = developer_message("d2", [@llm.ToolRemoval("fetch")])
+  let next = developer_message("d3", [@llm.ToolAddition("later")])
+  let history : @llm.ToolHistory = {
+    tools: [search_tool()],
+    updates: [
+      { message_id: added.id, additions: [fetch_tool(), retained], },
+      { message_id: swapped.id, additions: [], },
+      { message_id: next.id, additions: [later], },
+    ],
+  }
+  let projected = @llm.project_tool_updates(
+    [
+      @llm.Durable(prompt_message()),
+      @llm.Durable(added),
+      @llm.Durable(prompt_message()),
+      @llm.Durable(swapped),
+      @llm.Durable(next),
+    ],
+    [search_tool(), retained, later],
+    Some(@llm.ToolUpdate::AdditionOnly),
+    history=Some(history),
+  )
+  assert_eq(projected.tools, [
+    search_tool(),
+    retained,
+    { ..later, defer_loading: true, },
+  ])
+  assert_eq(projected.messages[0], @llm.Durable(prompt_message()))
+  assert_eq(developer_contents(projected.messages), [
+    [@llm.ToolAddition("later")],
+  ])
+}
+
+///|
+test "project_tool_updates rebuilds after removing a later-activated tool (content.spec.ts:638, replacement=true)" {
+  let replacement = named_tool("replacement")
+  let retained = named_tool("retained")
+  let later = named_tool("later")
+  let added = developer_message("d1", [
+    @llm.ToolAddition("fetch"),
+    @llm.ToolAddition("retained"),
+  ])
+  let swapped = developer_message("d2", [
+    @llm.ToolAddition("replacement"),
+    @llm.ToolRemoval("fetch"),
+  ])
+  let next = developer_message("d3", [@llm.ToolAddition("later")])
+  let history : @llm.ToolHistory = {
+    tools: [search_tool()],
+    updates: [
+      { message_id: added.id, additions: [fetch_tool(), retained], },
+      { message_id: swapped.id, additions: [replacement], },
+      { message_id: next.id, additions: [later], },
+    ],
+  }
+  let projected = @llm.project_tool_updates(
+    [
+      @llm.Durable(prompt_message()),
+      @llm.Durable(added),
+      @llm.Durable(prompt_message()),
+      @llm.Durable(swapped),
+      @llm.Durable(next),
+    ],
+    [search_tool(), retained, replacement, later],
+    Some(@llm.ToolUpdate::AdditionOnly),
+    history=Some(history),
+  )
+  assert_eq(projected.tools, [
+    search_tool(),
+    retained,
+    replacement,
+    { ..later, defer_loading: true, },
+  ])
+  assert_eq(developer_contents(projected.messages), [
+    [@llm.ToolAddition("later")],
+  ])
+}
+
+///|
+test "project_tool_updates preserves explicitly deferred baseline activation across a reset (content.spec.ts:660, activated=false)" {
+  let deferred = { ..named_tool("pending"), defer_loading: true, }
+  let swapped = developer_message("d1", [
+    @llm.ToolRemoval("search"),
+    @llm.ToolAddition("fetch"),
+  ])
+  let history : @llm.ToolHistory = {
+    tools: [search_tool(), deferred],
+    updates: [{ message_id: swapped.id, additions: [fetch_tool()], }],
+  }
+  let messages : Array[@llm.RequestMessage] = [
+    @llm.Durable(prompt_message()),
+    @llm.Durable(swapped),
+  ]
+  let projected = @llm.project_tool_updates(
+    messages,
+    [fetch_tool(), deferred],
+    Some(@llm.ToolUpdate::AdditionOnly),
+    history=Some(history),
+  )
+  assert_eq(projected.tools, [deferred, fetch_tool()])
+  assert_eq(developer_contents(projected.messages), [])
+  // Re-offering the deferred tool keeps the same declarations but offers it.
+  let reoffered = developer_message("d2", [@llm.ToolAddition("pending")])
+  let later = @llm.project_tool_updates(
+    [
+      @llm.Durable(prompt_message()),
+      @llm.Durable(swapped),
+      @llm.Durable(reoffered),
+    ],
+    [fetch_tool(), deferred],
+    Some(@llm.ToolUpdate::AdditionOnly),
+    history=Some({
+      tools: history.tools,
+      updates: [
+        { message_id: swapped.id, additions: [fetch_tool()], },
+        { message_id: reoffered.id, additions: [deferred], },
+      ],
+    }),
+  )
+  assert_eq(later.tools, projected.tools)
+  assert_eq(developer_contents(later.messages), [[@llm.ToolAddition("pending")]])
+}
+
+///|
+test "project_tool_updates preserves explicitly deferred baseline activation across a reset (content.spec.ts:660, activated=true)" {
+  let deferred = { ..named_tool("pending"), defer_loading: true, }
+  let activate = developer_message("d0", [@llm.ToolAddition("pending")])
+  let swapped = developer_message("d1", [
+    @llm.ToolRemoval("search"),
+    @llm.ToolAddition("fetch"),
+  ])
+  let history : @llm.ToolHistory = {
+    tools: [search_tool(), deferred],
+    updates: [
+      { message_id: activate.id, additions: [deferred], },
+      { message_id: swapped.id, additions: [fetch_tool()], },
+    ],
+  }
+  let projected = @llm.project_tool_updates(
+    [
+      @llm.Durable(prompt_message()),
+      @llm.Durable(activate),
+      @llm.Durable(swapped),
+    ],
+    [fetch_tool(), deferred],
+    Some(@llm.ToolUpdate::AdditionOnly),
+    history=Some(history),
+  )
+  assert_eq(projected.tools, [named_tool("pending"), fetch_tool()])
+  assert_eq(developer_contents(projected.messages), [])
+  let reoffered = developer_message("d2", [@llm.ToolAddition("pending")])
+  let later = @llm.project_tool_updates(
+    [
+      @llm.Durable(prompt_message()),
+      @llm.Durable(activate),
+      @llm.Durable(swapped),
+      @llm.Durable(reoffered),
+    ],
+    [fetch_tool(), deferred],
+    Some(@llm.ToolUpdate::AdditionOnly),
+    history=Some({
+      tools: history.tools,
+      updates: [
+        { message_id: activate.id, additions: [deferred], },
+        { message_id: swapped.id, additions: [fetch_tool()], },
+        { message_id: reoffered.id, additions: [deferred], },
+      ],
+    }),
+  )
+  assert_eq(later.tools, projected.tools)
+  assert_eq(developer_contents(later.messages), [])
+}
+
+///|
+test "project_tool_updates uses each rebuilt baseline to detect subsequent replacements (content.spec.ts:694)" {
+  let replacement = named_tool("replacement")
+  let first = developer_message("d1", [
+    @llm.ToolRemoval("search"),
+    @llm.ToolAddition("fetch"),
+  ])
+  let second = developer_message("d2", [
+    @llm.ToolRemoval("fetch"),
+    @llm.ToolAddition("replacement"),
+  ])
+  let history : @llm.ToolHistory = {
+    tools: [search_tool()],
+    updates: [
+      { message_id: first.id, additions: [fetch_tool()], },
+      { message_id: second.id, additions: [replacement], },
+    ],
+  }
+  let projected = @llm.project_tool_updates(
+    [
+      @llm.Durable(prompt_message()),
+      @llm.Durable(first),
+      @llm.Durable(prompt_message()),
+      @llm.Durable(second),
+    ],
+    [replacement],
+    Some(@llm.ToolUpdate::AdditionOnly),
+    history=Some(history),
+  )
+  assert_eq(projected.tools, [replacement])
+  assert_eq(developer_contents(projected.messages), [])
+}
+
 // --- message.spec.ts ---
 
 ///|
@@ -922,10 +1290,10 @@ test "create_system_message preserves system-prompt attribution (message.spec.ts
   )
   assert_eq(message.role, @llm.System)
   assert_eq(message.content, [@llm.Text({ text: "rule", })])
-  assert_eq(message.source, @llm.SystemPrompt)
+  assert_eq(message.source, @llm.SystemPrompt(@llm.system_prompt_source()))
   let empty = @llm.create_system_message(id=@llm.message_id("s2"), text="")
   assert_eq(empty.content, [])
-  assert_eq(empty.source, @llm.SystemPrompt)
+  assert_eq(empty.source, @llm.SystemPrompt(@llm.system_prompt_source()))
 }
 
 ///|
@@ -990,4 +1358,216 @@ test "create_assistant_message stores provider route and replay state on the mod
     model="deepseek-chat",
   )
   assert_eq(bare.source, @llm.Model("deepseek", "deepseek-chat", None))
+}
+
+// --- message.spec.ts extractTextContent suite (0.2.3-alpha.2 sync) ---
+
+///|
+test "extract_text_content preserves whitespace and empty text blocks while omitting non-text blocks (message.spec.ts:19)" {
+  let content : Array[@llm.ContentBlock] = [
+    @llm.Text({ text: " \talpha\n", }),
+    @llm.Reasoning({ text: "private reasoning", }),
+    image_block(1),
+    @llm.ToolCall({
+      id: @llm.tool_call_id("call"),
+      name: "tool",
+      arguments: "{}",
+    }),
+    @llm.Text({ text: "", }),
+    @llm.ToolRemoval("removed"),
+    @llm.Text({ text: "β \r\n", }),
+  ]
+  assert_eq(@llm.extract_text_content(content), " \talpha\nβ \r\n")
+  assert_eq(
+    @llm.extract_text_content(content, separator=""),
+    " \talpha\nβ \r\n",
+  )
+  assert_eq(
+    @llm.extract_text_content(content, separator="\n"),
+    " \talpha\n\n\nβ \r\n",
+  )
+  assert_eq(
+    @llm.extract_text_content(content, separator=" "),
+    " \talpha\n  β \r\n",
+  )
+  assert_eq(
+    @llm.extract_text_content(content, separator="::"),
+    " \talpha\n::::β \r\n",
+  )
+}
+
+///|
+test "extract_text_content returns empty text without text blocks and keeps separators between empty blocks (message.spec.ts:46)" {
+  let none : Array[@llm.ContentBlock] = []
+  assert_eq(@llm.extract_text_content(none), "")
+  assert_eq(
+    @llm.extract_text_content(
+      [@llm.Reasoning({ text: "not plain text", })],
+      separator="\n",
+    ),
+    "",
+  )
+  assert_eq(
+    @llm.extract_text_content(
+      [
+        @llm.Text({ text: "", }),
+        @llm.Reasoning({ text: "ignored", }),
+        @llm.Text({ text: "", }),
+      ],
+      separator="\n",
+    ),
+    "\n",
+  )
+}
+
+///|
+test "extract_text_content trims each text block and omits blocks left empty when trim is set (message.spec.ts:55)" {
+  let content : Array[@llm.ContentBlock] = [
+    @llm.Text({ text: " \talpha\n", }),
+    @llm.Text({ text: "", }),
+    @llm.Reasoning({ text: "ignored", }),
+    @llm.Text({ text: " \n", }),
+    @llm.Text({ text: "β  γ \r\n", }),
+  ]
+  assert_eq(
+    @llm.extract_text_content(content, separator="\n\n", trim=true),
+    "alpha\n\nβ  γ",
+  )
+  assert_eq(@llm.extract_text_content(content, trim=true), "alphaβ  γ")
+  assert_eq(
+    @llm.extract_text_content(
+      [@llm.Text({ text: " ", })],
+      separator="\n\n",
+      trim=true,
+    ),
+    "",
+  )
+  // `String.prototype.trim` whitespace beyond ASCII is removed too.
+  assert_eq(
+    @llm.extract_text_content(
+      [@llm.Text({ text: "\u{3000}spaced\u{00A0}", })],
+      trim=true,
+    ),
+    "spaced",
+  )
+}
+
+// --- request-images.ts (0.2.3-alpha.2 sync) ---
+
+///|
+fn image_ref_with(id : String, bytes : Int) -> @llm.ImageAttachmentRef {
+  {
+    attachment_id: id,
+    media_type: @llm.Png,
+    bytes,
+    width: 1,
+    height: 1,
+    name: None,
+    original_dimensions: None,
+  }
+}
+
+///|
+test "unique_request_image_refs keeps the first retained reference per attachment in message order (request-images.ts uniqueRequestImageRefs)" {
+  let repeated = image_ref_with("sha256:first", 1)
+  let second = image_ref_with("sha256:second", 2)
+  let messages : Array[@llm.RequestMessage] = [
+    @llm.Durable(
+      user_message([
+        @llm.Image({ attachment: repeated, offloaded: false, }),
+        @llm.Text({ text: "between", }),
+      ]),
+    ),
+    @llm.Durable(
+      tool_message([@llm.Image({ attachment: repeated, offloaded: false, })]),
+    ),
+    // An offloaded occurrence contributes no reference.
+    @llm.Durable(
+      user_message([@llm.Image({ attachment: second, offloaded: true, })]),
+    ),
+    @llm.RequestOnlyUser([
+      @llm.Image({ attachment: second, offloaded: false, }),
+      @llm.Image({ attachment: repeated, offloaded: false, }),
+    ]),
+  ]
+  assert_eq(@llm.unique_request_image_refs(messages), [repeated, second])
+  let none : Array[@llm.RequestMessage] = [@llm.Durable(prompt_message())]
+  assert_eq(@llm.unique_request_image_refs(none), [])
+}
+
+///|
+test "request_image_budget_failure names the remaining offload count and its code (request-images.ts requestImageBudgetFailure)" {
+  let messages : Array[@llm.RequestMessage] = [
+    @llm.Durable(user_message([image_block(9), image_block(9)])),
+  ]
+  let budget : @llm.LlmImageRequestBudget = {
+    representation: @llm.Base64,
+    max_bytes: Some(12),
+    max_images: None,
+    byte_quantum: None,
+    count_quantum: None,
+  }
+  let failure = @llm.request_image_budget_failure(
+    messages,
+    budget,
+    block => block.attachment.bytes,
+    "images exceed the route budget",
+  )
+  match failure {
+    Some(failure) => {
+      assert_eq(failure.code, @llm.IMAGE_OFFLOAD_REQUIRED_CODE)
+      assert_eq(
+        failure.message,
+        "images exceed the route budget; 1 more oldest occurrence(s) must be offloaded.",
+      )
+      assert_eq(failure.offload_images, Some(1))
+    }
+    None => abort("expected an image-offload failure")
+  }
+  // A request inside its budget has no failure.
+  let fitting : @llm.LlmImageRequestBudget = {
+    representation: @llm.Base64,
+    max_bytes: Some(24),
+    max_images: None,
+    byte_quantum: None,
+    count_quantum: None,
+  }
+  assert_eq(
+    @llm.request_image_budget_failure(
+      messages,
+      fitting,
+      block => block.attachment.bytes,
+      "images exceed the route budget",
+    ),
+    None,
+  )
+}
+
+// --- error.ts failure classification (0.2.3-alpha.2 sync) ---
+
+///|
+test "the retry-choice table follows the built-in failure codes (error.ts RETRY_CODE_CHOICES)" {
+  assert_eq(@llm.retry_code_choices(), [
+    "EMPTY_RESPONSE", "MALFORMED_RESPONSE", "QUOTA", "RATE_LIMIT", "SERVER", "STREAM_CLOSED",
+    "TIMEOUT", "TRANSPORT",
+  ])
+  for code in @llm.retry_code_choices() {
+    assert_true(@llm.is_retry_choice_code(code))
+    assert_true(@llm.is_builtin_failure_code(code))
+  }
+  assert_false(@llm.is_retry_choice_code("ABORTED"))
+  assert_false(@llm.is_retry_choice_code("Overloaded_529"))
+}
+
+///|
+test "the built-in failure vocabulary adds only unclassified HTTP statuses (error.ts BuiltinLlmFailureCode)" {
+  for entry in @llm.builtin_failure_codes() {
+    assert_true(@llm.is_builtin_failure_code(entry.code))
+  }
+  assert_true(@llm.is_builtin_failure_code("HTTP_529"))
+  assert_true(@llm.is_builtin_failure_code("HTTP_0"))
+  assert_false(@llm.is_builtin_failure_code("HTTP_"))
+  assert_false(@llm.is_builtin_failure_code("HTTP_5x9"))
+  assert_false(@llm.is_builtin_failure_code("Overloaded_529"))
+  assert_false(@llm.is_builtin_failure_code(""))
 }

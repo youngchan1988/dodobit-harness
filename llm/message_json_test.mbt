@@ -76,9 +76,27 @@ test "every content block variant round trips" {
 
 ///|
 test "every message source variant round trips" {
+  let sections : Array[@llm.SystemPromptSectionState] = [
+    @llm.active_section(
+      name="policy",
+      order=0,
+      content_index=1,
+      notice_index=Some([0]),
+    ),
+    @llm.active_section(name="stable", order=2, content_index=2),
+    @llm.retired_section(name="directory", notice_index=Some([3])),
+  ]
   let sources : Array[@llm.MessageSource] = [
     @llm.User,
-    @llm.SystemPrompt,
+    @llm.SystemPrompt(@llm.system_prompt_source()),
+    @llm.SystemPrompt(
+      @llm.system_prompt_source(
+        reset=true,
+        complete=true,
+        sections=Some(sections),
+      ),
+    ),
+    @llm.SystemPrompt(@llm.system_prompt_source(sections=Some(sections))),
     @llm.Model("mock", "mock", Some("{\"id\":1}")),
     @llm.Model("mock", "mock", None),
     @llm.Tool(@llm.tool_call_id("call-1")),
@@ -102,6 +120,95 @@ test "every message source variant round trips" {
 }
 
 ///|
+test "system-prompt section attribution uses the producer's wire spelling" {
+  let source = @llm.SystemPrompt(
+    @llm.system_prompt_source(
+      reset=true,
+      complete=true,
+      sections=Some([
+        @llm.active_section(
+          name="policy",
+          order=0,
+          content_index=1,
+          notice_index=Some([0]),
+        ),
+        @llm.retired_section(name="directory"),
+      ]),
+    ),
+  )
+  assert_eq(
+    @llm.message_source_to_json(source).stringify(),
+    "{\"kind\":\"system-prompt\",\"sections\":[{\"name\":\"policy\",\"order\":0,\"state\":\"active\",\"contentIndex\":1,\"noticeIndex\":[0]},{\"name\":\"directory\",\"state\":\"retired\"}],\"reset\":true,\"complete\":true}",
+  )
+  // A legacy whole-prompt source carries only its kind.
+  assert_eq(
+    @llm.message_source_to_json(@llm.SystemPrompt(@llm.system_prompt_source())).stringify(),
+    "{\"kind\":\"system-prompt\"}",
+  )
+}
+
+///|
+test "system-prompt section decoding refuses impossible records" {
+  // An active record needs its order and content index.
+  assert_eq(
+    @llm.message_source_from_json(
+      Json::object({
+        "kind": Json::string("system-prompt"),
+        "sections": Json::array([
+          Json::object({
+            "name": Json::string("policy"),
+            "state": Json::string("active"),
+            "contentIndex": Json::number(0),
+          }),
+        ]),
+      }),
+    ),
+    None,
+  )
+  // A retired record carries no content index.
+  assert_eq(
+    @llm.message_source_from_json(
+      Json::object({
+        "kind": Json::string("system-prompt"),
+        "sections": Json::array([
+          Json::object({
+            "name": Json::string("policy"),
+            "state": Json::string("retired"),
+            "contentIndex": Json::number(0),
+          }),
+        ]),
+      }),
+    ),
+    None,
+  )
+  // The admission flags are true-only.
+  assert_eq(
+    @llm.message_source_from_json(
+      Json::object({
+        "kind": Json::string("system-prompt"),
+        "reset": Json::boolean(false),
+      }),
+    ),
+    None,
+  )
+  // An unknown state is refused.
+  assert_eq(
+    @llm.message_source_from_json(
+      Json::object({
+        "kind": Json::string("system-prompt"),
+        "sections": Json::array([
+          Json::object({
+            "name": Json::string("policy"),
+            "state": Json::string("unknown"),
+          }),
+        ]),
+      }),
+    ),
+    None,
+  )
+}
+
+///|
 test "messages round trip every role, including the tool-role identity" {
   let tool_source = @llm.MessageSource::Tool(@llm.tool_call_id("call-1"))
   let tool : @llm.Message = {
@@ -117,7 +224,7 @@ test "messages round trip every role, including the tool-role identity" {
       id: @llm.message_id("system"),
       role: System,
       content: [@llm.Text({ text: "prompt", })],
-      source: @llm.SystemPrompt,
+      source: @llm.SystemPrompt(@llm.system_prompt_source()),
       tool_call_id: None,
       is_error: None,
     },

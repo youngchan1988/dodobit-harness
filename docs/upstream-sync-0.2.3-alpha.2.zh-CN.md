@@ -177,3 +177,72 @@ resolveIntercept 重命名、root symbol）、
 **验收**：`moon check --target wasm-gc` 0 错误；`moon test --target wasm-gc` 1,567/1,567；
 `moon info && moon fmt` 无 `.mbti` 变化；`git diff --check` 通过。
 裸目标仍有 27 个既有 ABI stub 错误，未改动 `abi/`。
+
+## 阶段 2 交付（2026-11-26）
+
+**上游来源**：`101f26de4e fix(system-prompt): 保留 section API 的增量系统指令 (#6941)`
+（system 消息源的 `sections`/`reset`/`complete` 词汇）、
+`3268ba0ccd refactor(llm): share extractTextContent across text consumers`
+（共享文本抽取）、`f8217a4fe1`/`be6ed7f0aa`/`1f3bc8b22b`/`9d53909bcf`
+（tool 历史重建：removal 驱动、addition-only 基线、空集新增、文档语义）、
+`32367f911e Share retained image collection and request budget checks` 与
+`ace8d03ab2 Expose image preparation on the shared message entry`
+（retained 引用收集、唯一引用、预算失败）、
+`035ef9b37d feat(llm): define built-in failure codes once and offer retry choices through the schema`
+（内置失败码表与 retry-choice 配置）。
+
+**采纳的语义**：
+
+1. `SystemPromptMessageSource` 的 `complete`/`reset`/`sections` 成为
+   `SystemPromptSource`；`SystemPromptSectionState` 以 `active`（order、
+   contentIndex）与 `retired`（无 contentIndex）的闭联合表达。Session 日志按
+   上游对象字面量顺序编码/解码（`kind`、`sections`、`reset`、`complete`；
+   `name`、`order`、`state`、`contentIndex`、`noticeIndex`）。`message.mbt`、
+   `message_json.mbt`、`session/session.mbt` 的 source 匹配同步切到新形状。
+2. `extract_text_content` 落在 `llm/message.mbt`：按内容顺序拼接 text 块，
+   非 text 块既不贡献文本也不贡献分隔符；`separator` 默认空串，`trim` 逐块
+   裁剪并丢弃裁剪后为空的块（因此不引入额外分隔符）。`.trim()` 的
+   ES WhiteSpace/LineTerminator 集合由本地 `js_trim` 复刻（MoonBit
+   `String::trim` 只裁剪 ASCII 空白）。
+3. `projectToolUpdates` 的 addition-only 重建：每次 removal、或向空集合的
+   首次新增，都把当时的可用声明固化为新基线并丢弃被取代的 update；
+   `deferred` 声明计入“已有工具”。基线用有序数组维护 `Map` 的插入序
+   （删除后重加回到末尾），因为 rebuild 后的声明顺序会决定后续替换判定。
+   投影阶段：仅保留基线存续的 update 的 addition 块，addition-only 路由
+   丢弃 removal 块，其余块原样保留；只有全部块被丢弃的 developer 消息才移除。
+4. `request_images.mbt` 承接 `base64Length`/`offloadedImagePrefixCount`/
+   `requiredImageOffload`，新增 `unique_request_image_refs`（按消息顺序保留每个
+   attachment id 的首个未 offload 引用）与 `request_image_budget_failure`
+   （`IMAGE_OFFLOAD_REQUIRED` + `offload_images` 计数 + 诊断文案）。
+5. `error.mbt` 增加内置失败码表与 retry-choice 配置：`builtin_failure_codes()`
+   按定义序返回表项，`retry_code_choices()` 派生 8 个可选重试码，
+   `is_builtin_failure_code` 额外接受 `HTTP_<number>` 形状，
+   `is_retry_choice_code` 与表一致。
+
+**未采纳的上游用例及原因**：
+
+- `DSH_USER_AGENT_SUFFIX`（`51951b1593`）与 `AppIdentity.suffix`：端口没有
+  attribution/`userAgent` 模块，`process.env` 读取属于宿主接缝。
+- `LlmModelBadge`、`LlmModelInfo.badge`、`llm/models-updated` 事件
+  （`663aa618c5`）：模型目录 UI 元数据，对应选择器未移植。
+- `LlmRequestPurposeMap` / `GenerateOptions<Purpose>`：TS 的声明合并 + 可扩展
+  字符串联合；端口保留既有闭 `RequestPurpose` 枚举，避免开放字符串穿透类型接缝。
+- retry-policy 模块本身（`normalPolicySchema` 的 `RETRY_CODE_CHOICES` 常量
+  分支、`z.number().min(Number.MIN_VALUE)` 边界）：端口的 schema 校验与
+  `LlmRuntime` 均未移植，只采纳分类与候选码表。
+- 凭据/账号/路由实现（`0ab4c8305c`、`6eb3805bf3`、`fc0abf3f37`、
+  `d42563e4ba` 等）与图像二进制压缩、网络路由：属于宿主实现，超出 `LlmSeam`。
+- `tests/service.spec.ts` 的 dispatch 断言：驱动 `LlmRuntime`；对应投影行为已由
+  `llm_test.mbt` 的 `project_tool_updates` 单元用例覆盖。
+- `Object.freeze`/`toBe` 断言：JS 引用与冻结语义在端口不可观测，改断言值相等。
+
+**验收**：`moon check --target wasm-gc` 0 错误；`moon test --target wasm-gc llm`
+112/112；全量 `moon test --target wasm-gc` 1,585/1,585。
+`moon info llm` 正常生成接口（新增 `SystemPromptSource` /
+`SystemPromptSectionState` / `LlmFailureCodeInfo` 与 8 个新函数，
+`MessageSource.SystemPrompt` 携带 source）；`moon info session agent-loop`
+无 `.mbti` 变化。全量 `moon info` 仍被 `abi/host.mbt` 的 27 个 wasm FFI stub
+阻断（既有问题），故按包重生成。`moon fmt` 只格式化本阶段文件：全仓 `moon fmt`
+会重排 `abi/*`、`agent-loop/agent.mbt`、`agent/model_selection.mbt`、
+`session/session_test.mbt` 等基线未格式化文件，这些纯格式差异已回退，不计入本阶段。
+`git diff --check` 通过。

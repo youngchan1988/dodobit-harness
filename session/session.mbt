@@ -568,7 +568,7 @@ fn assert_message_event_shape(
       // System prompts belong to the system-prompt producer; the retired
       // plugin-attributed shape is refused at every adoption boundary.
       match message.source {
-        @llm.SystemPrompt => ()
+        @llm.SystemPrompt(_) => ()
         _ => raise Rejected("\{subject} message must have system-prompt source")
       }
     "assistant/message" =>
