@@ -1366,29 +1366,31 @@ test "a refused section registration unwinds the presentation it was part of (pt
   let scope = mint_scope(ctx)
   let key = scope_key(scope)
   let scoped_prompt = prompt_of(scope.ctx())
-  // The scope already answers under the SDK section's name, so the declaration
-  // cannot register its own copy. The composite must leave nothing behind: a
-  // half-applied presentation would announce one surface and execute another.
-  let _ = expect_ok(
-    scoped_prompt.section(
-      @system_prompt.PromptSection::new(
-        @tools.sdk_section_name,
-        scoped_prompt.get_section_order("TOOLS_SDK").unwrap_or(0.0),
-        @system_prompt.PromptText::Static("already here"),
-      ),
-    ),
-  )
+  // Refuse the SECOND section the composite registers, so its first section and
+  // the declared mode must both unwind. A duplicate name no longer refuses a
+  // section (the latest same-name registration supersedes it), so the rollback
+  // is driven by the change notification instead.
+  let registrations : Ref[Int] = { val: 0, }
+  let _ = scoped_prompt.on_change(fn() {
+    registrations.val = registrations.val + 1
+    if registrations.val >= 2 {
+      Err("section registration refused")
+    } else {
+      Ok(())
+    }
+  })
   let message = expect_err(
     tools_of(scope.ctx()).present_as(@tools.ToolPresentationMode::Ptc),
   )
-  assert_true(message.contains("already registered in this scope"))
+  assert_true(message.contains("section registration refused"))
   assert_eq(
     tools_of(scope.ctx()).mode_for(scope=key),
     @tools.ToolPresentationMode::Native,
   )
   let assembly = assembly_of(ctx, scope=key)
   assert_eq(tool_names(assembly), ["echo"])
-  assert_eq(section_text(assembly, @tools.sdk_section_name), "already here")
+  assert_eq(section_text(assembly, @tools.sdk_section_name), "")
+  assert_eq(section_text(assembly, @tools.ptc_only_section_name), "")
 }
 
 ///|

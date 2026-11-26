@@ -1307,6 +1307,8 @@ pub fn[V] ToolRuntime::collapse_section(
     }),
     interpolate: None,
     complete: None,
+    replacement: None,
+    retirement: None,
   }
 }
 
@@ -1358,6 +1360,8 @@ pub fn[V] ToolRuntime::sdk_section(
       }
     }),
     complete: None,
+    replacement: None,
+    retirement: None,
   }
 }
 

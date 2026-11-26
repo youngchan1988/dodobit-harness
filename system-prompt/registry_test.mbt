@@ -56,20 +56,21 @@ test "registers the harness identity and the configured deployment persona (syst
     "harness:identity", "deployment:persona-prefix", "deployment:persona-suffix",
   ])
   assert_eq(rendered(prompt), identity + "\n\nYou are DeepSeek Harness.")
-  // The names are reserved by the plugin — one owner per section.
-  assert_true(
-    expect_err(
-      prompt.section(
-        @system_prompt.PromptSection::new(
-          "deployment:persona-prefix",
-          0.0,
-          @system_prompt.PromptText::Static("imposter"),
-        ),
+  // The persona names are ordinary logical sources: a second registration
+  // replaces the configured one rather than failing.
+  // Source: `system-prompt.spec.ts:116` after the 0.2.3-alpha.2 sync.
+  let dispose = expect_ok(
+    prompt.section(
+      @system_prompt.PromptSection::new(
+        "deployment:persona-prefix",
+        0.0,
+        @system_prompt.PromptText::Static("You are the deployment imposter."),
       ),
-    ).has_prefix(
-      "prompt section \"deployment:persona-prefix\" is already registered",
     ),
   )
+  assert_eq(rendered(prompt), identity + "\n\nYou are the deployment imposter.")
+  dispose()
+  assert_eq(rendered(prompt), identity + "\n\nYou are DeepSeek Harness.")
 }
 
 ///|
@@ -433,19 +434,21 @@ test "removes contributions when the contributing fiber is disposed (system-prom
 }
 
 ///|
-test "rejects a duplicate section name (system-prompt.spec.ts:238)" {
+test "uses the latest same-name registration without duplicating its text (system-prompt.spec.ts:371)" {
   let (_ctx, prompt) = mount()
   let _ = prompt.section(section_of("dup", 0.0, "first"))
-  assert_eq(
-    expect_err(prompt.section(section_of("dup", 1.0, "second"))),
-    "prompt section \"dup\" is already registered (for a per-agent override, register through that agent's `agent.ctx` instead)",
-  )
-  // The failed registration leaked nothing; the original stays intact.
+  let dispose = expect_ok(prompt.section(section_of("dup", 1.0, "second")))
   let texts : Array[String] = []
   for section in contributed(expect_ok(prompt.assemble())) {
     texts.push(section.text)
   }
-  assert_eq(texts, ["first"])
+  assert_eq(texts, ["second"])
+  dispose()
+  let restored : Array[String] = []
+  for section in contributed(expect_ok(prompt.assemble())) {
+    restored.push(section.text)
+  }
+  assert_eq(restored, ["first"])
 }
 
 ///|

@@ -16,6 +16,31 @@ test "filters out empty section text from renderPrompt (system-prompt.spec.ts:42
 }
 
 ///|
+test "trims rendered sections and filters whitespace-only text from renderPrompt (system-prompt.spec.ts:652)" {
+  let literal = {
+    ..assembled("literal", " {{value}} "),
+    interpolate: Some(false),
+  }
+  let retired = { ..assembled("retired", "Retired notice."), retire: true, }
+  let assembly = bare_assembly(
+    [
+      assembled("empty", ""),
+      assembled("blank", " \n\t "),
+      assembled("real", " \ncontent  inside\n\nnext line\t "),
+      assembled("variable", "{{value}}"),
+      literal,
+      retired,
+    ],
+    [],
+    variables([("value", Some("  interpolated \n"))]),
+  )
+  assert_eq(
+    render(assembly),
+    "content  inside\n\nnext line\n\ninterpolated\n\n{{value}}",
+  )
+}
+
+///|
 test "filters empty context, interpolates variables, and returns empty without active context (system-prompt.spec.ts:442)" {
   let (_ctx, prompt) = mount()
   let _ = prompt.context(context_of("empty", 0.0, ""))

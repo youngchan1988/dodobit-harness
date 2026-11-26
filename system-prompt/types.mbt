@@ -49,6 +49,21 @@
 // no such field — the "tool declarations remain provider-owned" contract is
 // enforced by the type rather than by a runtime absence check.
 // `PromptAssembly::from_presentation` is the TS `{ ...transformed, tools }`.
+//
+// **The admission seam is explicit.** `AssembleContext` carries the optional
+// `session` (the TS `session?: Session`), and `PromptAssembly` carries
+// `system_updates : (Bool) -> Result[Array[SystemUpdate], String]`. The TS
+// callback is total; the port reads the Session surface and the projection cell
+// through fallible APIs, so the failure is part of the type. `SystemUpdate`
+// spells the TS `SurfaceIntent<'system/message'>` as the `(op, source seqs)`
+// pair `Session::append` takes, and the two constructors state the only two
+// shapes admission produces (append, or replace one surviving node).
+//
+// **`AssembledSection.order` is required, not optional.** After the
+// 0.2.3-alpha.2 sync a waterfall-contributed section must state its placement,
+// because admission sorts the post-waterfall presentation canonically before
+// comparing it with committed state. `complete`, `replacement`, and `retire`
+// are the admission attributes `PromptSection` supplies.
 
 ///|
 /// Merge-extensible context for one prompt assembly.
@@ -57,6 +72,9 @@ pub(all) struct AssembleContext {
   /// Scope whose providers and waterfall listeners participate. When absent,
   /// only global providers and subject-less listeners participate.
   scope : @scope.ScopeKey?
+  /// Session receiving system updates; omission produces a registry-only
+  /// presentation. Source: `index.ts:52-53` — the `session?: Session` field.
+  session : @session.Session?
   /// The port's extension slot — see the file header. Keys are the TS
   /// interface's added fields (`agent`, and whatever a test smuggles through).
   fields : Map[String, Json]
@@ -74,14 +92,31 @@ pub(all) struct AssembleContext {
 /// A bare assembly context: no scope, no extension fields.
 /// Source: `index.ts:614` — `assemble(context: AssembleContext = {})`.
 pub fn AssembleContext::none() -> AssembleContext {
-  { scope: None, fields: Map([]), tool_provider: None, }
+  { scope: None, session: None, fields: Map([]), tool_provider: None, }
 }
 
 ///|
 /// An assembly context addressing one scope.
 /// Source: `index.ts:614` — `assemble({ scope })`.
 pub fn AssembleContext::for_scope(scope : @scope.ScopeKey) -> AssembleContext {
-  { scope: Some(scope), fields: Map([]), tool_provider: None, }
+  { scope: Some(scope), session: None, fields: Map([]), tool_provider: None, }
+}
+
+///|
+/// This context addressing the Session that receives this assembly's system
+/// updates.
+/// Source: `index.ts:614` — `assemble({ ...context, session })`, whose
+/// `systemUpdates()` later compares the captured sections with that log.
+pub fn AssembleContext::with_session(
+  self : AssembleContext,
+  session : @session.Session,
+) -> AssembleContext {
+  {
+    scope: self.scope,
+    session: Some(session),
+    fields: self.fields,
+    tool_provider: self.tool_provider,
+  }
 }
 
 ///|
@@ -98,7 +133,12 @@ pub fn AssembleContext::with_field(
     fields[entry.0] = entry.1
   }
   fields[name] = value
-  { scope: self.scope, fields, tool_provider: self.tool_provider, }
+  {
+    scope: self.scope,
+    session: self.session,
+    fields,
+    tool_provider: self.tool_provider,
+  }
 }
 
 ///|
@@ -108,7 +148,12 @@ pub fn AssembleContext::with_tool_provider(
   self : AssembleContext,
   provider : () -> ToolProviderResult,
 ) -> AssembleContext {
-  { scope: self.scope, fields: self.fields, tool_provider: Some(provider), }
+  {
+    scope: self.scope,
+    session: self.session,
+    fields: self.fields,
+    tool_provider: Some(provider),
+  }
 }
 
 ///|
@@ -158,13 +203,15 @@ pub fn PromptText::resolve(
 /// One contributed section of the system prompt (registry input).
 /// Source: `index.ts:53-77` `PromptSection`.
 pub(all) struct PromptSection {
-  /// Unique name — a duplicate registration is rejected (see
-  /// `SystemPrompt::section`).
+  /// Logical source name. The nearest scope and the latest registration in
+  /// that scope win; disposal reveals the next live definition.
+  /// Source: `index.ts:53-56`.
   name : String
   /// Sections are concatenated in ascending order. Equal orders use code-unit
   /// name order.
   order : Double
-  /// Static text or a provider evaluated at each assembly.
+  /// Static text or a provider evaluated at each assembly, only while this
+  /// registration is effective.
   text : PromptText
   /// Whether to interpolate prompt variables. `None` defaults to yes; `Some(false)`
   /// preserves literal text.
@@ -174,6 +221,13 @@ pub(all) struct PromptSection {
   /// resolved, then restores this exact section as the sole prompt section.
   /// More than one effective complete section makes assembly fail.
   complete : Bool?
+  /// Optional notice before changed text; blank text suppresses the notice.
+  /// Source: `index.ts:88-89`.
+  replacement : String?
+  /// Literal notice, nonempty after trimming, sent when no visible
+  /// registration remains to Sessions that previously admitted this name.
+  /// Source: `index.ts:90-96`.
+  retirement : String?
 }
 
 ///|
@@ -200,8 +254,10 @@ pub fn PromptSection::new(
   text : PromptText,
   interpolate? : Bool,
   complete? : Bool,
+  replacement? : String? = None,
+  retirement? : String? = None,
 ) -> PromptSection {
-  { name, order, text, interpolate, complete, }
+  { name, order, text, interpolate, complete, replacement, retirement, }
 }
 
 ///|
@@ -244,10 +300,19 @@ pub fn PromptContext::new(
 pub(all) struct AssembledSection {
   /// The contributing section's unique name.
   name : String
+  /// This contribution exclusively supersedes earlier system-prompt sections
+  /// from admission onward.
+  complete : Bool?
+  /// Placement retained for canonical history reconstruction.
+  order : Double
   /// The resolved (but not yet interpolated) section text.
   text : String
   /// Whether to interpolate prompt variables. `None` defaults to yes.
   interpolate : Bool?
+  /// Notice preceding an ordinary update to this section.
+  replacement : String?
+  /// This literal text retires a disposed registration.
+  retire : Bool
 }
 
 ///|
@@ -330,6 +395,41 @@ pub(all) struct PromptAssembly {
   tools : Array[@llm.ToolSchema]
   /// Registered variables, as described on `PromptPresentation::variables`.
   variables : Map[String, String?]
+  /// Compare the captured sections with the Session's committed state at the
+  /// time of the call. Append the returned writes in order, without yielding,
+  /// before each model attempt. A retry returns only the rebuild that
+  /// compaction requires; an assembly without a Session returns none.
+  /// Source: `index.ts:139-147` — `systemUpdates(retry)`.
+  system_updates : (Bool) -> Result[Array[SystemUpdate], String]
+}
+
+///|
+/// One `system/message` write that admits captured sections into a Session.
+/// Source: `index.ts:171-175` `SystemUpdate`.
+pub(all) struct SystemUpdate {
+  /// The rendered prompt, a rebuilt head, or an empty cleanup message.
+  message : @llm.Message
+  /// Where the new node lands.
+  op : @session.SurfaceOp
+  /// Surviving nodes this write cites, when it replaces rather than appends.
+  source_event_seqs : Array[@session.SessionSeq]?
+}
+
+///|
+/// A write that appends a new system node.
+/// Source: `index.ts:1042` — `{ message, intent: { surfaceOp: 'append' } }`.
+pub fn SystemUpdate::append(message : @llm.Message) -> SystemUpdate {
+  { message, op: @session.Append, source_event_seqs: None, }
+}
+
+///|
+/// A write that replaces exactly one surviving system node.
+/// Source: `index.ts:1051-1054` — the `replace` intent with its cited event.
+pub fn SystemUpdate::replace(
+  message : @llm.Message,
+  seq : @session.SessionSeq,
+) -> SystemUpdate {
+  { message, op: @session.Replace(seq, seq), source_event_seqs: Some([seq]), }
 }
 
 ///|
@@ -344,6 +444,7 @@ pub fn PromptAssembly::from_presentation(
     contexts: presentation.contexts,
     tools,
     variables: presentation.variables,
+    system_updates: fn(_retry) { Ok([]) },
   }
 }
 
@@ -421,18 +522,6 @@ pub fn compare_names(left : String, right : String) -> Int {
     1
   } else {
     0
-  }
-}
-
-///|
-/// Order sections by their explicit placement, then deterministically by name.
-/// Source: `index.ts:248-250` `comparePromptSections`.
-fn compare_prompt_sections(left : PromptSection, right : PromptSection) -> Int {
-  let by_order = compare_doubles(left.order, right.order)
-  if by_order != 0 {
-    by_order
-  } else {
-    compare_names(left.name, right.name)
   }
 }
 
@@ -579,4 +668,41 @@ pub fn order_tools(
 /// Source: `index.ts:253-255` `compareToolNames`.
 fn compare_tool_names(left : @llm.ToolSchema, right : @llm.ToolSchema) -> Int {
   compare_names(left.name, right.name)
+}
+
+///|
+/// Whether one UTF-16 code unit is JavaScript's `String.prototype.trim`
+/// whitespace: the WhiteSpace and LineTerminator productions of ES2015+.
+/// Source: `index.ts` `renderPrompt`/`admission.ts` `.trim()`; the sets are the
+/// ones `llm/message.mbt` carries for `extractTextContent`.
+fn is_js_whitespace_unit(unit : UInt16) -> Bool {
+  match unit {
+    0x09 | 0x0A | 0x0B | 0x0C | 0x0D | 0x20 | 0x00A0 | 0x1680 => true
+    0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF => true
+    other => other >= 0x2000 && other <= 0x200A
+  }
+}
+
+///|
+/// Trim every JavaScript `String.prototype.trim` whitespace code unit from
+/// both ends. MoonBit's `String::trim` removes ASCII whitespace only, so the
+/// port scans the ES sets explicitly; `llm`'s identical helper is
+/// package-private.
+fn js_trim(text : String) -> String {
+  let length = text.length()
+  let mut start = 0
+  while start < length {
+    match text.get(start) {
+      Some(unit) => if is_js_whitespace_unit(unit) { start += 1 } else { break }
+      None => break
+    }
+  }
+  let mut end = length
+  while end > start {
+    match text.get(end - 1) {
+      Some(unit) => if is_js_whitespace_unit(unit) { end -= 1 } else { break }
+      None => break
+    }
+  }
+  text[start:end].to_owned()
 }

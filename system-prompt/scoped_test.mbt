@@ -69,19 +69,111 @@ test "scoped-only sections join that scope alone; disposal removes them (scoped.
 }
 
 ///|
-test "duplicate names are rejected per layer, naming agent.ctx for the global case (scoped.spec.ts:57)" {
+test "prefers the scoped definition over the global one (scoped.spec.ts:41)" {
   let (_ctx, prompt) = mount()
   let scope = mint_scope(_ctx)
-  let _ = prompt.section(section_of("x", 1.0, "a"))
+  let _ = prompt.section(section_of("shared", 0.0, "Global instructions."))
+  let _ = prompt_of(scope.ctx()).section(
+    section_of("shared", 1.0, "Scoped instructions."),
+  )
+  let scoped = expect_ok(
+    prompt.assemble(
+      context=@system_prompt.AssembleContext::for_scope(scope_key(scope)),
+    ),
+  )
+  let shared : Array[String] = []
+  for section in scoped.sections {
+    if section.name == "shared" {
+      shared.push(section.text)
+    }
+  }
+  assert_eq(shared, ["Scoped instructions."])
+  assert_true(rendered(prompt).contains("Global instructions."))
+  scope.dispose()
   assert_true(
-    expect_err(prompt.section(section_of("x", 1.0, "b"))).contains("agent.ctx"),
+    expect_ok(
+      @system_prompt.render_prompt(
+        expect_ok(
+          prompt.assemble(
+            context=@system_prompt.AssembleContext::for_scope(scope_key(scope)),
+          ),
+        ),
+      ),
+    ).contains("Global instructions."),
   )
+}
+
+///|
+test "removes the exact registration within one scope, scoped=false (scoped.spec.ts:104)" {
+  let (_ctx, prompt) = mount()
+  let scope = mint_scope(_ctx)
+  let assemble = fn() {
+    @system_prompt.render_prompt(
+      expect_ok(
+        prompt.assemble(
+          context=@system_prompt.AssembleContext::for_scope(scope_key(scope)),
+        ),
+      ),
+    )
+  }
+  let first = expect_ok(prompt.section(section_of("shared", 1.0, "First.")))
+  let middle = expect_ok(prompt.section(section_of("shared", 1.0, "Middle.")))
+  let last = expect_ok(prompt.section(section_of("shared", 1.0, "Last.")))
+  assert_true(expect_ok(assemble()).contains("Last."))
+  middle()
+  middle()
+  assert_true(expect_ok(assemble()).contains("Last."))
+  last()
+  assert_true(expect_ok(assemble()).contains("First."))
+  first()
+  let absent = expect_ok(
+    prompt.assemble(
+      context=@system_prompt.AssembleContext::for_scope(scope_key(scope)),
+    ),
+  )
+  assert_false(absent.sections.any(fn(section) { section.name == "shared" }))
+  let _ = prompt.section(section_of("shared", 1.0, "New generation."))
+  assert_true(expect_ok(assemble()).contains("New generation."))
+}
+
+///|
+test "removes the exact registration within one scope, scoped=true (scoped.spec.ts:104)" {
+  let (_ctx, prompt) = mount()
+  let scope = mint_scope(_ctx)
   let scoped_prompt = prompt_of(scope.ctx())
-  let _ = scoped_prompt.section(section_of("y", 1.0, "a"))
-  assert_eq(
-    expect_err(scoped_prompt.section(section_of("y", 1.0, "b"))),
-    "prompt section \"y\" is already registered in this scope",
+  let assemble = fn() {
+    @system_prompt.render_prompt(
+      expect_ok(
+        prompt.assemble(
+          context=@system_prompt.AssembleContext::for_scope(scope_key(scope)),
+        ),
+      ),
+    )
+  }
+  let first = expect_ok(
+    scoped_prompt.section(section_of("shared", 1.0, "First.")),
   )
+  let middle = expect_ok(
+    scoped_prompt.section(section_of("shared", 1.0, "Middle.")),
+  )
+  let last = expect_ok(
+    scoped_prompt.section(section_of("shared", 1.0, "Last.")),
+  )
+  assert_true(expect_ok(assemble()).contains("Last."))
+  middle()
+  middle()
+  assert_true(expect_ok(assemble()).contains("Last."))
+  last()
+  assert_true(expect_ok(assemble()).contains("First."))
+  first()
+  let absent = expect_ok(
+    prompt.assemble(
+      context=@system_prompt.AssembleContext::for_scope(scope_key(scope)),
+    ),
+  )
+  assert_false(absent.sections.any(fn(section) { section.name == "shared" }))
+  let _ = scoped_prompt.section(section_of("shared", 1.0, "New generation."))
+  assert_true(expect_ok(assemble()).contains("New generation."))
 }
 
 ///|

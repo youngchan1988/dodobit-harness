@@ -5,10 +5,17 @@ import {
   "username/dodobit-harness/cordis",
   "username/dodobit-harness/llm",
   "username/dodobit-harness/scope",
+  "username/dodobit-harness/session",
+  "username/dodobit-harness/session_projection",
+  "username/dodobit-harness/util",
 }
 
 // Values
 pub let assemble_event : String
+
+pub fn assemble_system_admission(SectionAdmissions, Array[RenderedSection]) -> SystemAdmission
+
+pub fn assert_distinct_sections(Array[RenderedSection]) -> Result[Unit, String]
 
 pub let change_event : String
 
@@ -17,6 +24,8 @@ pub fn compare_names(String, String) -> Int
 pub fn context_order(String) -> Int?
 
 pub fn context_order_names() -> Array[String]
+
+pub fn empty_section_admissions() -> SectionAdmissions
 
 pub let harness_identity_section : String
 
@@ -38,6 +47,12 @@ pub fn render_context_snapshot(PromptAssembly) -> Result[String, String]
 
 pub fn render_prompt(PromptAssembly) -> Result[String, String]
 
+pub fn section_admissions_definition() -> @session_projection.ProjectionDefinition
+
+pub fn section_admissions_from_json(Json) -> Result[SectionAdmissions, String]
+
+pub fn section_admissions_to_json(SectionAdmissions) -> Json
+
 pub fn section_order(String) -> Int?
 
 pub fn section_order_names() -> Array[String]
@@ -45,6 +60,10 @@ pub fn section_order_names() -> Array[String]
 pub fn[T] stable_sort_by(Array[T], (T, T) -> Int) -> Array[T]
 
 pub let system_prompt_service : String
+
+pub let system_sections_key : String
+
+pub let system_sections_state_version : Int
 
 pub let tool_order_rest : String
 
@@ -55,6 +74,7 @@ pub fn validate_tool_order(Array[String]?) -> Result[Array[String]?, String]
 // Types and methods
 pub(all) struct AssembleContext {
   scope : @scope.ScopeKey?
+  session : @session.Session?
   fields : Map[String, Json]
   tool_provider : (() -> ToolProviderResult)?
 }
@@ -63,6 +83,7 @@ pub fn AssembleContext::for_scope(@scope.ScopeKey) -> Self
 pub fn AssembleContext::none() -> Self
 pub fn AssembleContext::string_field(Self, String) -> String?
 pub fn AssembleContext::with_field(Self, String, Json) -> Self
+pub fn AssembleContext::with_session(Self, @session.Session) -> Self
 pub fn AssembleContext::with_tool_provider(Self, () -> ToolProviderResult) -> Self
 
 pub(all) struct AssembledContext {
@@ -73,8 +94,12 @@ pub(all) struct AssembledContext {
 
 pub(all) struct AssembledSection {
   name : String
+  complete : Bool?
+  order : Double
   text : String
   interpolate : Bool?
+  replacement : String?
+  retire : Bool
 }
 
 pub struct AssemblyWaterfall[V] {
@@ -91,11 +116,18 @@ pub fn ChangeBus::emit(Self) -> Result[Unit, String]
 pub fn ChangeBus::new() -> Self
 pub fn ChangeBus::on(Self, () -> Result[Unit, String]) -> () -> Unit
 
+pub(all) struct CommittedSection {
+  name : String
+  order : Int
+  text : String
+}
+
 pub(all) struct PromptAssembly {
   sections : Array[AssembledSection]
   contexts : Array[AssembledContext]
   tools : Array[@llm.ToolSchema]
   variables : Map[String, String?]
+  system_updates : (Bool) -> Result[Array[SystemUpdate], String]
 }
 pub fn PromptAssembly::from_presentation(PromptPresentation, Array[@llm.ToolSchema]) -> Self
 
@@ -136,14 +168,49 @@ pub(all) struct PromptSection {
   text : PromptText
   interpolate : Bool?
   complete : Bool?
+  replacement : String?
+  retirement : String?
 }
-pub fn PromptSection::new(String, Double, PromptText, interpolate? : Bool, complete? : Bool) -> Self
+pub fn PromptSection::new(String, Double, PromptText, interpolate? : Bool, complete? : Bool, replacement? : String?, retirement? : String?) -> Self
 
 pub(all) enum PromptText {
   Static(String)
   Dynamic((AssembleContext) -> String)
 }
 pub fn PromptText::resolve(Self, AssembleContext) -> String
+
+pub(all) struct RenderedActiveSection {
+  name : String
+  order : Double
+  text : String
+  replacement : String?
+  complete : Bool
+}
+
+pub(all) struct RenderedRetiredSection {
+  name : String
+  order : Double
+  notice : String
+  complete : Bool
+}
+
+pub(all) enum RenderedSection {
+  RenderedActive(RenderedActiveSection)
+  RenderedRetired(RenderedRetiredSection)
+}
+pub fn RenderedSection::is_retired(Self) -> Bool
+pub fn RenderedSection::name(Self) -> String
+
+pub(all) struct SectionAdmissions {
+  sections : Array[CommittedSection]
+  complete : Bool
+  needs_rebuild : Bool
+}
+
+pub(all) enum SystemAdmission {
+  Append(Array[@llm.Message])
+  Rebuild(@llm.Message)
+}
 
 pub struct SystemPrompt[V] {
   // private fields
@@ -160,10 +227,19 @@ pub fn[V] SystemPrompt::on_assemble(Self[V], @cordis.Context[V], (PromptPresenta
 pub fn[V] SystemPrompt::on_change(Self[V], () -> Result[Unit, String]) -> () -> Unit
 pub fn[V] SystemPrompt::refresh_context(Self[V], PromptAssembly, context? : AssembleContext) -> PromptAssembly
 pub fn[V] SystemPrompt::register(Self[V], (Self[V]) -> V) -> Result[() -> Unit, @cordis.RegistryError]
+pub fn[V] SystemPrompt::register_admission(Self[V], @session_projection.SessionProjectionRegistry[V]) -> Result[@session_projection.ProjectionHandle, String]
 pub fn[V] SystemPrompt::section(Self[V], PromptSection) -> Result[() -> Unit, String]
 pub fn[V] SystemPrompt::suppress_runtime_context(Self[V]) -> Result[() -> Unit, String]
 pub fn[V] SystemPrompt::tools(Self[V], (AssembleContext) -> ToolProviderResult) -> Result[() -> Unit, String]
 pub fn[V] SystemPrompt::variable(Self[V], String, (AssembleContext) -> String?) -> Result[() -> Unit, String]
+
+pub(all) struct SystemUpdate {
+  message : @llm.Message
+  op : @session.SurfaceOp
+  source_event_seqs : Array[@util.BrandedNumber[@session.SessionSeqTag]]?
+}
+pub fn SystemUpdate::append(@llm.Message) -> Self
+pub fn SystemUpdate::replace(@llm.Message, @util.BrandedNumber[@session.SessionSeqTag]) -> Self
 
 pub(all) struct ToolProviderResult {
   schemas : Array[@llm.ToolSchema]

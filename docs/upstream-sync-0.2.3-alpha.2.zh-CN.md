@@ -325,3 +325,82 @@ resolveIntercept 重命名、root symbol）、
 新增 `ProjectionHandle::reader_for`；`session_format` 无接口变化（v3 目录事实校验是包内私有）。
 `moon fmt` 仅作用于本阶段文件；全量格式化会重排的 `session/session_test.mbt` 已回退。
 `git diff --check` 通过。
+
+## 阶段 4 交付（2026-11-26）
+
+**上游来源**：`101f26de4e fix(system-prompt): 保留 section API 的增量系统指令 (#6941)`
+（`admission.ts`、`projection.ts`、`index.ts` 的分段注册/退役与 `systemUpdates`、
+`renderPrompt` 的 trim/retire）；该路径其余提交为 release 打包与 README/i18n
+（`267805d20d`、`aae91d692e`、`38c7a9fbf4` 等），不含本阶段可移植行为。
+阶段 2 已承接该提交的 `SystemPromptSource` / `SystemPromptSectionState` 词汇，本阶段承接
+同一提交的准入与投影实现。
+
+**采纳的语义**：
+
+1. `PromptSection` 增加 `replacement`/`retirement`；`PromptLayer` 的唯一名表改为按名注册列表：
+   最近作用域、该作用域内最后注册生效，dispose 精确移除并暴露下一个定义。退役只发给曾准入该名
+   的 Session，且仅当可见链上已无 live 注册；文本取最后 dispose 的定义（`replacement` 空串抑制
+   通知，空 `retirement` 在注册期以 `nonempty literal text` 拒绝）。注册列表与 Session 捕获列表
+   共享同一个 `disposedAt` 记录，因此 dispose 后无需重新注册即可生成退役通知。
+2. 新增 `admission.mbt`：`RenderedSection`（active/retired）、`assertDistinctSections`、
+   `assembleSystemAdmission`。增量路径按「新段/仅 order 变化不发通知、文本变化发 replacement 或
+   默认通知、退役发退役记录」生成一条或多条 `system/message`；`complete` 进入/退出与
+   `needsRebuild` 走单条整体替换，带 `supersession` 文案与 `reset`/`complete` 标志；重建先清空
+   后续非空 system 节点、最后替换 head（append 当无 head），中断后保持 pending。
+3. 新增 `projection.mbt`：`systemSections` 投影，`stateVersion` 4。fold `system/message` 的
+   `source.sections`：active 按 `contentIndex` 取文本、retired 删除；`reset` 替换全部并清除
+   `needsRebuild`，非 reset 合并并保留 pending；非 reset 的空 sections 不改状态；
+   无 `source.sections` 的 legacy 整提示与 `compaction/summary` 置 `needsRebuild`。
+4. `assemble({ session })` 在 waterfall 前捕获投影状态与每 Session 的注册列表，waterfall 后按
+   `order`/name 规范排序、complete 覆写、抑制可选 context，再插值 + trim + 去重名校验，返回
+   `systemUpdates(retry)`；`retry` 只在 `needsRebuild` 时返回一次重建。无 Session 的装配保持
+   既有行为，`systemUpdates` 返回空。
+5. `renderPrompt` 逐段 trim、丢弃空白段，退役记录不进入模型指令。
+6. 放置表按上游更新：新增 `TOOL_APPLY_PATCH` 1350、`TOOL_PTY_PANEL` 1710、
+   `TOOL_SCHEDULE` 2500、`PLUGIN_CLIS` 220；移除 `TEAM_IDENTITY` 125。
+7. `tools.present_as` 的复合注册不再依赖「同名重复必失败」：同名注册现在是最新定义覆盖，
+   回滚语义由 `system-prompt/change` 否决驱动（`tools/registry_test.mbt` 相应改写）。
+
+**新增/保留偏差**：
+
+- 投影句柄显式挂载：`SystemPrompt::register_admission(registry)` 承接上游 `Service.init`
+  中的 `sessionProjections.register`；`assemble({ session })` 在未挂载时返回带说明的 `Err`，
+  取代上游「服务在投影注册前不可见」的 fiber 状态。
+- `WeakMap<Session, …>` → `session_sources` 以 `Session::id` 为键。端口 `Session` 是无身份访问器
+  的值类型；同一 id 的两个 detached 对象会共享捕获列表，这是本阶段的窄化。
+- `systemUpdates(retry)` 返回 `Result`：端口读取 surface 节点与投影 cell 都是可失败 API。
+- `SystemPromptSectionKind::Active` 的 `order` 是 `Int`（阶段 2 词汇收窄），因此
+  `CommittedSection.order` 也是 `Int`；非整数 order 在状态中按整数投影比较。
+- 损坏的 `contentIndex`（指向非 text 块）按空文本折叠，因为投影 fold 没有 raise 通道。
+- 退役 arm 保留 `order`，与上游重建顺序语义一致。
+
+**未采纳的上游用例及原因**：
+
+- 投影组合/注册失败的异步激活等待（`admission.spec.ts:679`、`:689`）：端口无异步 fiber 激活，
+  由显式 `register_admission` + 未挂载时 `Err` 表达。
+- 异步 capture/cancel（`:732`、`:892`、`:909`）：同步端口没有 waterfall 中途 dispose 与
+  `AbortSignal`；`keeps an accepted assembly stable when its registration is disposed before
+  admission` 覆盖同步可观测的捕获语义。
+- checkpoint 恢复的 usable/missing/incompatible 三分支（`:831`）：checkpoint 版本/回退语义由阶段 3
+  registry 承担；本阶段只断言 `systemSections` 行存在、`ver == 4` 且状态可解码。
+- `does not rebuild for a retained tool-result replacement`（`:655`）：需要 tool/result surface 重放
+  与阶段 6 的 agent-loop 装配；本阶段重建仅由投影状态触发，tool/result 不写该状态。
+- `resumes partial cleanup without calling Session.eventAt`（`:860`）：端口用公共 `Session::event_at`
+  派生 systemNodes，禁止历史读取是 TS 性能断言；清理写入顺序由 rebuild 用例覆盖。
+- `captures lifecycle and text before asynchronous presentation finishes`（`:732`）的异步部分与
+  `retains the pending rebuild when assembly is cancelled`（`:892`）：同 async 偏差。
+- 注册回调异常回滚（`:753` 前后的 `preserves captured definitions when a new registration fails`）：
+  既有 `registry_test.mbt` 的 change 回滚用例与 `tools/registry_test.mbt` 的复合回滚用例覆盖。
+- `Object.freeze`/`toBe`/`Zod` 规范化断言：与既有偏差一致（值语义、显式校验器）。
+- 上游 README/i18n/`package.json` 变更：打包与文档，无行为。
+- `scoped.spec.ts` 的 `bindScopeParent` 延迟绑定用例：scope 链语义属阶段 1/3，本阶段不重复移植。
+
+**验收**：`moon check --target wasm-gc` 0 错误、732 警告（与基线一致）；
+聚焦 `moon test --target wasm-gc system-prompt` 145/145；全量 `moon test --target wasm-gc`
+1,655/1,655。按包路径重新生成接口：新增 `AssembleContext.session`/`with_session`、
+`AssembledSection` 的 `order`/`complete`/`replacement`/`retire`、`PromptSection` 的
+`replacement`/`retirement`、`PromptAssembly.system_updates`、`SystemUpdate`、
+`RenderedSection` 家族、`CommittedSection`/`SectionAdmissions`、
+`assemble_system_admission`/`assert_distinct_sections`、
+`section_admissions_definition`/`_to_json`/`_from_json`、`SystemPrompt::register_admission`；
+`SectionRegistration` 保持包内私有。`moon fmt` 仅作用于本阶段文件；`git diff --check` 通过。
