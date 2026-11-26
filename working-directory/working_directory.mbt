@@ -54,16 +54,39 @@
 // non-raising (warned through the host sink) because the committed state must
 // survive it, exactly as `commit` at `:201-205` contains it.
 //
-// **The `working-directory/change` event is `SessionEventData::Extension`.**
-// TS declares it through `SessionEventMap` module augmentation; the port's
-// closed event enum already reserves the type name
-// (`session/known_event_types.mbt`), and the payload rides the `Extension`
-// arm as `{"cwd": <string>}`.
+// **The move event is `workspace-root/change`.** Upstream reserves it for Host
+// moves of the directory and deprecates `working-directory/change`, which older
+// releases wrote while their model could move the directory. The port reads
+// only `workspace-root/change`: a stored `working-directory/change` moves
+// nothing, so a Session with one resumes in its original project (or its
+// deployment default) while its history still names the stored directory. The
+// projection's state version is 3, matching upstream, so a row written at the
+// earlier version is version-mismatched and the registry refolds the journal
+// from `init` instead of trusting it.
+//
+// **The `working-directory/access` waterfall is not ported.** Upstream wraps
+// `ensure`/`set` in a waterfall a resource operation (a checkout being removed)
+// can hold, rejecting with the directory unchanged. The port's filesystem and
+// its moves are host-owned and synchronous, so the host coordinates its own
+// resource operations; there is no service-owned resource list to guard.
+//
+// **`AgentInactive` is the disposed-service failure.** Upstream aborts its
+// lifecycle with `WORKING_DIRECTORY_UNAVAILABLE` when the service disposes; the
+// port's synchronous service has no in-flight operations to abort, so the same
+// failure surfaces at the next `ensure`/`set` through the owning context's
+// disposed state and carries the same code.
 
 ///|
-/// The durable event type a directory transition appends.
-/// Source: `index.ts:33-41` the `SessionEventMap` augmentation.
-pub let change_event : String = "working-directory/change"
+/// The durable event type a Host directory move appends.
+/// Source: `index.ts` the `SessionEventMap` augmentation, `workspace-root/change`.
+pub let change_event : String = "workspace-root/change"
+
+///|
+/// The deprecated move event earlier releases wrote.
+/// Source: `index.ts` the `@deprecated` `working-directory/change` member.
+/// No writer records it and readers ignore it, so a Session that holds one
+/// resumes in its original project or its last Host move.
+pub let legacy_change_event : String = "working-directory/change"
 
 ///|
 /// The projection key holding one session's recorded directory.
@@ -82,21 +105,27 @@ pub let working_directory_service : String = "workingDirectory"
 
 ///|
 /// Every failure the working-directory service raises.
-/// Source: the `throw` sites of `index.ts` — `:75`, `:142` (via
-/// `directory`), `:165`, `:181` — plus the port's own seam, cancellation,
-/// and activity checks.
+/// Source: the failures of `index.ts` — the constructor's absolute-default
+/// check, `set`'s empty path, `directory`'s not-found branch, recovery's
+/// unavailable-both branch, and the disposed lifecycle — plus the port's own
+/// seam, cancellation, and activity checks.
 pub(all) suberror WorkingDirectoryError {
   /// The configured default directory is not absolute.
   /// Source: `:75` `defaultDirectory must be absolute`.
   DefaultNotAbsolute(String)
-  /// `set` received an empty path. Source: `:165` `cd must not be empty`.
+  /// `set` received an empty path.
+  /// Source: `set`'s `WORKING_DIRECTORY_INVALID` branch.
   EmptyPath
   /// The requested or recovered path is not an existing directory.
-  /// Source: `:181` `directory does not exist`.
+  /// Source: `directory`'s `WORKING_DIRECTORY_NOT_FOUND` branch.
   DirectoryMissing(String)
-  /// The backing filesystem failed. The port's seam result, standing in for
-  /// a rejected backend promise.
-  Fs(String)
+  /// Neither the recorded directory nor the original project exists.
+  /// Source: recovery's `WORKING_DIRECTORY_UNAVAILABLE` branch; the two paths
+  /// are the original project and the recorded current directory.
+  Unavailable(String, String)
+  /// The backing filesystem failed. The port's typed seam result, standing in
+  /// for a rejected backend promise.
+  Fs(FsError)
   /// The caller's signal aborted the operation before a durable change.
   Canceled
   /// The owning context disposed between the checks. The port's form of a
@@ -109,16 +138,43 @@ pub(all) suberror WorkingDirectoryError {
 }
 
 ///|
+/// Every `WorkingDirectoryError` code.
+/// Source: `error.ts` `WORKING_DIRECTORY_ERROR_CODES`.
+pub let working_directory_error_codes : Array[String] = [
+  "WORKING_DIRECTORY_INVALID", "WORKING_DIRECTORY_NOT_FOUND", "WORKING_DIRECTORY_UNAVAILABLE",
+]
+
+///|
+/// The stable code one failure routes on, or `None` when upstream raises
+/// outside this taxonomy (a backend `FsError`, the caller's abort reason, a
+/// log or projection failure).
+/// Source: `error.ts` `WorkingDirectoryErrorCode`.
+pub fn WorkingDirectoryError::code(self : WorkingDirectoryError) -> String? {
+  match self {
+    DefaultNotAbsolute(_) | EmptyPath => Some("WORKING_DIRECTORY_INVALID")
+    DirectoryMissing(_) => Some("WORKING_DIRECTORY_NOT_FOUND")
+    Unavailable(_, _) | AgentInactive => Some("WORKING_DIRECTORY_UNAVAILABLE")
+    Fs(_) | Canceled | Projection(_) | Session(_) => None
+  }
+}
+
+///|
 /// The message of one working-directory failure.
 pub fn WorkingDirectoryError::message(self : WorkingDirectoryError) -> String {
   match self {
     DefaultNotAbsolute(directory) =>
       "working-directory: defaultDirectory must be absolute: " +
       json_quote(directory)
-    EmptyPath => "working-directory: cd must not be empty"
+    EmptyPath => "working-directory: path must not be empty"
     DirectoryMissing(path) =>
       "working-directory: directory does not exist: " + json_quote(path)
-    Fs(reason) => "working-directory: filesystem failure: " + reason
+    Unavailable(original, current) =>
+      "working-directory: directory does not exist: " +
+      json_quote(original) +
+      "; the current working directory " +
+      json_quote(current) +
+      " is also unavailable"
+    Fs(error) => "working-directory: filesystem failure: " + error.message
     Canceled => "working-directory: canceled before the durable change"
     AgentInactive => "working-directory: the owning agent's context disposed"
     Projection(reason) => reason
@@ -277,7 +333,9 @@ pub fn[V] WorkingDirectoryService::install(
       ) {
         state
       }),
-      state_version=1,
+      // Version 3 is upstream's: rows written at 1/2 fold a deprecated event
+      // and are refolded from the journal instead of trusted.
+      state_version=3,
     ),
   ) catch {
     error => return Err(error.message())
@@ -465,7 +523,9 @@ pub fn[V] WorkingDirectoryService::ensure(
         Some(cwd) => cwd
         None => self.default_directory
       }
-      let restored = self.directory(original, original)
+      let restored = self.directory(original, original, missing=fn() {
+        WorkingDirectoryError::Unavailable(original, current)
+      })
       self.commit(agent, restored, true, signal)
       restored
     }
@@ -473,9 +533,9 @@ pub fn[V] WorkingDirectoryService::ensure(
 }
 
 ///|
-/// Change one Session's directory without changing existing processes or
-/// permissions.
-/// Source: `index.ts:163-170` `set`.
+/// Move one Session's directory to `path`. Existing processes keep their
+/// directories; callers are Host operations that chose the directory.
+/// Source: `index.ts` `set`.
 pub fn[V] WorkingDirectoryService::set(
   self : WorkingDirectoryService[V],
   agent : @agent.Agent[V],
@@ -521,11 +581,15 @@ fn[V] WorkingDirectoryService::context_text_of(
 
 ///|
 /// Resolve, stat, and canonicalize one directory, or fail.
-/// Source: `index.ts:176-184` `directory`.
+/// Source: `index.ts` `directory`; `missing` lets recovery answer
+/// `WORKING_DIRECTORY_UNAVAILABLE` instead of `WORKING_DIRECTORY_NOT_FOUND`.
 fn[V] WorkingDirectoryService::directory(
   self : WorkingDirectoryService[V],
   path : String,
   cwd : String,
+  missing? : () -> WorkingDirectoryError = fn() {
+    WorkingDirectoryError::DirectoryMissing(path)
+  },
 ) -> String raise WorkingDirectoryError {
   let target = match (self.fs.resolve)(path, Some(cwd)) {
     Ok(target) => target
@@ -541,13 +605,13 @@ fn[V] WorkingDirectoryService::directory(
         Ok(processed) => processed
         Err(reason) => raise WorkingDirectoryError::Fs(reason)
       }
-    _ => raise WorkingDirectoryError::DirectoryMissing(path)
+    _ => raise missing()
   }
 }
 
 ///|
-/// Append one durable change event.
-/// Source: `:191` `session.append('working-directory/change', { cwd })`.
+/// Append one durable Host move.
+/// Source: `commit`'s `session.append('workspace-root/change', { cwd })`.
 fn[V] WorkingDirectoryService::append_change(
   self : WorkingDirectoryService[V],
   session : @session.Session,

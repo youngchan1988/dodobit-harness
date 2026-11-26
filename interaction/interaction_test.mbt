@@ -490,6 +490,7 @@ fn mount_permissions() -> (Fixture, @interaction.PermissionPresetService[Unit]) 
     @interaction.PermissionPresetService::new(
       host.ctx,
       projections=host.projections,
+      sessions=host.sessions,
       {
         presets,
         default_preset: "workspace-write",
@@ -585,6 +586,7 @@ test "unmatched knob values derive custom and the catalog is complete" {
     @interaction.PermissionPresetService::new(
       host.ctx,
       projections=host.projections,
+      sessions=host.sessions,
       {
         presets: reserved,
         default_preset: "custom",
@@ -599,4 +601,199 @@ test "unmatched knob values derive custom and the catalog is complete" {
         "permission: \"custom\" is reserved and cannot name a table entry",
       )
   }
+}
+
+///|
+/// The error code one raising ask produced, or `"accepted"`.
+fn ask_rejection(
+  action : () -> Unit raise @interaction.UserQuestionError,
+) -> String {
+  let outcome : Result[Unit, @interaction.UserQuestionError] = try {
+    action()
+    Ok(())
+  } catch {
+    error => Err(error)
+  }
+  match outcome {
+    Ok(_) => "accepted"
+    Err(error) => error.code()
+  }
+}
+
+///|
+/// One live agent over a fresh session with the given declared origin.
+fn origin_agent(
+  host : Fixture,
+  id : String,
+  origin : @session.SessionOrigin?,
+) -> @agent.Agent[Unit] {
+  let session = host.sessions.create(
+    id=@session.session_id(id),
+    options=@session.Created({
+      seed: None,
+      inherited_event_count: None,
+      meta: Some({
+        cwd: None,
+        parent_session: None,
+        created_at: None,
+        is_seeded: None,
+        origin,
+        delegation_depth: None,
+        agent_preset: None,
+      }),
+    }),
+  ) catch {
+    error => abort("session rejected: " + error.message())
+  }
+  let agent = @agent.Agent::new(id=session.id(), session~, ctx=host.ctx)
+  let _ = host.agents.enter(agent) catch {
+    error => abort("enter rejected: " + error.message())
+  }
+  host.agents.announce(agent, @agent.Startup) catch {
+    error => abort("announce rejected: " + error.message())
+  }
+  agent
+}
+
+///|
+test "ask refuses a live subagent and reports an answerer failure as PROVIDER_ERROR" {
+  let host = mount()
+  let service = @interaction.UserQuestionService::new(
+    host.ctx,
+    agents=host.agents,
+  )
+  // A live agent whose Session declares subagent origin is refused before the
+  // answerer chain.
+  let child = origin_agent(host, "child", Some(@session.Subagent))
+  assert_eq(
+    ask_rejection(fn() raise @interaction.UserQuestionError {
+      let _ = service.ask(child, sample_questions())
+      ()
+    }),
+    "DELEGATED_CALLER",
+  )
+  let owner = match host.agents.get(@session.session_id("owner")) {
+    Some(agent) => agent
+    None => abort("no owner")
+  }
+  // An answerer that raises ends the chain with its message.
+  let _ = service.on_request(fn(_agent, _questions) raise Error {
+    raise Failure("provider crashed")
+  })
+  let outcome : Result[Unit, @interaction.UserQuestionError] = try {
+    let _ = service.ask(owner, sample_questions())
+    Ok(())
+  } catch {
+    error => Err(error)
+  }
+  match outcome {
+    Ok(_) => fail("a raising answerer must fail the ask")
+    Err(@interaction.ProviderError(reason)) => {
+      assert_eq(reason, "provider crashed")
+      assert_eq(
+        @interaction.ProviderError("provider crashed").code(),
+        "PROVIDER_ERROR",
+      )
+    }
+    Err(error) => fail("unexpected failure: " + error.code())
+  }
+}
+
+///|
+test "the ask tool description carries the skipped-answer guidance" {
+  assert_true(
+    @interaction.ask_user_tool_description.contains(
+      "An answer item with empty selected and no custom means the user skipped that question: continue without it, do not ask it again, and do not treat the skip as permission.",
+    ),
+  )
+  let host = mount()
+  let service = @interaction.UserQuestionService::new(
+    host.ctx,
+    agents=host.agents,
+  )
+  let definition = @interaction.ask_user_tool(service, agents=host.agents) catch {
+    error => abort("tool rejected: " + error.to_string())
+  }
+  assert_eq(definition.description, @interaction.ask_user_tool_description)
+}
+
+///|
+test "set_preset names a live session and refuses before writing" {
+  let (host, service) = mount_permissions()
+  let owner = match host.sessions.get(@session.session_id("owner")) {
+    Some(session) => session
+    None => abort("no session")
+  }
+  service.pin_initial_permission(owner) catch {
+    error => fail("pin rejected: " + error.message())
+  }
+  assert_eq(service.current(owner), "workspace-write")
+  // The switch names the Session by id and answers its new selection.
+  match
+    service.set_preset({ session_id: owner.id(), preset: "danger-full-access", }) {
+    Ok(value) => assert_eq(value, "danger-full-access")
+    Err(error) => fail("set_preset rejected: " + error.message())
+  }
+  assert_eq(service.current(owner), "danger-full-access")
+  assert_eq(
+    event_types(owner).filter(fn(t) { t == "approval/policy" }).length(),
+    2,
+  )
+  // Selecting the effective preset again writes nothing.
+  let before = event_types(owner).length()
+  match
+    service.set_preset({ session_id: owner.id(), preset: "danger-full-access", }) {
+    Ok(value) => assert_eq(value, "danger-full-access")
+    Err(error) => fail("set_preset rejected: " + error.message())
+  }
+  assert_eq(event_types(owner).length(), before)
+  // An unknown preset refuses with the wire code and writes nothing.
+  match service.set_preset({ session_id: owner.id(), preset: "plan", }) {
+    Ok(_) => fail("an unknown preset must be refused")
+    Err(error) => {
+      assert_eq(error.code(), Some("gateway/bad-request"))
+      assert_eq(error.message(), "permission: unknown preset \"plan\"")
+    }
+  }
+  assert_eq(event_types(owner).length(), before)
+  // A Session this process does not hold live is refused the same way.
+  match
+    service.set_preset({
+      session_id: @session.session_id("absent"),
+      preset: "workspace-write",
+    }) {
+    Ok(_) => fail("an absent session must be refused")
+    Err(error) => {
+      assert_eq(error.code(), Some("gateway/bad-request"))
+      assert_eq(error.message(), "permission: no live session \"absent\"")
+    }
+  }
+}
+
+///|
+test "set_preset_with_approval routes the approval write through its caller" {
+  let (host, service) = mount_permissions()
+  let owner = match host.sessions.get(@session.session_id("owner")) {
+    Some(session) => session
+    None => abort("no session")
+  }
+  service.pin_initial_permission(owner) catch {
+    error => fail("pin rejected: " + error.message())
+  }
+  let routed : Array[String] = []
+  match
+    service.set_preset_with_approval(
+      { session_id: owner.id(), preset: "danger-full-access", },
+      fn(session, policy) raise @interaction.PermissionError {
+        routed.push(policy.name())
+        @interaction.set_approval_policy(session, policy) catch {
+          error => raise @interaction.PermissionError::Session(error.message())
+        }
+      },
+    ) {
+    Ok(value) => assert_eq(value, "danger-full-access")
+    Err(error) => fail("set_preset_with_approval rejected: " + error.message())
+  }
+  assert_eq(routed, ["never"])
+  assert_eq(service.current(owner), "danger-full-access")
 }

@@ -1,11 +1,12 @@
 // The model-facing ask-user tool over the user-questions service.
 //
 // Ported from deepseek-harness
-// `packages/interaction/tool-ask-user/src/index.ts` (119 lines, the
-// legacy blocking tool): the registration at `:38-118` — name, the
-// `questions` array parameter, the answers output contract, and the
-// handler's ask delegation. The `timed` mode (`src/timed.ts`) is not
-// ported; see `questions.mbt`'s header for the timed-window deviation.
+// `packages/interaction/tool-ask-user/src/index.ts` (the legacy blocking
+// tool): the registration — name, the `questions` array parameter, the
+// answers output contract, and the handler's ask delegation — plus the
+// skipped-answer guidance `src/timed.ts` exports and both descriptions
+// compose. The `timed` mode (`src/timed.ts`) is not ported; see
+// `questions.mbt`'s header for the timed-window deviation.
 //
 // # Deviations from the TS source, all deliberate
 //
@@ -21,8 +22,16 @@
 pub let ask_user_tool_name : String = "ask_user_question"
 
 ///|
-/// The tool description. Source: `index.ts:36`.
-pub let ask_user_tool_description : String = "Ask the user a concise question when you need confirmation, a choice, or missing information before proceeding."
+/// The model-facing meaning of a skipped answer item, shared by the blocking
+/// and timed descriptions.
+/// Source: `timed.ts` `skippedAnswerGuidance`.
+pub let skipped_answer_guidance : String = "An answer item with empty selected and no custom means the user skipped that question: continue without it, do not ask it again, and do not treat the skip as permission."
+
+///|
+/// The tool description. Source: `index.ts:36` (base) + `timed.ts`
+/// `skippedAnswerGuidance`.
+pub let ask_user_tool_description : String = "Ask the user a concise question when you need confirmation, a choice, or missing information before proceeding. " +
+  skipped_answer_guidance
 
 ///|
 /// Build the `ask_user_question` tool over one service.

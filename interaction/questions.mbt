@@ -27,10 +27,18 @@
 // (the durable projection was the TS answer to that; the timed calls it
 // tracked are the unported half).
 //
-// **`assertLiveRoot` is a registry lookup.** The exact-live-root check
-// (`:137-150`) resolves the agent in the registry; the delegated-caller
-// arm needs runtime ownership chains the port's registry does not carry
-// and is not ported.
+// **`assertLiveRoot` is the exact live instance plus the subagent origin.**
+// The exact-live check (`:137-150`) resolves the agent in the registry. The
+// delegated-caller arm now reads the Session header instead of runtime
+// ownership chains: a live agent whose Session has `origin: subagent` is
+// refused with `DELEGATED_CALLER`, while a historical ordinary fork that
+// retains parent metadata asks normally.
+//
+// **Answerer failures are typed.** An answerer that raises ends the chain: the
+// port answers `PROVIDER_ERROR` with the raised message, upstream's
+// classification of a value that is not a `HarnessError`. The port's answerer
+// seam carries no signal, so the `ASK_ABORTED` conversion and the
+// preserved-coded-error arm have no producer here.
 
 ///|
 /// One selectable answer offered to the user.
@@ -105,12 +113,16 @@ pub(all) suberror UserQuestionError {
   BadIntent(String)
   /// No answerer accepted the request.
   NoProvider
+  /// An answerer failed with a value outside this taxonomy.
+  ProviderError(String)
   /// The answer batch does not name each question exactly once.
   BadAnswer(String)
   /// A reply is already queued for this question.
   ReplyQueued
   /// The calling agent is not the registry's exact live instance.
   CallerNotLive
+  /// The calling agent's Session has subagent origin.
+  DelegatedCaller
 }
 
 ///|
@@ -120,9 +132,11 @@ pub fn UserQuestionError::code(self : UserQuestionError) -> String {
     EmptyQuestions => "EMPTY_QUESTIONS"
     BadIntent(_) => "BAD_INTENT"
     NoProvider => "NO_PROVIDER"
+    ProviderError(_) => "PROVIDER_ERROR"
     BadAnswer(_) => "BAD_ANSWER"
     ReplyQueued => "REPLY_QUEUED"
     CallerNotLive => "CALLER_NOT_LIVE"
+    DelegatedCaller => "DELEGATED_CALLER"
   }
 }
 
@@ -133,10 +147,13 @@ pub fn UserQuestionError::message(self : UserQuestionError) -> String {
     EmptyQuestions => "ask_user_question requires at least one question"
     BadIntent(reason) => reason
     NoProvider => "no user-questions answerer accepted the request"
+    ProviderError(reason) => reason
     BadAnswer(reason) => reason
     ReplyQueued => "a reply is already queued for this question"
     CallerNotLive =>
       "human interaction requires the exact live calling agent when an agent is supplied"
+    DelegatedCaller =>
+      "human interaction is unavailable while the calling agent is owned by another live agent; include the unresolved question or decision in the child agent's final result"
   }
 }
 
@@ -147,7 +164,8 @@ pub impl Show for UserQuestionError with fn output(self, logger) {
 
 ///|
 /// One registered ask answerer: `Ok(Some)` claims the request, `Ok(None)`
-/// delegates to the next answerer, and a raise is contained as a decline.
+/// delegates to the next answerer, and a raise ends the chain as
+/// `PROVIDER_ERROR`.
 pub type AskAnswerer[V] = (@agent.Agent[V], Array[AskQuestion]) -> AskAnswer? raise Error
 
 ///|
@@ -234,19 +252,33 @@ pub fn[V] UserQuestionService::set_warning_sink(
 }
 
 ///|
+/// The two caller gates: the registry's exact live instance, then the
+/// Session's declared origin. Source: `:137-150` `assertLiveRoot`.
+fn[V] UserQuestionService::assert_live_root(
+  self : UserQuestionService[V],
+  agent : @agent.Agent[V],
+) -> Unit raise UserQuestionError {
+  match self.agents.get(agent.id()) {
+    Some(live) => if live.identity() != agent.identity() { raise CallerNotLive }
+    None => raise CallerNotLive
+  }
+  match agent.session.header.origin {
+    Some(@session.Subagent) => raise DelegatedCaller
+    _ => ()
+  }
+}
+
+///|
 /// Ask the scoped answerer chain and return the human's answer.
 /// Source: `index.ts:292-362` `ask` — the validation half verbatim, the
-/// dispatch synchronous.
+/// dispatch synchronous. An answerer that raises ends the chain and its
+/// message answers `PROVIDER_ERROR`.
 pub fn[V] UserQuestionService::ask(
   self : UserQuestionService[V],
   agent : @agent.Agent[V],
   questions : Array[AskQuestion],
 ) -> AskAnswer raise UserQuestionError {
-  // The exact-live-agent check.
-  match self.agents.get(agent.id()) {
-    Some(live) => if live.identity() != agent.identity() { raise CallerNotLive }
-    None => raise CallerNotLive
-  }
+  self.assert_live_root(agent)
   if questions.length() == 0 {
     raise EmptyQuestions
   }
@@ -254,21 +286,23 @@ pub fn[V] UserQuestionService::ask(
     validate_question(question, questions.length())
   }
   let answerers = self.answerers.copy()
-  fn dispatch(index : Int) -> AskAnswer? raise Error {
-    if index >= answerers.length() {
-      return None
-    }
-    let called : Result[AskAnswer?, Error] = Ok(
-      (answerers[index].1)(agent, questions),
+  let mut claimed : AskAnswer? = None
+  for entry in answerers {
+    let outcome : Result[AskAnswer?, UserQuestionError] = Ok(
+      (entry.1)(agent, questions),
     ) catch {
-      _error => Ok(None)
+      Failure(message) => Err(ProviderError(message))
+      error => Err(ProviderError(error.to_string()))
     }
-    match called {
-      Ok(Some(answer)) => Some(answer)
-      _ => dispatch(index + 1)
+    match outcome {
+      Ok(Some(answer)) => {
+        claimed = Some(answer)
+        break
+      }
+      Ok(None) => ()
+      Err(error) => raise error
     }
   }
-  let claimed : AskAnswer? = dispatch(0) catch { _error => None }
   match claimed {
     Some(answer) => {
       // Remember the questions this call named for a later `answer`.
@@ -401,12 +435,8 @@ pub fn[V] UserQuestionService::answer(
   call_id : @llm.ToolCallId,
   answer : AskAnswer,
 ) -> Result[Bool, UserQuestionError] {
-  match self.agents.get(agent.id()) {
-    Some(live) =>
-      if live.identity() != agent.identity() {
-        return Err(CallerNotLive)
-      }
-    None => return Err(CallerNotLive)
+  self.assert_live_root(agent) catch {
+    error => return Err(error)
   }
   let questions = match self.asked.get(agent.id().value) {
     Some(per_agent) =>

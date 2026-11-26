@@ -19,7 +19,5 @@ import {
   "username/dodobit-harness/session",
   "username/dodobit-harness/session_projection",
   "username/dodobit-harness/system-prompt" @system_prompt,
-  "username/dodobit-harness/tool-working-directory" @tool_working_directory,
-  "username/dodobit-harness/tools",
   "username/dodobit-harness/working-directory" @working_directory,
 } for "test"

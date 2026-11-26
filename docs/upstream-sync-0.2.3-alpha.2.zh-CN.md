@@ -576,3 +576,92 @@ lifetime signal、静默拆除顺序）、`e50e24de40`（共享 fork 的 `parent
 `moon fmt` 仅作用于本阶段改写的文件；全仓格式化会重排 `abi/*`、`agent/model_selection.mbt`、
 `agent-loop/agent.mbt`、`session/session_test.mbt` 等基线未格式化文件，这些纯格式差异已回退。
 `git diff --check` 通过。
+
+## 阶段 7 交付（2026-11-26）
+
+**上游来源**：`a0cda70705`（Host 移动改写 `workspace-root/change`）、`ad70a73280`（读取忽略存储的
+`working-directory/change`，投影版本升到 3）、`328d6204a8`（收敛为一次目录读取）、`ed30d274f1`
+（只有 Host 操作移动工作区，删除 `tool-working-directory`）、`215ed13d0b`（记录规范化项目目录并对齐
+恢复锚点）、`45db11970c`（`WorkingDirectoryError` 与目录失败码）、`4e4b4eb9b6`/`27a4010098`
+（共享 FS 错误码与 errno 分类）、`5157e3205a`/`fda29f726d`（回答者失败分类与 `PROVIDER_ERROR` 保留
+原消息）、`b3d4933f39`（user-questions 改读 Session `origin` 拒绝子代理）、`94ed636380`/`d3da3b7640`
+（跳过问题提示）、`da7f9b4c5a`（`permissionPresets.set` 的 Session 资源先于任何写入）、
+`dca075e2a2`（普通 user 源逐条上报时区，取消 `rpcId` 前置门）。`eb1713f856`（释放的投影单元保留
+最后一行且不再折叠）随阶段 3 已落地，本阶段只以既有实现复核。区间其余提交为 release 打包、
+README/i18n、`brandString`/`import type` 形式，以及 UI、sandbox、discovery、liveshare、inherit、
+relocate 等服务，无可同步移植的行为。
+
+**采纳的语义**：
+
+1. `workspace-root/change` 是唯一被读入的移动事件：`WorkingDirectoryService::set` 与 `ensure` 的首次记录
+   都追加它；`change_event` 指向新名，新增 `legacy_change_event` 只作为被忽略的常量。投影 `apply` 只
+   折叠新事件，旧 `working-directory/change` 不改变记录目录，因此带旧事件的 Session 仍从 header 原始项目
+   （或部署默认）续跑，而下一次装配的 `Current working directory` 已写明 Host 目录。
+2. 投影 `state_version` 由 1 升到上游的 3：版本不匹配的行被 `restore` 判为不可用，`base_seq == 0` 时按
+   journal 从 `init` 重折，而不是信任旧行；聚焦用例注入一条 v1 行并断言重折结果与 `ver == 3`。
+3. `WorkingDirectoryError` 增加上游三码：`DefaultNotAbsolute`/`EmptyPath` → `WORKING_DIRECTORY_INVALID`，
+   `DirectoryMissing` → `WORKING_DIRECTORY_NOT_FOUND`，`Unavailable`/`AgentInactive` →
+   `WORKING_DIRECTORY_UNAVAILABLE`；`Fs`/`Canceled`/`Projection`/`Session` 是端口或上游在码表之外抛出的失败，
+   `code()` 答 `None`。`set("")` 的文案改为上游的 `path must not be empty`。
+4. 恢复锚点对齐上游：`ensure` 找到缺失目录时以 header 原始项目为 path 和 cwd 重新 `directory`，并把
+   `missing` 工厂换成 `Unavailable(original, current)`（文案含 `is also unavailable`），两者都不存在时不再
+   报 `NOT_FOUND`。
+5. `FsSeam` 类型化：三条闭包改为 `Result[_, FsError]`，`FsError` 携带共享 `FS_*` 码与后端消息；
+   `fs_error_from_errno` 保留上游 `ENOENT/ENOTDIR → FS_NOT_FOUND`、`EACCES/EPERM →
+   FS_PERMISSION_DENIED`、`EISDIR → FS_NOT_REGULAR_FILE`、其余 `FS_IO_ERROR` 的映射与 `cannot <op> "<path>":
+   ...` 文案。码表包含本区间新增的 `FS_PATCH_MISMATCH`/`FS_SAME_TARGET`/`FS_ALREADY_EXISTS`，对应的
+   patch/delete/move 成员随后端一起省略。
+6. `tool-working-directory` 整包删除（源码、测试、接口、`moon.pkg` 依赖边），与上游一致只保留
+   host-callable 的 `ensure`/`set`；工作区测试中的工具用例随之删除。
+7. user-questions：`assert_live_root` 在精确 live 实例检查后读 `session.header.origin`，`Some(Subagent)` →
+   `DELEGATED_CALLER`（上游文案）；回答者 raise 结束链并转为 `PROVIDER_ERROR`，`Failure` 消息原样保留
+   （`fda29f726d`），`ProviderError` 不再被当成 decline。`answer` 复用同一道门。
+8. `ask_user_question` 描述拼接 `skippedAnswerGuidance`：空 `selected` 且无 `custom` 表示用户跳过，继续而
+   不再问、也不当作许可。
+9. permission-presets：新增 `PermissionPresetSetRequest` 与 `set_preset`/`set_preset_with_approval`。
+   `set_preset` 先用 `request.session_id` 在 session store 定位 live Session（上游由 Session Controller 的
+   resolver 命名 `session` 资源），再解析并写入 preset；未知 preset、缺席 Session 与写入失败都答
+   `BadRequest`，`code()` 为 `gateway/bad-request`，且在任何写入前拒绝。`set_preset_with_approval`
+   对应上游私有 `switchPreset`，让持有 Agent 的调用方把 approval 写入路由到自己的开关（连同其模型可见
+   通知）。服务构造新增 `sessions~`。
+10. time-context：本区间只取消 `request-zone` 的 `rpcId` 前置门，改为任意 `kind: 'user'` 源的字符串
+    `clientTimeZone` 都计入。端口的 `MessageSource::User` 不携带任何字段，seam 本来就接收纯字符串
+    reported zones，即该门取消后的契约；无需代码改动，已在包首与偏差表记录。
+
+**未采纳的上游用例及原因**：
+
+- `working-directory/access` waterfall 及其“资源操作占用目录”用例：端口的文件系统与移动都是宿主自持、
+  同步的，没有服务侧资源表可守卫，宿主自行协调。
+- `a71975faf6`/`b6aa7b437c`/`2c25ae6b23`/`a44727c4e8` 的 relocate/workspace-root 服务面（sandbox、file
+  view、discovery、inherit 子目录决策）：这些消费者包未移植；端口的工作区根就是服务记录的目录。
+- `ab54c18dd2`/`27a4010098`/`8f798da97d`/`f4a7cdfef5`/`2e06a30f7c` 的 guarded patch/delete/move 与
+  locked-move、patch-root 缓存：无后端与消费者；只保留共享错误码。
+- `errno.ts` 的“已类型化失败原样返回”与“无字符串 errno 的 defect 原样返回”：端口没有 Node 异常对象，
+  分类发生在宿主，`fs_error_from_errno` 只接收 errno 字符串。
+- timed 问询窗口、`askTimed`、`userQuestion` 投影与 `pending`/`continue` 语义、`ToolArgsError`/
+  `ToolContextUnavailableError` 的 timed 分支：同步端口没有前台等待窗口；被删的阻塞工具本就不产生
+  pending 结果。`PROVIDER_ERROR` 的“保留带码 HarnessError”与 `ASK_ABORTED` 分支也没有生产者：回答者
+  接缝以 `Error` 表达失败且不带 signal，所有 raise 统一为 `PROVIDER_ERROR`。
+- Typert `set` Remote 的 `remoteMethods`/resource 读取器断言、gateway `callResources`、Session Controller
+  resolver 与 LiveShare 读写角色注释：网关/Remote 层未移植，`set_preset` 直接承担资源命名。
+- time-context 的源级 `clientTimeZone` 读取与 committed-turn `browserTimeZones` 折叠用例：`MessageSource::User`
+  是封闭且无字段的，生产中继层不在端口内；seam 已表达取消门之后的契约。
+- `eb1713f856` 的两条交互/时间投影用例：阶段 3 的 `session_projection` 已实现“释放单元保留最后一行、
+  之后不再折叠”，本阶段未改该包，也未重复移植。
+- tmux-context 本区间只有测试的类型导入与 `brandString` 形式变化，无运行时行为。
+- README/i18n/`package.json`/`tsconfig.json`：文档与打包清单；README 架构表按计划留到阶段 10。
+
+**验收**：`moon check --target wasm-gc` 0 错误、732 警告（与基线相同：删除 `tool-working-directory` 少
+其原有用例告警，新增类型不引入 derive 告警，新增 `Show`/派生取舍逐条核对）。聚焦
+`moon test --target wasm-gc -p working-directory` 16/16、`-p interaction` 14/14、`-p context` 4/4；
+全量 `moon test --target wasm-gc` 1,678/1,678（阶段 6 后 1,668；工作区净增 6：旧事件 2、v1 重折 1、
+错误码 2、errno 1，替换删除的工具用例；交互净增 4：origin/PROVIDER_ERROR 1、描述提示 1、
+`set_preset` 2）。按包路径重新生成接口：`working-directory` 新增 `FsError`/`FsErrorCode`/`fs_error`/
+`fs_error_code_of`/`fs_error_codes`/`fs_error_from_errno`/`legacy_change_event`/
+`working_directory_error_codes`/`WorkingDirectoryError::code` 与 `Unavailable` 臂，
+`Fs` 臂与三条 seam 闭包改为 `FsError`；`interaction` 新增 `skipped_answer_guidance`、
+`PermissionPresetSetRequest`、`PermissionPresetSetRequest` 版 `set_preset`/`set_preset_with_approval`、
+`PermissionError::BadRequest`/`code`、`UserQuestionError::ProviderError`/`DelegatedCaller`，
+`PermissionPresetService::new` 增加 `sessions~`；`context` 接口无变化。全量 `moon info` 仍被
+`abi/host.mbt` 的 27 个 wasm FFI stub 阻断（既有问题），故按包重生成。`moon fmt` 仅作用于本阶段文件；
+`git diff --check` 通过。

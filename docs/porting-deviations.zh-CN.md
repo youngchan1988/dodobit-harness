@@ -132,18 +132,18 @@
 
 | 包 | TS 源 | 核心偏差 |
 | --- | --- | --- |
-| `working-directory` | `packages/session/working-directory` + `tool-working-directory` | `dsh-fs` 不移植：`FsSeam`（resolve/stat/process_path 三闭包）+ `memory_fs`；serialize/operations/lifecycle 无同步窗口；assemble 守卫内 ensure 失败降级为告警（waterfall 监听不可 raise） |
+| `working-directory` | `packages/session/working-directory`（`tool-working-directory` 已按上游删除） | `dsh-fs` 不移植：`FsSeam`（resolve/stat/process_path 三闭包 + `FsError`/`FS_*` 码 + errno 分类表）+ `memory_fs`；serialize/operations/lifecycle/`working-directory/access` 无同步窗口；assemble 守卫内 ensure 失败降级为告警（waterfall 监听不可 raise）；`workspace-root/change` 为唯一读入的移动事件，`working-directory/change` 只忽略 |
 | `telemetry` | `session/session-telemetry` + `session-telemetry-otel` + `telemetry/otel` | OTel SDK 管线为宿主接缝 `SessionLogReporter`；`feedback/committed` 捕获随 dsh-feedback 不移植；shutdown 无 deadline 竞速；redaction waterfall 为包内监听表 |
 | `jobs` | `jobs/jobs` + `jobs-local` + `tool-jobs` | 抽象注册表与本地实现合一（无 cordis 服务替换面）；`job_output` 的 wait/steer/pending 撤回不移植；完成通知注入（模型自己 kill 的不通知）；archive-admission 随 dsh-workspace 不移植 |
 | `preset` | `preset/agent-preset-registry` | cordis-plugin-loader 不移植：无 mounted tree/generation/bind/composeFrom/acquireScope/compositionInventory；`select` 校验 + 持久 selected 事件；entryListProblem 即激活诊断 |
 | `skill` | `skill/skill` + `skill-filesystem` + `tool-skill` | collect 缓存/revision 重试不移植（同步不可失效）；provider 同步 Result 化；watch（chokidar）不移植；frontmatter 为平面标量子集；durable session catalog 不移植 |
-| `interaction` | `user-approval` + `user-questions` + `tool-ask-user` + `permission-presets` | timed 问询窗口与其投影不移植；`answer` 用进程内登记表（重启丢失）；`/permission` 命令与 settings 默认不移植；sandbox/mode 事件与词汇落本包 |
-| `context` | `time-context` + `tmux-context` | `Intl.DateTimeFormat` → 可替换 formatter（默认 UTC）；浏览器时区恒 missing（无 user-rpc 生产者）；tmux 查询为 `TmuxLocationSource` 接缝（tty 验证归宿主）；shell 执行器不移植 |
+| `interaction` | `user-approval` + `user-questions` + `tool-ask-user` + `permission-presets` | timed 问询窗口与其投影不移植；`answer` 用进程内登记表（重启丢失）；`/permission` 命令、settings 默认与 Typert `set` Remote 不移植（`set_preset` 以 `sessionId` 解析 live Session 并按 `gateway/bad-request` 拒绝）；回答者失败统一为 `PROVIDER_ERROR`，子代理按 Session `origin` 拒绝 `DELEGATED_CALLER`；sandbox/mode 事件与词汇落本包 |
+| `context` | `time-context` + `tmux-context` | `Intl.DateTimeFormat` → 可替换 formatter（默认 UTC）；浏览器时区恒 missing（无 user-rpc 生产者；上游取消的 `rpcId` 前置门在接缝上本就不存在）；tmux 查询为 `TmuxLocationSource` 接缝（tty 验证归宿主）；shell 执行器不移植 |
 | `subagent` | `subagent/subagent` + `subagent-spawn/fork-in-process` + `tool-subagent` + `tool-subagent-control` | 激活管理器塌缩为子会话创建（执行/续期/interrupt/drain/远程面不移植）；`subagent` 工具返回 child_id（不等结果）；模型/preset 选择与 `list_subagent_models` 不移植；`list_agents` 仅 children 范围；chunked catalog → 平面数组 |
 
 ### 事件词汇的对齐
 
-所有新事件类型（`working-directory/change`、`job/registered`、`job/settled`、`agent-preset/selected`、`approval/*`、`sandbox/mode`、`permission/preset`、`subagent/descriptor`、`subagent/catalog`）都以 `SessionEventData::Extension` 落日志，事件名已在 `session/known_event_types.mbt` 的既有词汇表内——与上游生成清单一致，无需改动。
+所有新事件类型（`workspace-root/change`、`working-directory/change`（只忽略）、`job/registered`、`job/settled`、`agent-preset/selected`、`approval/*`、`sandbox/mode`、`permission/preset`、`subagent/descriptor`、`subagent/catalog`）都以 `SessionEventData::Extension` 落日志，事件名已在 `session/known_event_types.mbt` 的既有词汇表内——与上游生成清单一致，无需改动。
 
 ---
 

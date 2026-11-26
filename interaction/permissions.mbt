@@ -22,11 +22,23 @@
 // composition (no mode) is a host decision, not a load-time rejection the
 // port re-derives.
 //
-// **The `/permission` command and the settings default are not ported.**
-// The command registry and the volatile settings provider are unported
-// companion services (chain theme 8); `default_preset` is the configured
-// table value. `registerAuto`'s admission gate becomes an optional
-// callback the `auto` identity consults.
+// **The `/permission` command, the settings default, and the Typert `set`
+// Remote are not ported.** The command registry, the volatile settings
+// provider, and the Remote/gateway layer are unported companion services
+// (chain theme 8); `default_preset` is the configured table value.
+// `registerAuto`'s admission gate becomes an optional callback the `auto`
+// identity consults.
+//
+// **The `set` Remote's resource rule survives as `set_preset`.** Upstream's
+// `permissionPresets.set` declares no Session reader: the Session Controller's
+// resolver names the call's `session` resource from `request.sessionId`, and an
+// absent live Session is a `gateway/bad-request` refusal before anything is
+// resolved or written. The port has no gateway, so `set_preset` performs that
+// naming itself: it resolves the request's session id in the session store, and
+// the same refusal answers when nothing holds the id. `set_preset_with_approval`
+// is the host-callable form upstream's private `switchPreset` gives a caller
+// that holds the target's Agent: it routes the approval knob through that
+// caller so the approval service's model-visible notice is the one queued.
 //
 // **`pinInitialPermission` is host-called.** TS hooked `agent/created`
 // with a prepended listener; the port exposes the same fact filling for
@@ -143,6 +155,18 @@ pub(all) struct PermissionCatalog {
 } derive(Eq, @debug.Debug)
 
 ///|
+/// Request of the `permissionPresets.set` operation: switch one live Session
+/// to another preset. The call's Session resource is the Session named here, so
+/// the refusal comes before any preset is resolved or written.
+/// Source: `types.ts` `PermissionPresetSetRequest`.
+pub(all) struct PermissionPresetSetRequest {
+  /// Live Session whose knobs the switch writes.
+  session_id : @session.SessionId
+  /// Preset name to switch to; an unknown name refuses without writing.
+  preset : String
+}
+
+///|
 /// The projection's knob state: the last seen value of each knob event,
 /// null before an override.
 /// Source: `index.ts:92-99` `KnobState` + `:102-105`.
@@ -217,6 +241,9 @@ pub(all) suberror PermissionError {
   UnknownPreset(String)
   /// The durable append failed.
   Session(String)
+  /// The `set` operation refused the call; the message names the cause.
+  /// Source: the `RemoteError('gateway/bad-request', ...)` wrap in `switchPreset`.
+  BadRequest(String)
 }
 
 ///|
@@ -229,6 +256,17 @@ pub fn PermissionError::message(self : PermissionError) -> String {
       "permission: composed sandbox and approval defaults match no preset; configure defaultPreset explicitly"
     UnknownPreset(name) => "permission: unknown preset \"" + name + "\""
     Session(reason) => reason
+    BadRequest(reason) => reason
+  }
+}
+
+///|
+/// The wire code the `set` operation answers with, when one applies.
+/// Source: `RemoteError('gateway/bad-request', ...)`.
+pub fn PermissionError::code(self : PermissionError) -> String? {
+  match self {
+    UnknownPreset(_) | BadRequest(_) => Some("gateway/bad-request")
+    Reserved(_) | NoDefaultMatch | Session(_) => None
   }
 }
 
@@ -244,6 +282,8 @@ pub impl Show for PermissionError with fn output(self, logger) {
 pub struct PermissionPresetService[V] {
   priv service : @cordis.Service[V]
   priv projections : @session_projection.SessionProjectionRegistry[V]
+  /// The session store the `set` operation names its target Session in.
+  priv sessions : @session.SessionStore
   priv config : PermissionConfig
   /// The live Auto admission gate, while its registration is active.
   priv auto_admit : Ref[() -> Bool]
@@ -259,6 +299,7 @@ pub let permission_presets_service_name : String = "permissionPresets"
 pub fn[V] PermissionPresetService::new(
   ctx : @cordis.Context[V],
   projections~ : @session_projection.SessionProjectionRegistry[V],
+  sessions~ : @session.SessionStore,
   config : PermissionConfig,
 ) -> Result[PermissionPresetService[V], PermissionError] {
   if config.presets.contains(custom_preset) {
@@ -353,6 +394,7 @@ pub fn[V] PermissionPresetService::new(
   Ok({
     service: @cordis.Service::new(ctx, permission_presets_service_name),
     projections,
+    sessions,
     config,
     auto_admit: { val: fn() { true }, },
   })
@@ -557,6 +599,73 @@ pub fn[V] PermissionPresetService::set(
   session : @session.Session,
   name : String,
 ) -> Unit raise PermissionError {
+  self.apply(session, name, fn(session, policy) raise PermissionError {
+    set_approval_policy(session, policy) catch {
+      error => raise PermissionError::Session(error.message())
+    }
+  })
+}
+
+///|
+/// Switch one live Session to another preset, naming the target the way
+/// upstream's Session resource resolver did: from the request's session id.
+/// The switch writes the approval knob directly, so no Agent notice is queued.
+/// Source: `index.ts` `setPreset`.
+pub fn[V] PermissionPresetService::set_preset(
+  self : PermissionPresetService[V],
+  request : PermissionPresetSetRequest,
+) -> Result[String, PermissionError] {
+  self.set_preset_with_approval(request, fn(
+    session,
+    policy,
+  ) raise PermissionError {
+    set_approval_policy(session, policy) catch {
+      error => raise PermissionError::Session(error.message())
+    }
+  })
+}
+
+///|
+/// Apply one `set` request, letting the caller own the approval write so a
+/// caller holding the target's Agent can route it through the approval service
+/// and keep that switch's model-visible notice.
+/// Source: `index.ts` `switchPreset`.
+pub fn[V] PermissionPresetService::set_preset_with_approval(
+  self : PermissionPresetService[V],
+  request : PermissionPresetSetRequest,
+  set_approval : (@session.Session, ApprovalPolicy) -> Unit raise PermissionError,
+) -> Result[String, PermissionError] {
+  let session = match self.sessions.get(request.session_id) {
+    Some(session) => session
+    None =>
+      return Err(
+        BadRequest(
+          "permission: no live session \"" + request.session_id.value + "\"",
+        ),
+      )
+  }
+  let outcome : Result[Unit, PermissionError] = Ok(
+    self.apply(session, request.preset, set_approval),
+  ) catch {
+    error => Err(error)
+  }
+  match outcome {
+    Ok(_) => Ok(self.current(session))
+    Err(error) => Err(BadRequest(error.message()))
+  }
+}
+
+///|
+/// Apply one preset switch, writing each changed knob. `set_approval` writes
+/// the approval policy, which is the caller's choice of direct write or the
+/// approval service's notice-producing switch.
+/// Source: `index.ts` `apply`.
+fn[V] PermissionPresetService::apply(
+  self : PermissionPresetService[V],
+  session : @session.Session,
+  name : String,
+  set_approval : (@session.Session, ApprovalPolicy) -> Unit raise PermissionError,
+) -> Unit raise PermissionError {
   let spec = match resolve_preset(self.config, name) {
     Some(spec) => spec
     None => raise UnknownPreset(name)
@@ -590,9 +699,7 @@ pub fn[V] PermissionPresetService::set(
     None => self.config.default_approval
   }
   if spec.approval != effective_approval {
-    set_approval_policy(session, spec.approval) catch {
-      error => raise PermissionError::Session(error.message())
-    }
+    set_approval(session, spec.approval)
   }
 }
 
