@@ -6,8 +6,8 @@
 ///|
 test "exposes the generated vocabulary in its emitted order (known-event-types.ts:22)" {
   let types = @session.known_session_event_types()
-  assert_eq(types.length(), 62)
-  assert_eq(types[0], "agent-preset/selected")
+  assert_eq(types.length(), 65)
+  assert_eq(types[0], "action-cards/decision")
   assert_eq(types[types.length() - 1], "workspace/changes")
 }
 
@@ -60,7 +60,7 @@ test "hands out copies so a caller cannot mutate the vocabulary (known-event-typ
     types.pop() |> ignore
   }
   assert_eq(types.length(), 0)
-  assert_eq(@session.known_session_event_types().length(), 62)
+  assert_eq(@session.known_session_event_types().length(), 65)
   let projections = @session.message_projection_event_types()
   projections.pop() |> ignore
   assert_eq(@session.message_projection_event_types(), ["image/offload"])

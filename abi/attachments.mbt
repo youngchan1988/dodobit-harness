@@ -36,6 +36,18 @@ pub fn abi_send_message_parts(session_id : String, parts : String) -> String {
       content=blocks,
       source=@llm.User,
     )
+    // Same user-skill pre-step as the plain-text entry, keyed on the first
+    // text part.
+    let mut first_text = ""
+    for block in blocks {
+      match block {
+        @llm.Text(payload) => if first_text == "" { first_text = payload.text }
+        _ => ()
+      }
+    }
+    if first_text != "" {
+      skill_ui_inject_pre_step(state, agent, session_id, first_text)
+    }
     state.agents.with_initiator(agent, fn() { (agent.driver().followup)(message) })
     // Title: the first text part, mirroring the plain-text entry.
     let mut title_text = ""

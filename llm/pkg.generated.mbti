@@ -21,6 +21,8 @@ pub const INVALID_CREDENTIAL_CODE : String = "INVALID_CREDENTIAL"
 
 pub const QUOTA_EXCEEDED_CODE : String = "QUOTA"
 
+pub fn active_section(name~ : String, order~ : Int, content_index~ : Int, notice_index? : Array[Int]?) -> SystemPromptSectionState
+
 pub fn assemble_assistant_stream(Array[AssistantStreamRecord], BlockAssembler) -> BlockAssembler
 
 pub fn assistant_stream_chunks(Array[AssistantStreamRecord], RawChunkType) -> Array[StreamChunk]
@@ -32,6 +34,8 @@ pub fn assistant_stream_has_visible_content(Array[AssistantStreamRecord]) -> Boo
 pub fn assistant_stream_has_visible_text(Array[AssistantStreamRecord]) -> Bool
 
 pub fn bound_context_summary(String) -> String
+
+pub fn builtin_failure_codes() -> Array[LlmFailureCodeInfo]
 
 pub fn call_config_equals(LlmCallConfig, LlmCallConfig) -> Bool
 
@@ -65,6 +69,8 @@ pub fn error_chain(Error) -> String
 
 pub fn expand_assistant_stream(Array[AssistantStreamRecord]) -> Array[TimedStreamChunk]
 
+pub fn extract_text_content(Array[ContentBlock], separator? : String, trim? : Bool) -> String
+
 pub fn file_attachment_from_json(Json) -> FileAttachmentRef?
 
 pub fn file_attachment_to_json(FileAttachmentRef) -> Json
@@ -81,7 +87,11 @@ pub fn image_attachment_to_json(ImageAttachmentRef) -> Json
 
 pub fn image_media_type_name(ImageMediaType) -> String
 
+pub fn is_builtin_failure_code(String) -> Bool
+
 pub fn is_harness_error(Error) -> Bool
+
+pub fn is_retry_choice_code(String) -> Bool
 
 pub fn is_token_delta(StreamChunk) -> Bool
 
@@ -121,17 +131,27 @@ pub fn provider_request_id(String) -> @util.Branded[ProviderRequestIdTag]
 
 pub fn reasoning_effort_id(String) -> @util.Branded[ReasoningEffortIdTag]
 
+pub fn request_image_budget_failure(Array[RequestMessage], LlmImageRequestBudget, (ImageBlock) -> Int, String) -> LlmFailure?
+
 pub fn request_image_handle_text(ImageAttachmentRef, version_width~ : Int, version_height~ : Int, access? : ImageAttachmentAccess?) -> String
 
 pub fn required_image_offload(Array[RequestMessage], LlmImageRequestBudget, (ImageBlock) -> Int) -> Int
+
+pub fn retired_section(name~ : String, notice_index? : Array[Int]?) -> SystemPromptSectionState
+
+pub fn retry_code_choices() -> Array[String]
 
 pub fn run_first_token_time(AssistantStreamRun) -> Int64?
 
 pub fn run_first_visible_time(AssistantStreamRun) -> Int64?
 
+pub fn system_prompt_source(complete? : Bool, reset? : Bool, sections? : Array[SystemPromptSectionState]?) -> SystemPromptSource
+
 pub fn text_only_image_text(ImageAttachmentRef) -> String
 
 pub fn tool_call_id(String) -> @util.Branded[ToolCallIdTag]
+
+pub fn unique_request_image_refs(Array[RequestMessage]) -> Array[ImageAttachmentRef]
 
 // Errors
 pub suberror HarnessError {
@@ -324,6 +344,14 @@ pub(all) struct LlmFailure {
   offload_images : Int?
 } derive(Eq, @debug.Debug)
 
+pub(all) struct LlmFailureCodeInfo {
+  code : String
+  retry_choice : Bool
+} derive(Eq, @debug.Debug)
+pub fn LlmFailureCodeInfo::equal(Self, Self) -> Bool
+pub fn LlmFailureCodeInfo::not_equal(Self, Self) -> Bool
+pub fn LlmFailureCodeInfo::to_repr(Self) -> @debug.Repr
+
 pub(all) struct LlmImageRequestBudget {
   representation : ImageRepresentation
   max_bytes : Int?
@@ -391,7 +419,7 @@ pub(all) enum MessageSource {
   Named(String, ContextForm)
   Model(String, String, String?)
   Tool(@util.Branded[ToolCallIdTag])
-  SystemPrompt
+  SystemPrompt(SystemPromptSource)
 } derive(Eq, @debug.Debug)
 
 pub(all) enum ModelModality {
@@ -455,6 +483,32 @@ pub(all) enum StreamChunk {
   Usage(TokenUsage)
   Finish(FinishReason, ReplayEnvelope?)
 } derive(Eq, @debug.Debug)
+
+pub(all) enum SystemPromptSectionKind {
+  Active(Int, Int)
+  Retired
+} derive(Eq, @debug.Debug)
+pub fn SystemPromptSectionKind::equal(Self, Self) -> Bool
+pub fn SystemPromptSectionKind::not_equal(Self, Self) -> Bool
+pub fn SystemPromptSectionKind::to_repr(Self) -> @debug.Repr
+
+pub(all) struct SystemPromptSectionState {
+  name : String
+  state : SystemPromptSectionKind
+  notice_index : Array[Int]?
+} derive(Eq, @debug.Debug)
+pub fn SystemPromptSectionState::equal(Self, Self) -> Bool
+pub fn SystemPromptSectionState::not_equal(Self, Self) -> Bool
+pub fn SystemPromptSectionState::to_repr(Self) -> @debug.Repr
+
+pub(all) struct SystemPromptSource {
+  complete : Bool
+  reset : Bool
+  sections : Array[SystemPromptSectionState]?
+} derive(Eq, @debug.Debug)
+pub fn SystemPromptSource::equal(Self, Self) -> Bool
+pub fn SystemPromptSource::not_equal(Self, Self) -> Bool
+pub fn SystemPromptSource::to_repr(Self) -> @debug.Repr
 
 pub(all) enum SystemPromptUpdate {
   InHistory

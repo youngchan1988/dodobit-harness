@@ -300,6 +300,9 @@ test "update rejects an invalid config and leaves the running plugin alone (fibe
   assert_eq(fiber.state(), @cordis.FiberState::Active)
   assert_eq(accepted, ["m0"])
   assert_eq(fiber.config().get("model"), Some("m0"))
+  // rc.12 resolves the candidate before replacing anything: the rejected input
+  // never becomes the retained raw config either.
+  assert_eq(fiber.raw_config().get("model"), Some("m0"))
 }
 
 ///|
@@ -749,11 +752,12 @@ test "missing counts a registered service whose provider is not active yet (fibe
 }
 
 ///|
-test "a service that reappears mid-unload reloads the fiber instead of leaving it PENDING (fiber.ts:687-695)" {
+test "a provision stays held during its provider's teardown, then the dependent reloads (fiber.ts:734-739)" {
   let root : @cordis.Context[FiberService] = @cordis.Context::new()
   let loaded : Array[String] = []
+  let provided : Array[Bool] = []
   let replacement = @cordis.Plugin::new("replacement", fn(ctx, _config) {
-    let _ = ctx.provide("timer", Timer(2))
+    provided.push(ctx.provide("timer", Timer(2)) is Ok(_))
   })
   let consumer = @cordis.Plugin::new(
     "consumer",
@@ -761,10 +765,10 @@ test "a service that reappears mid-unload reloads the fiber instead of leaving i
       loaded.push("load")
       let _ = ctx.effect(fn(scope) {
         scope.push(fn() {
-          // The teardown hands the service to a replacement provider mounted
-          // beside this one. Its registration notifies this very fiber while
-          // its unload is running, so the unload has to re-read the epoch when
-          // it finishes rather than settling as PENDING.
+          // rc.12 notifies the dependent as the provider leaves ACTIVE, but
+          // keeps the provision until the dependent has finished its own
+          // teardown. A replacement started from that teardown therefore cannot
+          // take the label yet.
           let _ = mount(root, replacement)
         })
       })
@@ -778,6 +782,87 @@ test "a service that reappears mid-unload reloads the fiber instead of leaving i
   let holder = mount(root, provider)
   assert_eq(consumer_fiber.state(), @cordis.FiberState::Active)
   holder.dispose()
+  assert_eq(provided, [false])
+  assert_eq(consumer_fiber.state(), @cordis.FiberState::Pending)
+  assert_eq(loaded, ["load"])
+  // Once the provider has finished, the label is free and the same replacement
+  // activates the dependent again.
+  let _ = mount(root, replacement)
+  assert_eq(provided, [false, true])
   assert_eq(consumer_fiber.state(), @cordis.FiberState::Active)
   assert_eq(loaded, ["load", "load"])
+}
+
+///|
+test "a failed fiber retries only through update, not through a dependency change (fiber.ts:655-656)" {
+  let ctx : @cordis.Context[FiberService] = @cordis.Context::new()
+  let attempts : Array[String] = []
+  let mut fail = true
+  let consumer = @cordis.Plugin::new(
+    "failing",
+    fn(_ctx, _config) raise {
+      attempts.push("attempt")
+      if fail {
+        raise StartupBoom
+      }
+    },
+    inject=@cordis.Inject::Names(["timer"]),
+  )
+  let fiber = mount(ctx, consumer)
+  assert_eq(fiber.state(), @cordis.FiberState::Pending)
+  let first = mount(
+    ctx,
+    @cordis.Plugin::new("provider", fn(ctx, _config) {
+      let _ = ctx.provide("timer", Timer(1))
+    }),
+  )
+  assert_eq(fiber.state(), @cordis.FiberState::Failed)
+  assert_eq(attempts, ["attempt"])
+  // The replacement satisfies the declaration again, but a failed fiber does
+  // not retry on a dependency change.
+  first.dispose()
+  let _second = mount(
+    ctx,
+    @cordis.Plugin::new("provider", fn(ctx, _config) {
+      let _ = ctx.provide("timer", Timer(2))
+    }),
+  )
+  assert_eq(fiber.state(), @cordis.FiberState::Failed)
+  assert_eq(attempts, ["attempt"])
+  // Only `update` clears the recorded failure and lets the callback run again.
+  fail = false
+  assert_eq(fiber.update(@cordis.Config::empty()), Ok(()))
+  assert_eq(fiber.state(), @cordis.FiberState::Active)
+  assert_eq(attempts, ["attempt", "attempt"])
+}
+
+///|
+test "a provider notifies its dependents before disposing its own effects (fiber.ts:609-623, :734-739)" {
+  let ctx : @cordis.Context[FiberService] = @cordis.Context::new()
+  let order : Array[String] = []
+  let consumer = @cordis.Plugin::new(
+    "consumer",
+    fn(ctx, _config) {
+      let _ = ctx.effect(fn(scope) {
+        scope.push(fn() { order.push("consumer-unload") })
+      })
+    },
+    inject=@cordis.Inject::Names(["timer"]),
+  )
+  let waiting = mount(ctx, consumer)
+  let holder = mount(
+    ctx,
+    @cordis.Plugin::new("provider", fn(ctx, _config) {
+      let _ = ctx.provide("timer", Timer(1))
+      let _ = ctx.effect(fn(scope) {
+        scope.push(fn() { order.push("provider-unload") })
+      })
+    }),
+  )
+  assert_eq(waiting.state(), @cordis.FiberState::Active)
+  holder.dispose()
+  // Leaving ACTIVE wakes the dependent first, so its teardown runs before the
+  // provider's own registrations unwind.
+  assert_eq(order, ["consumer-unload", "provider-unload"])
+  assert_eq(waiting.state(), @cordis.FiberState::Pending)
 }

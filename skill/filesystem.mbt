@@ -28,6 +28,25 @@
 // resolution and the bundled directory env lookup
 // (`dsh-home-paths`) belong to the host; the provider takes the resolved
 // root list.
+//
+// **An unreadable root is isolated and reported.** Upstream (0.2.3-alpha.2)
+// wraps each root's discovery, logs the skipped root, keeps every other
+// root's candidates, and marks the observation incomplete so the next
+// lookup retries instead of caching absence. The port does the same: a
+// root's `list_dir` failure (or a skill-file read failure inside it) skips
+// that root only, the optional `warn` callback receives the upstream
+// warning text, and the observation answers `complete = false`. A
+// per-entry read failure therefore aborts its root rather than being
+// silently dropped entry by entry.
+//
+// **A failed body read is `SKILL_READ_FAILED`.** The provider's `get`
+// answers `Err(reason)`; the registry turns it into `SkillError::ReadFailed`.
+// The seam carries the backend message as text, not a typed cause, so the
+// code is the classification. In the port's cacheless collect a filesystem
+// read failure normally surfaces during discovery as the incomplete-root
+// case above; the body-read code applies when a provider lists a candidate
+// and only its body load fails (a remote or lazily-materialized source, or
+// a host whose reads can change between the two calls).
 
 ///|
 /// Project `.dsh/skills` precedence. Source: `:28` `PROJECT_DSH_RANK`.
@@ -317,29 +336,45 @@ pub fn parse_skill_file(path : String, content : String) -> ParsedSkill? {
 ///|
 /// Build one filesystem skill provider over the seam and roots. Each
 /// lookup discovers every root, parses each skill file, and loads bodies
-/// by path.
+/// by path. A root that fails is skipped, reported through `warn`, and
+/// marks the observation incomplete.
 /// Source: the provider registration shape with `discoverRoot` at
-/// `:730-758` and `readSkillText` at `:853-867`.
+/// `:730-758` and `readSkillText` at `:853-874`.
 pub fn filesystem_provider(
   provider_name? : String = "filesystem",
   fs : SkillFs,
   roots : Array[SkillRoot],
+  warn? : (String) -> Unit,
 ) -> SkillProvider {
   {
     name: provider_name,
     list: fn(lookup) {
       let candidates : Array[SkillCandidate] = []
+      let mut complete = true
       for root in roots {
         match discover_root(provider_name, fs, root, lookup) {
           Ok(found) =>
             for candidate in found {
               candidates.push(candidate)
             }
-          // An unreadable root skips, exactly as the contained absence path.
-          Err(_reason) => ()
+          // Another root still answers; this one retries on the next lookup.
+          Err(reason) => {
+            complete = false
+            match warn {
+              Some(warn) =>
+                warn(
+                  "skill root \"" +
+                  root.path +
+                  "\" skipped: " +
+                  reason +
+                  ". Other roots remain available; check this directory's permissions and symlinks. Discovery retries on the next lookup.",
+                )
+              None => ()
+            }
+          }
         }
       }
-      Ok(candidates)
+      Ok({ candidates, complete, })
     },
     get: fn(candidate, _lookup) {
       match candidate.locator {
@@ -499,7 +534,9 @@ fn discover_root(
           None => ()
         }
       Ok(None) => ()
-      Err(_reason) => ()
+      // A real read failure aborts this root; the provider isolates it and
+      // marks the observation incomplete.
+      Err(reason) => return Err(reason)
     }
   }
   Ok(candidates)

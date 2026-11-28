@@ -16,11 +16,16 @@
 // supplies its own through `install_time_formatter`. `timeZone`
 // configuration resolves through the same seam's zone label.
 //
-// **Browser zones have no producer.** The TS read `rpcId`/`clientTimeZone`
-// off user-rpc message sources (`request-zone.ts:18-27`); the port's
-// closed `MessageSource` carries no such fields, so the derivation answers
-// `Missing` and the rendering keeps the full three-arm vocabulary for the
-// host that reconstructs zones from its own sources.
+// **Browser zones have no producer.** The TS read `clientTimeZone` off user
+// message sources (`request-zone.ts:18-27`); the port's closed `MessageSource`
+// carries no such fields, so the derivation answers `Missing` and the rendering
+// keeps the full three-arm vocabulary for the host that reconstructs zones from
+// its own sources. This range relaxed the TS reader's `rpcId` prerequisite: a
+// string `clientTimeZone` on any `kind: 'user'` source contributes, with or
+// without an `rpcId`. A source-level read has nothing to port here for the same
+// reason, and the seam below already takes plain reported zone strings, which is
+// exactly the post-change contract: whichever user source reported it, no
+// producer gate stands between the report and the derivation.
 //
 // **`Date.now()` is the module clock.** Tests override it through
 // `set_context_clock`; there is no scheduling to race (theme 1).

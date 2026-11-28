@@ -21,6 +21,10 @@
 //   plain "unregistered name" it reduces to.
 // - `Object.keys(variables)` is the map's insertion order, which the ported
 //   `Map` keeps.
+// - `renderPrompt` trims each section and drops whitespace-only text after the
+//   0.2.3-alpha.2 sync, and a retirement record never reaches the model as
+//   instructions. The ES trim sets live in `types.mbt` because `llm`'s helper
+//   is package-private.
 
 ///|
 /// Which registry input an interpolated text came from, for diagnostics.
@@ -244,13 +248,18 @@ fn resolve_context(
 }
 
 ///|
-/// Interpolate strict `{{variable}}` references, drop empty sections, and join
-/// the rest with blank lines. Sections with `interpolate: false` retain literal
-/// text. Malformed, unknown, or undefined references in other sections fail.
-/// Source: `index.ts:290-296` `renderPrompt`.
+/// Interpolate strict `{{variable}}` references, trim each section, drop empty
+/// text, and join the rest with blank lines. Sections with `interpolate: false`
+/// retain literal text except for surrounding whitespace; retirement notices
+/// never reach the model as instructions. Malformed, unknown, or undefined
+/// references in other sections fail.
+/// Source: `index.ts:290-296` `renderPrompt` after the 0.2.3-alpha.2 sync.
 pub fn render_prompt(assembly : PromptAssembly) -> Result[String, String] {
   let rendered : Array[String] = []
   for section in assembly.sections {
+    if section.retire {
+      continue
+    }
     let text = match section.interpolate {
       Some(false) => section.text
       _ =>
@@ -260,6 +269,7 @@ pub fn render_prompt(assembly : PromptAssembly) -> Result[String, String] {
           Err(message) => return Err(message)
         }
     }
+    let text = js_trim(text)
     if text.length() > 0 {
       rendered.push(text)
     }

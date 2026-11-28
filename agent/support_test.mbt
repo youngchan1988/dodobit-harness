@@ -227,10 +227,6 @@ fn recording_factory(
         "owner:" + (owner.get(@agent.agent_service) is Some(_)).to_string(),
       )
       seen.val.push("create:" + options.session_id.value)
-      match options.parent_agent {
-        Some(parent) => seen.val.push("parent:" + parent.id().value)
-        None => ()
-      }
       Ok(handle_of(stub_agent(ctx, options.session_id.value)))
     },
     resume_agent=fn(owner, options) {
@@ -238,10 +234,6 @@ fn recording_factory(
         "owner:" + (owner.get(@agent.agent_service) is Some(_)).to_string(),
       )
       seen.val.push("resume:" + options.resume_session_id.value)
-      match options.parent_agent {
-        Some(parent) => seen.val.push("parent:" + parent.id().value)
-        None => ()
-      }
       Ok(handle_of(stub_agent(ctx, options.resume_session_id.value)))
     },
   )

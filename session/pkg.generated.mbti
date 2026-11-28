@@ -21,6 +21,8 @@ pub fn append_plugin_record(Session, String, Json) -> @util.BrandedNumber[Sessio
 
 pub fn build_fork_seed(Array[SessionEvent], @util.BrandedNumber[SessionSeqTag]) -> Array[SessionEvent]
 
+pub fn build_session_header(@util.Branded[SessionIdTag], meta? : SessionMetaOptions, clock? : () -> Int64) -> SessionHeader
+
 pub fn canonical_header(EpochHeader) -> EpochHeader
 
 pub fn decode_seq_ranges(Array[EncodedSeq], max_entries? : Int) -> Result[Array[Int], String]
@@ -59,6 +61,8 @@ pub fn known_session_event_types() -> Array[String]
 
 pub fn message_projection_event_types() -> Array[String]
 
+pub fn needs_inherited_seed_marker(SessionHeader, Array[SessionEvent], @util.BrandedNumber[SessionLogOffsetTag]) -> Bool
+
 pub fn open_turn_closers(Array[SessionEvent], OpenTurnCloseCause) -> Array[SessionEvent]
 
 pub fn plugin_record_of(SessionEvent) -> PluginRecord?
@@ -76,6 +80,8 @@ pub fn session_seq(Int) -> Result[@util.BrandedNumber[SessionSeqTag], String]
 pub fn snapshot_session_event(SessionEvent) -> SessionEvent raise SessionError
 
 pub fn validate_session_event_data(SessionEvent, String) -> Result[Unit, SessionSurfaceError]
+
+pub fn validate_session_log(SessionHeader, events? : Array[SessionEvent], inherited_event_count? : @util.BrandedNumber[SessionLogOffsetTag], event_state? : SessionSeedEventState, projections? : Array[&SessionMessageProjection]) -> Unit raise SessionError
 
 pub fn validate_surface_metadata(SessionEvent) -> Result[SurfaceOp?, SessionSurfaceError]
 
@@ -210,7 +216,9 @@ pub(all) struct Session {
   // private fields
 }
 pub fn Session::append(Self, SessionEventData, surface_op? : SurfaceOp, source_event_seqs? : Array[@util.BrandedNumber[SessionSeqTag]]) -> SessionEvent raise SessionError
+pub fn Session::append_batch(Self, Array[SessionAppendInput]) -> Array[SessionEvent] raise SessionError
 pub fn Session::create(@util.Branded[SessionIdTag], seed? : Array[SessionEvent], header? : SessionHeader, inherited_event_count? : @util.BrandedNumber[SessionLogOffsetTag], projections? : Array[&SessionMessageProjection], clock? : () -> Int64) -> Self raise SessionError
+pub fn Session::current_batch_publication(Self) -> SessionEvent?
 pub fn Session::derive_event_message(Self, SessionEvent) -> @llm.Message? raise SessionError
 pub fn Session::derive_messages(Self) -> Array[@llm.Message] raise SessionError
 pub fn Session::event_at(Self, @util.BrandedNumber[SessionSeqTag]) -> SessionEvent?
@@ -224,6 +232,12 @@ pub fn Session::seq(Self) -> @util.BrandedNumber[SessionLogOffsetTag]
 pub fn Session::snapshot_events(Self, from? : @util.BrandedNumber[SessionLogOffsetTag], to? : @util.BrandedNumber[SessionLogOffsetTag]) -> Array[SessionEvent]
 pub fn Session::surface(Self) -> SurfaceManager
 pub fn Session::tool_history(Self) -> @llm.ToolHistory raise SessionError
+
+pub(all) struct SessionAppendInput {
+  data : SessionEventData
+  surface_op : SurfaceOp?
+  source_event_seqs : Array[@util.BrandedNumber[SessionSeqTag]]?
+}
 
 pub(all) struct SessionEndSeedData {
   inherited : Bool
@@ -389,6 +403,7 @@ pub fn SurfaceManager::content_generation(Self) -> Result[Int, SessionSurfaceErr
 pub fn SurfaceManager::derive_event_message(Self, SessionEvent) -> Result[@llm.Message?, SessionSurfaceError]
 pub fn SurfaceManager::new(Array[SessionEvent], base_seq? : @util.BrandedNumber[SessionLogOffsetTag], projections? : Array[&SessionMessageProjection]) -> Self
 pub fn SurfaceManager::nodes(Self) -> Result[Array[@util.BrandedNumber[SessionSeqTag]], SessionSurfaceError]
+pub fn SurfaceManager::prepare_batch(Self, Array[SessionEvent]) -> Result[() -> Unit, SessionSurfaceError]
 pub fn SurfaceManager::replace_generation(Self) -> Result[Int, SessionSurfaceError]
 pub fn SurfaceManager::validate_next(Self, SessionEvent) -> Result[Unit, SessionSurfaceError]
 

@@ -17,7 +17,7 @@ pub let custom_rank : Double
 
 pub fn escape_text(String) -> String
 
-pub fn filesystem_provider(provider_name? : String, SkillFs, Array[SkillRoot]) -> SkillProvider
+pub fn filesystem_provider(provider_name? : String, SkillFs, Array[SkillRoot], warn? : (String) -> Unit) -> SkillProvider
 
 pub fn invocable_policy() -> SkillInvocationPolicy
 
@@ -39,6 +39,12 @@ pub let runtime_provider : String
 
 pub let runtime_rank : Double
 
+pub let skill_error_codes : Array[String]
+
+pub fn skill_error_info(Error) -> (String, String)?
+
+pub fn skill_observation(Array[SkillCandidate], complete? : Bool) -> SkillProviderObservation
+
 pub let skills_service : String
 
 pub let user_agents_rank : Double
@@ -46,6 +52,14 @@ pub let user_agents_rank : Double
 pub let user_dsh_rank : Double
 
 // Errors
+pub(all) suberror SkillError {
+  NotFound(String)
+  NotModelInvocable(String)
+  InvalidDefinition(String)
+  ReadFailed(String, String)
+}
+pub fn SkillError::code(Self) -> String
+pub fn SkillError::message(Self) -> String
 
 // Types and methods
 pub(all) struct ParsedSkill {
@@ -108,22 +122,27 @@ pub(all) struct SkillLookup {
 
 pub(all) struct SkillProvider {
   name : String
-  list : (SkillLookup) -> Result[Array[SkillCandidate], String]
+  list : (SkillLookup) -> Result[SkillProviderObservation, String]
   get : (SkillCandidate, SkillLookup) -> Result[SkillDefinition?, String]
+}
+
+pub(all) struct SkillProviderObservation {
+  candidates : Array[SkillCandidate]
+  complete : Bool
 }
 
 pub struct SkillRegistry[V] {
   // private fields
 }
-pub fn[V] SkillRegistry::get(Self[V], String, SkillLookup, scope? : @scope.ScopeKey) -> SkillDefinition?
-pub fn[V] SkillRegistry::list(Self[V], SkillLookup, scope? : @scope.ScopeKey) -> Array[SkillSummary]
+pub fn[V] SkillRegistry::get(Self[V], String, SkillLookup, scope? : @scope.ScopeKey) -> SkillDefinition? raise SkillError
+pub fn[V] SkillRegistry::list(Self[V], SkillLookup, scope? : @scope.ScopeKey) -> Array[SkillSummary] raise SkillError
 pub fn[V] SkillRegistry::new(@cordis.Context[V]) -> Result[Self[V], String]
 pub fn[V] SkillRegistry::on_change(Self[V], () -> Unit raise) -> () -> Bool
 pub fn[V] SkillRegistry::register(Self[V], @cordis.Context[V], SkillDefinition) -> Result[() -> Unit, String]
 pub fn[V] SkillRegistry::register_provider(Self[V], @cordis.Context[V], SkillProvider) -> Result[() -> Unit, String]
 pub fn[V] SkillRegistry::register_service(Self[V], (Self[V]) -> V) -> Result[() -> Unit, @cordis.RegistryError]
 pub fn[V] SkillRegistry::set_warning_sink(Self[V], (String) -> Unit) -> Unit
-pub fn[V] SkillRegistry::snapshot(Self[V], SkillLookup, scope? : @scope.ScopeKey) -> SkillCatalogSnapshot
+pub fn[V] SkillRegistry::snapshot(Self[V], SkillLookup, scope? : @scope.ScopeKey) -> SkillCatalogSnapshot raise SkillError
 
 pub(all) enum SkillResourceBase {
   Directory(String)

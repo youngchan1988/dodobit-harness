@@ -35,12 +35,19 @@ priv struct PtcContext {
 let ptc_context : Ref[PtcContext?] = Ref(None)
 
 ///|
-fn render_sdk_ts(schemas : Array[@tools.ToolSdkSchema], _format : @tools.PtcProgramFormat) -> String {
+fn render_sdk_ts(
+  schemas : Array[@tools.ToolSdkSchema],
+  _format : @tools.PtcProgramFormat,
+) -> String {
   let lines : Array[String] = []
-  lines.push("// Available tool bindings — call with `await tools.<name>({...})`.")
+  lines.push(
+    "// Available tool bindings — call with `await tools.<name>({...})`.",
+  )
   for schema in schemas {
     lines.push("// \{schema.description}")
-    lines.push("declare function \{schema.name}(args: object): Promise<\{schema.output.stringify()}>")
+    lines.push(
+      "declare function \{schema.name}(args: object): Promise<\{schema.output.stringify()}>",
+    )
   }
   if schemas.length() == 0 {
     lines.push("// No other tools are available in this deployment.")
@@ -70,7 +77,10 @@ fn mount_ptc(state : HostState) -> Unit raise {
         language="typescript",
         program_format=@tools.PtcProgramFormat::FunctionBody,
         execution_instructions="Each tool binding resolves through the full native pipeline; a denied approval raises ToolCallError with the tool name.",
-        timeout=@tools.PtcTimeoutBudget::{ default_ms: ptc_timeout_default_ms(), max_ms: ptc_timeout_max_ms() },
+        timeout=@tools.PtcTimeoutBudget::{
+          default_ms: ptc_timeout_default_ms(),
+          max_ms: ptc_timeout_max_ms(),
+        },
       ),
     ),
   )
@@ -94,7 +104,9 @@ fn ptc_execute(
   let timeout = match field_int(args, "timeoutMs") {
     Some(requested) =>
       if requested <= 0 {
-        raise Failure("invalid timeoutMs: expected a positive number, got \{requested}")
+        raise Failure(
+          "invalid timeoutMs: expected a positive number, got \{requested}",
+        )
       } else if requested > ptc_timeout_max_ms() {
         ptc_timeout_max_ms()
       } else {
@@ -103,7 +115,7 @@ fn ptc_execute(
     None => ptc_timeout_default_ms()
   }
   let schemas = match exec.agent {
-    Some(scope) => state.tools.sdk_schemas(scope=scope)
+    Some(scope) => state.tools.sdk_schemas(scope~)
     None => state.tools.sdk_schemas()
   }
   let tools_json : Array[Json] = schemas.map(fn(schema) {
@@ -134,7 +146,7 @@ fn ptc_execute(
     parent_token: exec.token,
     sub_calls: 0,
   })
-  let raw = host_exec(Json::object(fields).stringify())
+  let raw = (state.io.exec)(Json::object(fields).stringify())
   ptc_context.val = None
   match @json.parse(raw) {
     Object(entries) =>
@@ -196,18 +208,18 @@ pub fn abi_ptc_dispatch(call : String) -> String {
     let input : @tools.ToolExecutionInput = match context.scope {
       Some(scope) =>
         @tools.tool_execution_input(
-          call_id=call_id,
-          name=name,
-          arguments=arguments,
+          call_id~,
+          name~,
+          arguments~,
           root_call_id=context.parent_call_id,
           agent=scope,
           parent=context.parent_token,
         )
       None =>
         @tools.tool_execution_input(
-          call_id=call_id,
-          name=name,
-          arguments=arguments,
+          call_id~,
+          name~,
+          arguments~,
           root_call_id=context.parent_call_id,
           parent=context.parent_token,
         )
@@ -229,7 +241,11 @@ pub fn abi_ptc_dispatch(call : String) -> String {
               "name": Json::string(name),
               "arguments": Json::string(arguments_json),
               "isError": Json::boolean(false),
-              "content": Json::array(success.content.map(fn(block) { @llm.content_block_to_json(block) })),
+              "content": Json::array(
+                success.content.map(fn(block) {
+                  @llm.content_block_to_json(block)
+                }),
+              ),
             }),
           ),
         )
@@ -247,7 +263,11 @@ pub fn abi_ptc_dispatch(call : String) -> String {
               "name": Json::string(name),
               "arguments": Json::string(arguments_json),
               "isError": Json::boolean(true),
-              "content": Json::array(failure.content.map(fn(block) { @llm.content_block_to_json(block) })),
+              "content": Json::array(
+                failure.content.map(fn(block) {
+                  @llm.content_block_to_json(block)
+                }),
+              ),
               "error": Json::object({
                 "name": Json::string(name),
                 "message": Json::string(failure.error.message),

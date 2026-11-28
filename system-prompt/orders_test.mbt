@@ -23,11 +23,20 @@ fn expect_unique_names(table : String, names : Array[String]) -> Unit {
 ///|
 test "places the runtime contexts every cached prompt shares (index.ts:170-179)" {
   assert_eq(@system_prompt.context_order("WORKING_DIRECTORY"), Some(100))
-  assert_eq(@system_prompt.context_order("TEAM_IDENTITY"), Some(125))
   // Process-specific paths and endpoints stay out of the cached system prompt,
-  // so they land after every reusable context.
+  // so they land after every reusable context. The 0.2.3-alpha.2 sync moved
+  // the plugin CLI list here and retired the team-identity slot.
   assert_eq(@system_prompt.context_order("HARNESS_SOURCE"), Some(200))
   assert_eq(@system_prompt.context_order("WEB_SURFACE"), Some(210))
+  assert_eq(@system_prompt.context_order("PLUGIN_CLIS"), Some(220))
+  assert_eq(@system_prompt.context_order("TEAM_IDENTITY"), None)
+}
+
+///|
+test "places the tool sections added by the 0.2.3-alpha.2 sync (index.ts:131-165)" {
+  assert_eq(@system_prompt.section_order("TOOL_APPLY_PATCH"), Some(1350))
+  assert_eq(@system_prompt.section_order("TOOL_PTY_PANEL"), Some(1710))
+  assert_eq(@system_prompt.section_order("TOOL_SCHEDULE"), Some(2500))
 }
 
 ///|

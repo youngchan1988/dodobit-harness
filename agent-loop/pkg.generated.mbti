@@ -212,6 +212,13 @@ pub fn[V] FactoryOwnership::new(@cordis.Context[V]) -> Self
 pub fn FactoryOwnership::signal(Self) -> String?
 pub fn FactoryOwnership::track(Self, () -> Unit) -> () -> Unit
 
+pub(all) struct ForkParentSource {
+  session_id : @util.Branded[@session.SessionIdTag]
+  end_seq : @util.BrandedNumber[@session.SessionLogOffsetTag]
+  events : Array[@session.SessionEvent]
+}
+pub fn ForkParentSource::new(session_id~ : @util.Branded[@session.SessionIdTag], end_seq~ : @util.BrandedNumber[@session.SessionLogOffsetTag], events~ : Array[@session.SessionEvent]) -> Self
+
 pub(all) struct LauncherAgentIdentity {
   id : @util.Branded[@session.SessionIdTag]
   resume_existing : Bool
@@ -270,9 +277,11 @@ pub struct ReactLoopAgent[V] {
   // private fields
 }
 pub fn[V] ReactLoopAgent::cancel(Self[V], @session.AgentCancelCause, options? : @agent.CancelOptions) -> Unit raise
+pub fn[V] ReactLoopAgent::end_lifetime(Self[V]) -> Unit
 pub fn[V] ReactLoopAgent::followup(Self[V], @llm.Message) -> Unit raise
 pub fn[V] ReactLoopAgent::handle(Self[V]) -> @agent.Agent[V]
 pub fn[V] ReactLoopAgent::inject(Self[V], @llm.Message) -> Unit raise
+pub fn[V] ReactLoopAgent::lifetime_ended(Self[V]) -> Bool
 pub fn[V] ReactLoopAgent::new(@agent.Agent[V], LoopDeps[V], ids? : () -> @util.Branded[@llm.MessageIdTag]) -> Self[V] raise
 pub fn[V] ReactLoopAgent::run_maintenance(Self[V], (@agent.CancelSignal) -> Unit raise) -> Unit raise
 pub fn[V] ReactLoopAgent::send(Self[V], @llm.Message, @session.InboxTarget, Bool) -> Unit raise
@@ -301,7 +310,7 @@ pub struct RuntimeContextProjection {
   // private fields
 }
 pub fn RuntimeContextProjection::new(@session.SessionStore, @session.Session, ids? : () -> @util.Branded[@llm.MessageIdTag]) -> Self raise
-pub fn RuntimeContextProjection::project(Self, String, Array[@llm.ContextSnapshotSection]) -> @llm.Message?
+pub fn RuntimeContextProjection::project(Self, Array[@llm.ContextSnapshotSection]) -> @llm.Message?
 
 pub(all) enum SessionAccess {
   Read
@@ -331,12 +340,12 @@ pub(all) struct SessionHandleReadResult {
 pub fn SessionHandleReadResult::new(event_state~ : @session.SessionSeedEventState, events~ : Array[@session.SessionEvent]) -> Self
 
 pub(all) struct SessionPersistence {
-  create : (@session.SessionHeader, @util.BrandedNumber[@session.SessionLogOffsetTag]) -> SessionHandle raise
+  create : (@session.SessionHeader, @util.BrandedNumber[@session.SessionLogOffsetTag], ForkParentSource?) -> SessionHandle raise
   open : (@util.Branded[@session.SessionIdTag], SessionAccess) -> SessionHandle raise
 }
-pub fn SessionPersistence::create(Self, @session.SessionHeader, @util.BrandedNumber[@session.SessionLogOffsetTag]) -> SessionHandle raise
+pub fn SessionPersistence::create(Self, @session.SessionHeader, @util.BrandedNumber[@session.SessionLogOffsetTag], parent_source? : ForkParentSource) -> SessionHandle raise
 pub fn[V] SessionPersistence::from_context(@cordis.Context[V], (V) -> Self?) -> Self?
-pub fn SessionPersistence::new(create~ : (@session.SessionHeader, @util.BrandedNumber[@session.SessionLogOffsetTag]) -> SessionHandle raise, open~ : (@util.Branded[@session.SessionIdTag], SessionAccess) -> SessionHandle raise) -> Self
+pub fn SessionPersistence::new(create~ : (@session.SessionHeader, @util.BrandedNumber[@session.SessionLogOffsetTag], ForkParentSource?) -> SessionHandle raise, open~ : (@util.Branded[@session.SessionIdTag], SessionAccess) -> SessionHandle raise) -> Self
 pub fn SessionPersistence::open(Self, @util.Branded[@session.SessionIdTag], access? : SessionAccess) -> SessionHandle raise
 
 pub enum StepEnd {
@@ -344,27 +353,6 @@ pub enum StepEnd {
   MaxTokens
   Continuing
 }
-
-pub(all) struct SystemPromptCommit {
-  message : @llm.Message
-  intent : SystemPromptIntent
-}
-
-pub(all) struct SystemPromptDecisionInput {
-  in_history : Bool
-  starts_series : Bool
-}
-
-pub(all) struct SystemPromptIntent {
-  op : @session.SurfaceOp
-  source_event_seqs : Array[@util.BrandedNumber[@session.SessionSeqTag]]?
-}
-
-pub struct SystemPromptProjection {
-  // private fields
-}
-pub fn SystemPromptProjection::new(@session.Session, ids? : () -> @util.Branded[@llm.MessageIdTag]) -> Self
-pub fn SystemPromptProjection::project(Self, String, SystemPromptDecisionInput) -> Array[SystemPromptCommit] raise
 
 pub(all) struct ToolCallOutcome {
   concluded : Bool

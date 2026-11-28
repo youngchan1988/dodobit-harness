@@ -45,18 +45,30 @@
 //   an unconstrained `String`, as it is on the wire.
 // - `Promise.withResolvers`' `done` promise has no port; a call's settlement
 //   is its body's return or raise, after which the call is out of the set.
+// - 0.2.2 (`ffbdd6a670`, `09604ac04d`) made the standing mode optional and gave
+//   the disposed refusal a routable identity: an unconfined runtime reports no
+//   mode, so a `sandbox/mode` change never cancels its calls, and a refused
+//   admission raises `CodeRunFailedError` with `CODE_RUN_UNAVAILABLE` rather
+//   than a plain failure. The retained-environment reset (`ptc-calls.ts:79-137`)
+//   is NOT ported: it owns a host environment the port has no representation
+//   for, so its reset queue, release failure and notice ordering are omitted
+//   with it.
 
 ///|
 /// One admitted call's coordination state.
 ///
-/// Source: `ptc-calls.ts:8-12` `Call` — the standing mode, the abort
+/// Source: `ptc-calls.ts:8-13` `Call` — the standing mode, the abort
 /// controller, and the settlement promise. The controller's `signal` and the
 /// `done` promise are folded into the mutable flag: a synchronous body
 /// observes its own flag directly, and settlement is the body's return.
+/// `mode` is absent for a runtime that does not confine programs (0.2.2,
+/// `ffbdd6a670`): such a call can never be outdated by a `sandbox/mode`
+/// change.
 pub(all) struct PtcCall {
-  /// The standing sandbox mode the call was admitted under; a mode change
-  /// away from it is what cancels the call.
-  mode : String
+  /// The standing sandbox mode the call was admitted under; `None` when the
+  /// runtime does not confine programs. A mode change away from it is what
+  /// cancels the call.
+  mode : String?
   /// Whether the call has been canceled, by a mode change or disposal.
   mut aborted : Bool
   /// Why the call was canceled; `None` while it is live.
@@ -114,10 +126,11 @@ pub fn PtcCalls::new() -> PtcCalls {
 /// Apply one committed sandbox-mode change: every live call of the Session
 /// whose standing mode differs is canceled.
 ///
-/// Source: `ptc-calls.ts:21-25` — the `session/event` listener filtering
-/// `event.type !== 'sandbox/mode'` and aborting calls with
-/// `call.mode !== event.data.mode`. The port's host calls this from its
-/// session-event wiring; the Session id arrives as the wire string.
+/// Source: `ptc-calls.ts:33-36` — the `session/event` listener filtering
+/// `event.type !== 'sandbox/mode'` and aborting calls whose standing mode is
+/// present and differs (`call.mode !== undefined && call.mode !==
+/// event.data.mode`). The port's host calls this from its session-event
+/// wiring; the Session id arrives as the wire string.
 pub fn PtcCalls::sandbox_mode_changed(
   self : PtcCalls,
   session_id : String,
@@ -126,8 +139,13 @@ pub fn PtcCalls::sandbox_mode_changed(
   match self.calls.get(session_id) {
     Some(calls) =>
       for call in calls {
-        if call.mode != mode {
-          call.ptc_call_abort("sandbox mode changed")
+        match call.mode {
+          Some(standing) =>
+            if standing != mode {
+              call.ptc_call_abort("sandbox mode changed")
+            }
+          // An unconfined call has no standing mode to outdate.
+          None => ()
         }
       }
     None => ()
@@ -148,20 +166,25 @@ pub fn PtcCalls::sandbox_mode_changed(
 /// success or raise.
 ///
 /// @param session_id - the calling Session's wire id.
-/// @param mode - the standing-mode read, called AFTER preceding cleanup.
+/// @param mode - the standing-mode read, called AFTER preceding cleanup;
+///   `None` when the runtime does not confine programs.
 /// @param body - the complete call, including nested-tool cleanup.
 /// @returns the call result.
 pub fn[T] PtcCalls::run(
   self : PtcCalls,
   session_id : String,
-  mode : () -> String,
+  mode : () -> String?,
   body : (PtcCall) -> T raise Error,
 ) -> T raise Error {
   // The predecessor wait (`ptc-calls.ts:42-45`) is vacuous here: no call can
   // sit in the set while this runs. The disposed check still precedes
   // admission, and the mode is re-read at admission, both as in TS.
+  //
+  // Source: `ptc-calls.ts:57` — a disposed executor refuses a run with
+  // `CODE_RUN_UNAVAILABLE`, not a plain error: the model needs the routable
+  // identity to tell a reconfiguration apart from a program failure.
   if self.disposed {
-    raise Failure("PTC tool registry disposed")
+    raise CodeRunFailedError("PTC tool executor disposed", RunUnavailable)
   }
   let call : PtcCall = { mode: mode(), aborted: false, abort_reason: None, }
   match self.calls.get(session_id) {
@@ -199,9 +222,9 @@ pub fn[T] PtcCalls::run(
 ///|
 /// Abort every live call and refuse later admission.
 ///
-/// Source: `ptc-calls.ts:26-30` — the `ctx.effect` disposer setting
-/// `disposed`, aborting all calls with `'PTC tool registry disposed'`, and
-/// awaiting every settlement. The await is vacuous in this synchronous port
+/// Source: `ptc-calls.ts:26-37` — the `ctx.effect` disposer setting
+/// `disposed`, aborting all calls with `'PTC tool executor disposed'`, and
+/// awaiting every settlement (and any pending reset). The await is vacuous in this synchronous port
 /// (see the file header): no call can be in flight when this runs, so marking
 /// and refusing is the whole contract.
 pub fn PtcCalls::dispose(self : PtcCalls) -> Unit {
@@ -211,7 +234,7 @@ pub fn PtcCalls::dispose(self : PtcCalls) -> Unit {
     match self.calls.get(session_id) {
       Some(calls) =>
         for call in calls {
-          call.ptc_call_abort("PTC tool registry disposed")
+          call.ptc_call_abort("PTC tool executor disposed")
         }
       None => ()
     }

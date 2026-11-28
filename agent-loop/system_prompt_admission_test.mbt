@@ -295,6 +295,8 @@ struct AdmissionHarness {
   prompt : @system_prompt.SystemPrompt[AgentLoopHost]
   agent : @agent.Agent[AgentLoopHost]
   controller : AdmissionController
+  /// The live `test` section registration, upstream's `disposePrompt`.
+  registration : Ref[@cordis.Disposable?]
 }
 
 ///|
@@ -313,25 +315,49 @@ fn admission_harness() -> AdmissionHarness raise {
   }
   let host = loop_harness(prompt_config~, llm_seam=controller.seam())
   let prompt = loop_prompt(host)
-  let _ = loop_ok(
-    prompt.section(
+  let registration : Ref[@cordis.Disposable?] = { val: None, }
+  let harness : AdmissionHarness = {
+    host,
+    prompt,
+    agent: loop_create(host, "admission", options=admission_options("capable")),
+    controller,
+    registration,
+  }
+  harness.register_prompt()
+  let _ = @agent.install_model_selection(host.agents, harness.agent.ctx())
+  controller.active.val = Some(harness.agent)
+  harness
+}
+
+///|
+/// Register the assembling `test` section, upstream's `registerPrompt`
+/// (`spec.ts:36-38`): blank replacement suppresses the change notice, and a
+/// nonempty retirement notice is what a disposal leaves behind.
+fn AdmissionHarness::register_prompt(self : AdmissionHarness) -> Unit {
+  let registered = loop_ok(
+    self.prompt.section(
       @system_prompt.PromptSection::new(
         "test",
         0.0,
         @system_prompt.PromptText::Dynamic(fn(_context) {
-          controller.prompt.val
+          self.controller.prompt.val
         }),
+        replacement=Some(""),
+        retirement=Some("These instructions no longer apply."),
       ),
     ),
   )
-  let agent = loop_create(
-    host,
-    "admission",
-    options=admission_options("capable"),
-  )
-  let _ = @agent.install_model_selection(host.agents, agent.ctx())
-  controller.active.val = Some(agent)
-  { host, prompt, agent, controller, }
+  self.registration.val = Some(registered)
+}
+
+///|
+/// Dispose the assembling section, upstream's `disposePrompt`.
+fn AdmissionHarness::dispose_prompt(self : AdmissionHarness) -> Unit {
+  match self.registration.val {
+    Some(dispose) => dispose()
+    None => ()
+  }
+  self.registration.val = None
 }
 
 ///|
@@ -661,42 +687,45 @@ test "preserves earlier input and defers additions: after-prompt-update, in-hist
   admission_case_preserves_earlier_input(@llm.InHistory, "after-prompt-update")
 }
 
-// --- Group 2: consolidates when the prepared route cannot append prompts (spec.ts:107) ---
+// --- Group 2: preserves section history when the route has no native updates (spec.ts:131) ---
 
 ///|
-/// `spec.ts:107`: after the route loses its prompt-update declaration, the next
-/// request rebuilds a single prompt and a fresh declaration list.
-fn admission_case_consolidates(tool_update : @llm.ToolUpdate) -> Unit raise {
+/// `spec.ts:131`: a route that loses its prompt-update declaration keeps every
+/// admitted prompt version. Only the declaration list follows the route's own
+/// capability; the prompt text is still delivered, just not as an in-history
+/// append.
+fn admission_case_preserves_section_history(
+  tool_update : @llm.ToolUpdate,
+) -> Unit raise {
   let h = admission_harness()
   h.set_tool_update(Some(tool_update))
+  let _ = admission_register_tool(h, "search")
   h.send("first")
   h.set_prompt("prompt two")
   h.send("second")
   h.drop_prompt_update()
   let _ = admission_register_tool(h, "fetch")
   h.send("add fetch")
-
   let request = h.last_on("capable")
-  request.expect_plain("prompt two")
+  assert_eq(request.system_texts(), ["prompt one", "prompt two"])
   match request.tool("fetch") {
-    Some(tool) => assert_false(tool.defer_loading)
-    None => abort("the consolidated request must declare the tool")
+    Some(tool) => assert_true(tool.defer_loading)
+    None => abort("the added tool must still be declared")
   }
-  assert_eq(request.developer_blocks(), [])
 }
 
 ///|
-/// Source: `spec.ts:107` — "consolidates when the prepared route cannot append
-/// prompts", addition-only.
-test "consolidates when the prepared route cannot append prompts, addition-only (system-prompt-admission.spec.ts:107)" {
-  admission_case_consolidates(@llm.AdditionOnly)
+/// Source: `spec.ts:131` — "preserves section history when the prepared route
+/// has no native system updates", addition-only.
+test "preserves section history when the prepared route has no native system updates, addition-only (system-prompt-admission.spec.ts:131)" {
+  admission_case_preserves_section_history(@llm.AdditionOnly)
 }
 
 ///|
-/// Source: `spec.ts:107` — "consolidates when the prepared route cannot append
-/// prompts", in-history.
-test "consolidates when the prepared route cannot append prompts, in-history (system-prompt-admission.spec.ts:107)" {
-  admission_case_consolidates(@llm.InHistory)
+/// Source: `spec.ts:131` — "preserves section history when the prepared route
+/// has no native system updates", in-history tool updates.
+test "preserves section history when the prepared route has no native system updates, in-history (system-prompt-admission.spec.ts:131)" {
+  admission_case_preserves_section_history(@llm.InHistory)
 }
 
 // --- Group 3: rebuilds declarations at a series start (spec.ts:123) ---
@@ -859,23 +888,7 @@ test "rebuilds retained declarations after a same-name definition changes, addit
 test "rebuilds retained declarations after a same-name definition changes, in-history (system-prompt-admission.spec.ts:151)" {
   admission_case_rebuilds_retained(@llm.InHistory)
 }
-// --- Group 5: clears every active prompt version (spec.ts:178) ---
-
-///|
-/// Whether any durable message of the request carries `needle`, upstream's
-/// `JSON.stringify(toPiContext(request))` substring checks.
-fn AdmissionRequest::mentions(self : AdmissionRequest, needle : String) -> Bool {
-  let mut found = false
-  for message in self.durable() {
-    for block in message.content {
-      match block {
-        @llm.Text(text) => if text.text.contains(needle) { found = true }
-        _ => ()
-      }
-    }
-  }
-  found
-}
+// --- Group 5: keeps a registration retirement across requests and resume (spec.ts:178) ---
 
 ///|
 /// Every committed `system/message` event, in log order.
@@ -909,65 +922,38 @@ fn admission_system_message(event : @session.SessionEvent) -> @llm.Message {
 }
 
 ///|
-/// `spec.ts:178`: three prompt versions are active; switching route and
-/// emptying the prompt normalizes every version to empty, and neither a repeat
-/// send nor a resumed instance re-creates one until a prompt returns.
-fn admission_case_clears_prompt_versions(provider : String) -> Unit raise {
+/// Source: `spec.ts:178` — "keeps a registration retirement across repeated
+/// requests and inherited history". Disposing the only registration appends
+/// its retirement notice; neither a repeat send nor a resumed instance
+/// re-creates a prompt until a registration returns.
+test "keeps a registration retirement across repeated requests and inherited history (system-prompt-admission.spec.ts:178)" {
   let h = admission_harness()
   h.send("first")
   h.set_prompt("prompt two")
   h.send("second")
-  h.set_prompt("prompt three")
-  h.send("third")
-  assert_eq(h.capable_requests()[2].system_texts().length(), 3)
-  h.select(provider)
-  h.set_prompt("")
-  h.send("clear")
-  let cleared = h.last_on(provider)
-  assert_eq(cleared.system_texts(), [])
-  assert_false(cleared.mentions("prompt "))
-  let clear_events = admission_system_events(h.agent.session()).filter(fn(
-    event,
-  ) {
-    admission_system_turn(event) == 4
-  })
-  assert_eq(clear_events.length(), 3)
-  for event in clear_events {
-    assert_eq(admission_system_message(event).content, [])
-    let source = event.source_event_seqs.unwrap_or([])
-    assert_eq(source.length(), 1)
-    assert_eq(event.surface_op, Some(@session.Replace(source[0], source[0])))
-  }
+  h.dispose_prompt()
+  h.send("retire")
+  let retired = h.last_on("capable")
+  assert_eq(retired.system_texts().length(), 3)
+  assert_eq(retired.system_texts()[2], "These instructions no longer apply.")
   let count = admission_system_events(h.agent.session()).length()
-  h.send("still clear")
+  h.send("still retired")
   assert_eq(admission_system_events(h.agent.session()).length(), count)
-  assert_eq(h.last_on(provider).system_texts(), [])
   let resumed = h.create_seeded(
-    "cleared-resume",
-    provider,
+    "retired-resume",
+    "capable",
     admission_seed_of(h.agent.session()),
   )
-  h.send_on(resumed, "resume clear")
+  h.send_on(resumed, "resume")
   assert_eq(admission_system_events(resumed.session()).length(), count)
-  assert_eq(h.last_on(provider).system_texts(), [])
+  h.register_prompt()
   h.set_prompt("restored instruction")
   h.send_on(resumed, "restore")
-  assert_eq(h.last_on(provider).system_texts(), ["restored instruction"])
-  assert_false(h.last_on(provider).mentions("prompt "))
-}
-
-///|
-/// Source: `spec.ts:178` — "clears every active prompt version on capable
-/// routes across repeated requests and resume".
-test "clears every active prompt version on capable routes across repeated requests and resume (system-prompt-admission.spec.ts:178)" {
-  admission_case_clears_prompt_versions("capable")
-}
-
-///|
-/// Source: `spec.ts:178` — "clears every active prompt version on plain routes
-/// across repeated requests and resume".
-test "clears every active prompt version on plain routes across repeated requests and resume (system-prompt-admission.spec.ts:178)" {
-  admission_case_clears_prompt_versions("plain")
+  let restored = h.last_on("capable")
+  assert_eq(
+    restored.system_texts()[restored.system_texts().length() - 1],
+    "restored instruction",
+  )
 }
 
 // --- Group 6: keeps surviving prompt versions at a series start (spec.ts:217) ---
@@ -1031,57 +1017,47 @@ test "keeps surviving prompt versions with unchanged text at a tools series star
   admission_case_keeps_surviving("tools")
 }
 
-// --- Group 8: normalizes capable history on a plain route (spec.ts:284) ---
+// --- Group 8: preserves section history across a route change (spec.ts:520) ---
 
 ///|
-/// `spec.ts:284`: a route that cannot carry in-history prompts collapses the
-/// two capable prompt nodes into one, replacing the surplus node with empty
-/// content and the head with the effective prompt; the next request reuses it.
-fn admission_case_normalizes_on_plain(changed : Bool) -> Unit raise {
+/// `spec.ts:520`: a route that cannot carry in-history prompts still keeps
+/// every admitted version; no system node is replaced or cleared, and the next
+/// request reuses the same history.
+fn admission_case_route_change(changed : Bool) -> Unit raise {
   let h = admission_harness()
   h.send("first")
   h.set_prompt("prompt two")
   h.send("second")
-  assert_eq(h.capable_requests()[1].system_texts().length(), 2)
   h.select("plain")
   if changed {
     h.set_prompt("prompt three")
   }
   h.send("third")
-  let prompt = if changed { "prompt three" } else { "prompt two" }
-  h.plain_requests()[0].expect_plain(prompt)
-  let replacements = admission_system_events(h.agent.session()).filter(fn(
-    event,
-  ) {
+  let plain = h.plain_requests()[0]
+  assert_eq(plain.system_texts().length(), if changed { 3 } else { 2 })
+  let replaced = admission_system_events(h.agent.session()).filter(fn(event) {
     match event.surface_op {
       Some(@session.Replace(_, _)) => true
       _ => false
     }
   })
-  assert_eq(replacements.length(), 2)
-  assert_eq(admission_system_message(replacements[0]).content, [])
-  for event in replacements {
-    let source = event.source_event_seqs.unwrap_or([])
-    assert_eq(source.length(), 1)
-    assert_eq(event.surface_op, Some(@session.Replace(source[0], source[0])))
-  }
+  assert_eq(replaced.length(), 0)
   h.send("fourth")
-  assert_eq(admission_system_events(h.agent.session()).length(), 4)
-  h.plain_requests()[1].expect_plain(prompt)
+  assert_eq(h.plain_requests()[1].system_texts(), plain.system_texts())
 }
 
 ///|
-/// Source: `spec.ts:284` — "normalizes capable history on a plain route,
+/// Source: `spec.ts:520` — "preserves section history across a route change,
 /// changed=false".
-test "normalizes capable history on a plain route, changed=false (system-prompt-admission.spec.ts:284)" {
-  admission_case_normalizes_on_plain(false)
+test "preserves section history across a route change, changed=false (system-prompt-admission.spec.ts:520)" {
+  admission_case_route_change(false)
 }
 
 ///|
-/// Source: `spec.ts:284` — "normalizes capable history on a plain route,
+/// Source: `spec.ts:520` — "preserves section history across a route change,
 /// changed=true".
-test "normalizes capable history on a plain route, changed=true (system-prompt-admission.spec.ts:284)" {
-  admission_case_normalizes_on_plain(true)
+test "preserves section history across a route change, changed=true (system-prompt-admission.spec.ts:520)" {
+  admission_case_route_change(true)
 }
 
 // --- Group 9: appends on the first capable request after a plain route (spec.ts:306) ---
@@ -1209,13 +1185,14 @@ test "resumes capable history with first pre-step replacement=true (system-promp
   admission_case_resumes_capable(true)
 }
 
-// --- Group 11: normalizes restored history under the resumed instance route (spec.ts:360) ---
+// --- Group 11: preserves restored history on the declared resume route (spec.ts:560) ---
 
 ///|
-/// Source: `spec.ts:360` — "normalizes restored history under the resumed
-/// instance route". The resumed instance declares a plain route, so the two
-/// restored prompt versions collapse on its first request, logged as a resume.
-test "normalizes restored history under the resumed instance route (system-prompt-admission.spec.ts:360)" {
+/// Source: `spec.ts:560` — "preserves restored history after explicitly
+/// selecting the declared resume route". The resumed instance declares a plain
+/// route, so both restored prompt versions stay; only the header records the
+/// resume.
+test "preserves restored history after explicitly selecting the declared resume route (system-prompt-admission.spec.ts:560)" {
   let h = admission_harness()
   h.send("first")
   h.set_prompt("prompt two")
@@ -1225,13 +1202,12 @@ test "normalizes restored history under the resumed instance route (system-promp
     "plain",
     admission_seed_of(h.agent.session()),
   )
-  // The resumed instance declares its route durably, matching upstream
-  // `spec.ts:421-425`'s setup. The port records it immediately after creation
-  // because `create_seeded` exposes no setup hook; setup now runs after
-  // `session/created`, so it could record the same selection.
+  // Upstream passes a `setup` that selects the route before publication; the
+  // port's seed helper has no setup hook, so the selection is recorded
+  // immediately after creation and before the resumed request.
   resumed.model().select(admission_selection("plain"))
   h.send_on(resumed, "resume")
-  h.plain_requests()[0].expect_plain("prompt two")
+  assert_eq(h.plain_requests()[0].system_texts().length(), 2)
   match admission_last_header(resumed.session()) {
     Some(header) => assert_eq(header.reason, @session.Resume)
     None => abort("the resumed request must log a header")
@@ -1319,10 +1295,10 @@ test "cancels during prepare with a balanced empty step before input admission (
   admission_case_cancels("prepare")
 }
 
-// --- Group 7: reconciles compaction retries without replaying admission (spec.ts:240) ---
+// --- Group 7: rebuilds once around compaction retries (spec.ts:331) ---
 
 ///|
-/// One streamed context-window failure. Source: `spec.ts:241`.
+/// One streamed context-window failure.
 fn admission_overflow() -> Array[@llm.StreamChunk] {
   [
     @llm.Finish(
@@ -1340,58 +1316,179 @@ fn admission_overflow() -> Array[@llm.StreamChunk] {
 }
 
 ///|
-/// Replace the span from the first user node (or only the newest prompt node,
-/// when `retain_older`) through the newest prompt node with one compaction
-/// checkpoint. Source: `spec.ts:257-263`.
-fn admission_compact(session : @session.Session, retain_older : Bool) -> Unit {
+/// The first committed user-authored message's seq.
+fn admission_first_user_seq(session : @session.Session) -> @session.SessionSeq? {
+  for event in session.snapshot_events() {
+    match event.data {
+      @session.UserMessage(message) =>
+        if message.source is @llm.User {
+          return Some(event.seq)
+        }
+      _ => ()
+    }
+  }
+  None
+}
+
+///|
+/// The newest committed user-authored message's seq.
+fn admission_last_user_seq(session : @session.Session) -> @session.SessionSeq? {
+  let mut found : @session.SessionSeq? = None
+  for event in session.snapshot_events() {
+    match event.data {
+      @session.UserMessage(message) =>
+        if message.source is @llm.User {
+          found = Some(event.seq)
+        }
+      _ => ()
+    }
+  }
+  found
+}
+
+///|
+/// The first surviving system node's seq.
+fn admission_system_head_seq(
+  session : @session.Session,
+) -> @session.SessionSeq? {
   let nodes = match session.surface().nodes() {
     Ok(nodes) => nodes
     Err(_) => abort("the surface must fold")
   }
-  let mut latest : Int = -1
-  for index, seq in nodes {
+  for seq in nodes {
     match session.event_at(seq) {
       Some(event) =>
         match event.data {
-          @session.SystemMessage(_) => latest = index
+          @session.SystemMessage(_) => return Some(seq)
           _ => ()
         }
       None => ()
     }
   }
-  if latest < 0 {
-    abort("the session has no prompt node to compact")
+  None
+}
+
+///|
+/// One compaction over `start..=end`: the start/summary/end extension events
+/// around one checkpoint that replaces the span. Upstream's `compact()`
+/// (`spec.ts:81-95`), narrowed to the fields the fold and the surface read.
+fn admission_compact(
+  session : @session.Session,
+  start : @session.SessionSeq,
+  end : @session.SessionSeq,
+  turn : Int?,
+) -> Unit {
+  let nodes = match session.surface().nodes() {
+    Ok(nodes) => nodes
+    Err(_) => abort("the surface must fold")
   }
-  let start = if retain_older {
-    latest
-  } else if nodes.length() > 1 {
-    1
-  } else {
-    abort("the session has no older tail to drop")
+  let mut start_index = -1
+  let mut end_index = -1
+  for index, seq in nodes {
+    if seq == start {
+      start_index = index
+    }
+    if seq == end {
+      end_index = index
+    }
   }
-  let replaced : Array[@session.SessionSeq] = []
-  for index = start; index <= latest; index = index + 1 {
-    replaced.push(nodes[index])
+  if start_index < 0 || end_index < start_index {
+    abort("the compaction span must lie on the surface")
   }
-  try {
-    let _ = session.append(
-      @session.UserMessage(
-        plugin_message("test-compaction", "compacted history"),
+  let shadowed : Array[@session.SessionSeq] = []
+  for index = start_index; index <= end_index; index = index + 1 {
+    shadowed.push(nodes[index])
+  }
+  let compaction_id = "compact-\{start.value}-\{end.value}-\{shadowed.length()}"
+  let turn_json = match turn {
+    Some(value) => Json::number(value.to_double())
+    None => Json::null()
+  }
+  let opening = match
+    (Ok(
+      session.append(
+        @session.Extension(
+          "compaction/start",
+          Json::object({
+            "compactionId": Json::string(compaction_id),
+            "turn": turn_json,
+          }),
+        ),
       ),
-      surface_op=@session.Replace(nodes[start], nodes[latest]),
-      source_event_seqs=replaced,
-    )
-  } catch {
+    ) catch {
+      _ => Err("compaction start rejected")
+    }) {
+    Ok(event) => event
+    Err(message) => abort(message)
+  }
+  let shadowed_json : Array[Json] = shadowed.map(fn(seq) {
+    Json::number(seq.value.to_double())
+  })
+  let summary = match
+    (Ok(
+      session.append(
+        @session.Extension(
+          "compaction/summary",
+          Json::object({
+            "compactionId": Json::string(compaction_id),
+            "summary": Json::array([
+              Json::object({
+                "type": Json::string("text"),
+                "text": Json::string("compacted history"),
+              }),
+            ]),
+            "shadowedRange": Json::object({
+              "start": Json::number(start.value.to_double()),
+              "end": Json::number(end.value.to_double()),
+            }),
+            "shadowedSeqs": Json::array(shadowed_json),
+            "shadowedTokenCount": Json::number(0.0),
+            "provider": Json::string("capable"),
+            "model": Json::string("model"),
+          }),
+        ),
+      ),
+    ) catch {
+      _ => Err("compaction summary rejected")
+    }) {
+    Ok(event) => event
+    Err(message) => abort(message)
+  }
+  let checkpoint = @llm.create_user_message(
+    id=@llm.message_id("compact-checkpoint-\{compaction_id}"),
+    content=[@llm.Text({ text: "compacted history", })],
+    source=@llm.Named("compact-checkpoint", @llm.Undeclared),
+  )
+  let sources : Array[@session.SessionSeq] = []
+  sources.push(opening.seq)
+  sources.push(summary.seq)
+  sources.append(shadowed)
+  let _ = session.append(
+    @session.UserMessage(checkpoint),
+    surface_op=@session.Replace(start, end),
+    source_event_seqs=sources,
+  ) catch {
     _ => abort("the compaction replacement must be accepted")
+  }
+  let _ = session.append(
+    @session.Extension(
+      "compaction/end",
+      Json::object({
+        "compactionId": Json::string(compaction_id),
+        "turn": turn_json,
+      }),
+    ),
+  ) catch {
+    _ => abort("compaction end rejected")
   }
 }
 
 ///|
-/// `spec.ts:240`: two context-window failures are retried inside one step. The
-/// assembly and the pre-step decision run once, the accepted assembly is
-/// reused (a prompt change during the retry must not be admitted), and each
-/// retry re-runs route resolution and the compaction-aware projection.
-fn admission_case_compaction_retry(retain_older : Bool) -> Unit raise {
+/// `spec.ts:331`: two context-window failures are retried inside one step. The
+/// assembly and the pre-step decision run once, the accepted assembly reuses
+/// its captured sections (a prompt change during the retry is not admitted),
+/// and each retry re-admits the compaction-required rebuild exactly once.
+fn admission_case_compaction_retry(retain_latest : Bool) -> Unit raise {
   let h = admission_harness()
   h.set_script([
     text_response("one"),
@@ -1425,11 +1522,37 @@ fn admission_case_compaction_retry(retain_older : Bool) -> Unit raise {
       }
       if attempts.val == 0 {
         attempts.val = attempts.val + 1
-        admission_compact(agent.session(), retain_older)
-        // A retry must retain the assembly accepted for this step, not pick up
-        // new sections. Source: `spec.ts:264-265`.
-        h.set_prompt("not admitted until next step")
+        let nodes = match agent.session().surface().nodes() {
+          Ok(nodes) => nodes
+          Err(_) => abort("the surface must fold")
+        }
+        let systems : Array[@session.SessionSeq] = []
+        for seq in nodes {
+          match agent.session().event_at(seq) {
+            Some(event) =>
+              match event.data {
+                @session.SystemMessage(_) => systems.push(seq)
+                _ => ()
+              }
+            None => ()
+          }
+        }
+        if systems.length() < 2 {
+          abort("the retry case needs two prompt nodes")
+        }
+        let end = if retain_latest {
+          systems[systems.length() - 2]
+        } else {
+          systems[systems.length() - 1]
+        }
+        if nodes.length() < 2 {
+          abort("the retry case needs an older surface node")
+        }
+        admission_compact(agent.session(), nodes[1], end, Some(3))
       }
+      // A retry keeps the captured sections even when their source changes,
+      // with or without compaction.
+      h.set_prompt("not admitted until next step")
       Some(@agent.Retry)
     },
     h.host.ctx,
@@ -1440,8 +1563,8 @@ fn admission_case_compaction_retry(retain_older : Bool) -> Unit raise {
   assert_eq(h.controller.prepare_calls.val, 5)
   assert_eq(assemblies.val, 1)
   assert_eq(pre_steps.val, 1)
-  requests[3].expect_plain("prompt three")
-  assert_eq(requests[4].messages, requests[3].messages)
+  assert_eq(requests[3].system_texts(), ["prompt three"])
+  assert_eq(requests[4].durable(), requests[3].durable())
   let retried = requests[3].durable()
   assert_eq(retried[retried.length() - 1].content, [
     @llm.Text({ text: "third", }),
@@ -1469,24 +1592,311 @@ fn admission_case_compaction_retry(retain_older : Bool) -> Unit raise {
   let turn_three = admission_system_events(h.agent.session()).filter(fn(event) {
     admission_system_turn(event) == 3
   })
-  assert_true(turn_three.length() > 0)
-  assert_false(
-    turn_three[turn_three.length() - 1].surface_op == Some(@session.Append),
-  )
+  assert_eq(turn_three.length(), if retain_latest { 3 } else { 2 })
 }
 
 ///|
-/// Source: `spec.ts:240` — "reconciles compaction retries without replaying
-/// admission, older tail survives=false".
-test "reconciles compaction retries without replaying admission, older tail survives=false (system-prompt-admission.spec.ts:240)" {
+/// Source: `spec.ts:331` — "rebuilds once before a compaction retry, latest
+/// update survives=false".
+test "rebuilds once before a compaction retry, latest update survives=false (system-prompt-admission.spec.ts:331)" {
   admission_case_compaction_retry(false)
 }
 
 ///|
-/// Source: `spec.ts:240` — "reconciles compaction retries without replaying
-/// admission, older tail survives=true".
-test "reconciles compaction retries without replaying admission, older tail survives=true (system-prompt-admission.spec.ts:240)" {
+/// Source: `spec.ts:331` — "rebuilds once before a compaction retry, latest
+/// update survives=true".
+test "rebuilds once before a compaction retry, latest update survives=true (system-prompt-admission.spec.ts:331)" {
   admission_case_compaction_retry(true)
+}
+
+///|
+/// Source: `spec.ts:300` — "keeps the cached prefix at a compaction series
+/// start when the prompt text is unchanged".
+test "keeps the cached prefix at a compaction series start when the prompt text is unchanged (system-prompt-admission.spec.ts:300)" {
+  let h = admission_harness()
+  h.send("first")
+  h.set_prompt("prompt two")
+  h.send("second")
+  let previous = h.capable_requests()[1]
+  let seq = match admission_last_user_seq(h.agent.session()) {
+    Some(seq) => seq
+    None => abort("the session has no user message to replace")
+  }
+  let _ = h.agent
+    .session()
+    .append(
+      @session.UserMessage(
+        plugin_message("test-compaction", "compacted history"),
+      ),
+      surface_op=@session.Replace(seq, seq),
+      source_event_seqs=[seq],
+    ) catch {
+      _ => abort("a same-node replacement must be accepted")
+    }
+  h.send("third")
+  let request = h.capable_requests()[2]
+  assert_eq(request.system_texts(), ["prompt one", "prompt two"])
+  // Folding the prompt back into node 0 would move the system segment to wire
+  // message 0 and miss the provider prefix cache.
+  let previous_messages = previous.durable()
+  assert_eq(
+    admission_prefix(request.durable(), previous_messages.length() - 1),
+    admission_prefix(previous_messages, previous_messages.length() - 1),
+  )
+}
+
+///|
+/// Source: `spec.ts:281` — "defers disposal during a failed request until the
+/// next accepted step".
+test "defers disposal during a failed request until the next accepted step (system-prompt-admission.spec.ts:281)" {
+  let h = admission_harness()
+  h.set_script([
+    admission_overflow(),
+    text_response("retried"),
+    text_response("next"),
+  ])
+  let assemblies : Ref[Int] = { val: 0, }
+  let _ = h.prompt.on_assemble(h.host.ctx, fn(_assembly, _context, next) {
+    assemblies.val = assemblies.val + 1
+    next()
+  })
+  let _ = h.host.agents.on_request_error(
+    fn(_agent, _payload, _next) {
+      h.dispose_prompt()
+      Some(@agent.Retry)
+    },
+    h.host.ctx,
+  )
+  h.send("first")
+  assert_eq(h.capable_requests().length(), 2)
+  assert_eq(
+    h.capable_requests()[1].durable(),
+    h.capable_requests()[0].durable(),
+  )
+  h.capable_requests()[1].expect_plain("prompt one")
+  assert_eq(assemblies.val, 1)
+  h.send("next")
+  assert_eq(h.capable_requests()[2].system_texts(), [
+    "prompt one", "These instructions no longer apply.",
+  ])
+  assert_eq(assemblies.val, 2)
+}
+
+///|
+/// `spec.ts:327`: disposing the only registration during request or route
+/// preparation does not retire the source the accepted assembly captured; the
+/// retirement lands on the next step's assembly instead.
+fn admission_case_dispose_during_preparation(stage : String) -> Unit raise {
+  let h = admission_harness()
+  if stage == "request" {
+    let _ = h.host.agents.on_request(
+      fn(_agent, _payload, next) {
+        h.dispose_prompt()
+        next()
+      },
+      h.host.ctx,
+    )
+  } else {
+    h.controller.prepare_hook.val = Some(fn() { h.dispose_prompt() })
+  }
+  h.send("captured before disposal")
+  h.capable_requests()[0].expect_plain("prompt one")
+  h.send("retire on the next step")
+  assert_eq(h.capable_requests()[1].system_texts(), [
+    "prompt one", "These instructions no longer apply.",
+  ])
+}
+
+///|
+/// Source: `spec.ts:327` — "retains the captured source when it is disposed
+/// during request preparation".
+test "retains the captured source when it is disposed during request preparation (system-prompt-admission.spec.ts:327)" {
+  admission_case_dispose_during_preparation("request")
+}
+
+///|
+/// Source: `spec.ts:327` — "retains the captured source when it is disposed
+/// during prepare preparation".
+test "retains the captured source when it is disposed during prepare preparation (system-prompt-admission.spec.ts:327)" {
+  admission_case_dispose_during_preparation("prepare")
+}
+
+///|
+/// Source: `spec.ts:352` — "discards a rejected assembly without retiring its
+/// uncommitted source".
+test "discards a rejected assembly without retiring its uncommitted source (system-prompt-admission.spec.ts:352)" {
+  let h = admission_harness()
+  let reject : Ref[Bool] = { val: true, }
+  let _ = h.host.agents.on_pre_step(
+    fn(_agent, _payload, next) {
+      if reject.val {
+        reject.val = false
+        h.dispose_prompt()
+        @agent.Reject
+      } else {
+        next()
+      }
+    },
+    h.host.ctx,
+  )
+  h.send("rejected")
+  assert_eq(h.capable_requests().length(), 0)
+  assert_eq(admission_system_events(h.agent.session()).length(), 0)
+  h.send("source is gone")
+  assert_eq(h.capable_requests()[0].system_texts(), [])
+  h.register_prompt()
+  h.set_prompt("newly registered")
+  h.send("source returns")
+  assert_eq(h.capable_requests()[1].system_texts(), ["newly registered"])
+}
+
+///|
+/// `spec.ts:417`: a compaction performed during pre-step or request processing
+/// happens after this step's assembly was captured, so the captured text is
+/// admitted; the next assembled step writes the changed source as an ordinary
+/// update.
+fn admission_case_rebuilds_from_capture(stage : String) -> Unit raise {
+  let h = admission_harness()
+  h.send("first")
+  h.set_prompt("captured before compaction")
+  let assemblies : Ref[Int] = { val: 0, }
+  let _ = h.prompt.on_assemble(h.host.ctx, fn(_assembly, _context, next) {
+    assemblies.val = assemblies.val + 1
+    next()
+  })
+  let rebuild = fn() {
+    let seq = match admission_first_user_seq(h.agent.session()) {
+      Some(seq) => seq
+      None => abort("the session has no user message to compact")
+    }
+    admission_compact(h.agent.session(), seq, seq, Some(2))
+    h.set_prompt("updated after compaction")
+  }
+  let dispose = if stage == "pre-step" {
+    h.host.agents.on_pre_step(
+      fn(_agent, _payload, next) {
+        rebuild()
+        next()
+      },
+      h.host.ctx,
+    )
+  } else {
+    h.host.agents.on_request(
+      fn(_agent, _payload, next) {
+        rebuild()
+        next()
+      },
+      h.host.ctx,
+    )
+  }
+  h.send("compact before admission")
+  h.capable_requests()[1].expect_plain("captured before compaction")
+  assert_eq(assemblies.val, 1)
+  assert_eq(admission_system_events(h.agent.session()).length(), 2)
+  let _ = dispose()
+  h.send("next checkpoint")
+  assert_eq(h.capable_requests()[2].system_texts(), [
+    "captured before compaction", "updated after compaction",
+  ])
+  assert_eq(admission_system_events(h.agent.session()).length(), 3)
+}
+
+///|
+/// Source: `spec.ts:417` — "rebuilds from the captured sections after
+/// compaction during pre-step".
+test "rebuilds from the captured sections after compaction during pre-step (system-prompt-admission.spec.ts:417)" {
+  admission_case_rebuilds_from_capture("pre-step")
+}
+
+///|
+/// Source: `spec.ts:417` — "rebuilds from the captured sections after
+/// compaction during request".
+test "rebuilds from the captured sections after compaction during request (system-prompt-admission.spec.ts:417)" {
+  admission_case_rebuilds_from_capture("request")
+}
+
+///|
+/// Source: `spec.ts:438` — "recovers deferred rebuilding from seeded history
+/// after idle compaction".
+test "recovers deferred rebuilding from seeded history after idle compaction (system-prompt-admission.spec.ts:438)" {
+  let h = admission_harness()
+  h.send("first")
+  h.set_prompt("prompt two")
+  h.send("second")
+  let seq = match admission_first_user_seq(h.agent.session()) {
+    Some(seq) => seq
+    None => abort("the session has no user message to compact")
+  }
+  admission_compact(h.agent.session(), seq, seq, None)
+  let seed = admission_seed_of(h.agent.session())
+  assert_eq(admission_system_events(h.agent.session()).length(), 2)
+  let resumed = h.create_seeded("compacted-resume", "capable", seed)
+  h.set_prompt("uncommitted current text")
+  h.send_on(resumed, "resume")
+  h.last_on("capable").expect_plain("uncommitted current text")
+  let all_writes = admission_system_events(resumed.session())
+  let writes : Array[@session.SessionEvent] = []
+  for index = 2; index < all_writes.length(); index = index + 1 {
+    writes.push(all_writes[index])
+  }
+  let contents : Array[Array[@llm.ContentBlock]] = []
+  for event in writes {
+    contents.push(admission_system_message(event).content)
+  }
+  assert_eq(contents, [[], [@llm.Text({ text: "uncommitted current text", })]])
+  for event in writes {
+    match event.surface_op {
+      Some(@session.Replace(_, _)) => ()
+      _ => abort("a deferred rebuild writes replacements")
+    }
+  }
+  h.send_on(resumed, "continue")
+  assert_eq(admission_system_events(resumed.session()).length(), 4)
+  let latest = match admission_last_user_seq(resumed.session()) {
+    Some(seq) => seq
+    None => abort("the resumed session has no user message")
+  }
+  admission_compact(resumed.session(), latest, latest, None)
+  h.send_on(resumed, "compact again")
+  h.last_on("capable").expect_plain("uncommitted current text")
+  // The previously cleared tail stays empty; only the head needs another
+  // replacement.
+  assert_eq(admission_system_events(resumed.session()).length(), 5)
+}
+
+///|
+/// Source: `spec.ts:468` — "admits a full prompt after compacting imported
+/// conversation without a system node".
+test "admits a full prompt after compacting imported conversation without a system node (system-prompt-admission.spec.ts:468)" {
+  let h = admission_harness()
+  let input = h.agent
+    .session()
+    .append(
+      @session.UserMessage(user_message("imported conversation")),
+      surface_op=@session.Append,
+    ) catch {
+      _ => abort("the imported message must be accepted")
+    }
+  admission_compact(h.agent.session(), input.seq, input.seq, None)
+  h.send("continue")
+  assert_eq(h.capable_requests()[0].system_texts(), ["prompt one"])
+  h.send("continue again")
+  assert_eq(admission_system_events(h.agent.session()).length(), 1)
+  let head = match admission_system_head_seq(h.agent.session()) {
+    Some(seq) => seq
+    None => abort("the session must hold a system node")
+  }
+  let nodes = match h.agent.session().surface().nodes() {
+    Ok(nodes) => nodes
+    Err(_) => abort("the surface must fold")
+  }
+  if nodes.length() == 0 {
+    abort("the surface must hold the system head")
+  }
+  admission_compact(h.agent.session(), nodes[0], head, None)
+  h.send("rebuild a removed system node")
+  h.send("no repeated rebuild")
+  assert_eq(admission_system_events(h.agent.session()).length(), 2)
 }
 
 // --- Empty-assembly prompt order (loop.spec.ts:632, :652) ---
@@ -1506,7 +1916,7 @@ fn admission_assembly_harness(id : String) -> AdmissionHarness raise {
   let prompt = loop_prompt(host)
   let agent = loop_create(host, id, options=admission_options("plain"))
   controller.active.val = Some(agent)
-  { host, prompt, agent, controller, }
+  { host, prompt, agent, controller, registration: { val: None, }, }
 }
 
 ///|
@@ -1536,11 +1946,11 @@ test "sends no system message when system-prompt/assemble short-circuits with an
 }
 
 ///|
-/// Source: `loop.spec.ts:652` — "keeps a later nonempty prompt ahead of history
-/// after an initially empty assembly". Once the short-circuit is disposed, the
-/// first nonempty prompt replaces the empty head in place — it does not append
-/// after the history — and the request that carries it is a series start.
-test "keeps a later nonempty prompt ahead of history after an initially empty assembly (loop.spec.ts:652)" {
+/// Source: `loop.spec.ts:652` — "appends a newly introduced section after an
+/// initially empty assembly". Once the short-circuit is disposed, the first
+/// nonempty prompt appends after the history; the empty head stays where it
+/// is, and the step does not start a new request series.
+test "appends a newly introduced section after an initially empty assembly (loop.spec.ts:652)" {
   let h = admission_assembly_harness("a-empty-system-head")
   let dispose = h.prompt.on_assemble(h.host.ctx, fn(
     _assembly,
@@ -1569,18 +1979,14 @@ test "keeps a later nonempty prompt ahead of history after an initially empty as
   assert_eq(requests.length(), 2)
   assert_eq(requests[1].system_texts(), [@system_prompt.harness_identity_text])
   assert_eq(roles(requests[1].durable()), [
-    "system", "user", "assistant", "user",
+    "user", "assistant", "system", "user",
   ])
   let after = admission_system_events(h.agent.session())
-  let replacement = after[after.length() - 1]
-  assert_eq(replacement.surface_op, Some(@session.Replace(head.seq, head.seq)))
-  assert_eq(replacement.source_event_seqs, Some([head.seq]))
+  let appended = after[after.length() - 1]
+  assert_eq(appended.surface_op, Some(@session.Append))
   match h.agent.session().surface().nodes() {
-    Ok(nodes) => assert_eq(nodes[0], replacement.seq)
+    Ok(nodes) => assert_eq(nodes[0], head.seq)
     Err(_) => abort("the surface must fold")
   }
-  assert_eq(admission_header_reasons(h.agent.session()), [
-    @session.Initial,
-    @session.Series,
-  ])
+  assert_eq(admission_header_reasons(h.agent.session()), [@session.Initial])
 }

@@ -148,11 +148,11 @@ test "keeps the function-body and REPL instruction text distinct (ptc.spec.ts:49
   }
   assert_eq(
     @tools.run_code_description(body),
-    "Execute a TypeScript program against the available tools. Takes two required arguments: `code`, the BODY of an async function (erasable syntax only; top-level `await` and `return` work), and `description`, a short summary of what the program does. Call tools as `await tools.name(args)` per the declarations in the system prompt. Only what you print or return is program output — curate it. Image-bearing subtool results are attached after the run. Each program starts in the Session's current directory. Running programs keep their initial directory.",
+    "Execute a TypeScript program against the available tools. Takes two required arguments: `code`, the BODY of an async function (erasable syntax only; top-level `await` and `return` work), and `description`, a short summary of what the program does. Call tools as `await tools.name(args)` per the declarations in the system prompt. Show selected text and images with inspect(...values). Each program starts in the Session's current directory. Running programs keep their initial directory.",
   )
   assert_eq(
     @tools.run_code_description(repl),
-    "Execute a TypeScript program against the available tools. Takes two required arguments: `code`, the program to execute, and `description`, a short summary of what the program does. Call tools as `await tools.name(args)` per the declarations in the system prompt. Curate the program output. Image-bearing subtool results are attached after the run. Each program starts in the Session's current directory. Running programs keep their initial directory.",
+    "Execute a TypeScript program against the available tools. Takes two required arguments: `code`, the program to execute, and `description`, a short summary of what the program does. Call tools as `await tools.name(args)` per the declarations in the system prompt. Show selected text and images with inspect(...values). Each program starts in the Session's current directory. Running programs keep their initial directory.",
   )
   assert_eq(
     parameter_description(@tools.run_code_parameters(body), "code"),
@@ -165,39 +165,77 @@ test "keeps the function-body and REPL instruction text distinct (ptc.spec.ts:49
 }
 
 ///|
-test "emits a Python-flavored run_code schema under a python runtime (ptc.spec.ts:462)" {
-  let peek : () -> @tools.PtcRuntimeSeam? = fn() {
-    Some(language_seam("python"))
+test "keeps statement flavors for script and scoped-repl program formats (ptc.ts:130)" {
+  // The runtime's `PtcProgramFormat` union widened to four members
+  // (`793ce790a6`, `c6b8146b51`); only `function-body` selects the body
+  // contract, so both new statement formats present the statement flavor.
+  let script : () -> @tools.PtcRuntimeSeam? = fn() {
+    Some(
+      @tools.ptc_runtime_seam(
+        language="typescript",
+        program_format=@tools.PtcProgramFormat::Script,
+      ),
+    )
   }
-  let description = @tools.run_code_description(peek)
-  assert_true(description.contains("Execute a Python program"))
-  // 0.2.1 replaced the hand-written Python flavor with the shared factory, so
-  // the output instruction is the generic curated-output sentence.
-  assert_true(description.contains("Curate the program output."))
-  assert_true(description.contains("`description`"))
-  assert_false(description.contains("TypeScript"))
-  assert_eq(
-    parameter_description(@tools.run_code_parameters(peek), "code"),
-    "The Python program to execute, following this tool's execution instructions.",
-  )
+  let scoped : () -> @tools.PtcRuntimeSeam? = fn() {
+    Some(
+      @tools.ptc_runtime_seam(
+        language="typescript",
+        program_format=@tools.PtcProgramFormat::ScopedRepl,
+      ),
+    )
+  }
+  for peek in [script, scoped] {
+    let description = @tools.run_code_description(peek)
+    assert_true(description.contains("`code`, the program to execute"))
+    assert_false(description.contains("BODY of an async function"))
+    assert_eq(
+      parameter_description(@tools.run_code_parameters(peek), "code"),
+      "The TypeScript program to execute, following this tool's execution instructions.",
+    )
+  }
+  assert_eq(@tools.PtcProgramFormat::Script.name(), "script")
+  assert_eq(@tools.PtcProgramFormat::ScopedRepl.name(), "scoped-repl")
 }
 
 ///|
-test "resolves the run_code schema flavor lazily and fails loud on a language absent from the flavor table (ptc.spec.ts:475)" {
-  // The flavor reader owns the flavor-table guard, not the runtime lookup that
-  // an assembly runs first: what it covers is a mounted runtime naming a
-  // language absent from every table, and it must be at least as diagnosable as
-  // the table it mirrors, so it names the known languages.
-  let peek : () -> @tools.PtcRuntimeSeam? = fn() { Some(language_seam("ruby")) }
-  let rejection = try {
-    let _ = @tools.run_code_description(peek)
-    "accepted"
-  } catch {
-    error => @llm.error_chain(error)
+test "rejects a Python runtime after Python PTC support was removed (ptc.spec.ts:462)" {
+  // 0.2.2 (`656533bde1`) removed the Python flavor, its SDK renderer, and the
+  // `PtcSdkLanguage` union. A runtime that still reports `python` is now a
+  // configuration error with the shared `TOOL_CONTEXT_UNAVAILABLE` identity,
+  // not a schema.
+  let peek : () -> @tools.PtcRuntimeSeam? = fn() {
+    Some(language_seam("python"))
   }
-  assert_eq(
-    rejection, "dsh-tools: no run_code schema flavor registered for runtime language \"ruby\" (known: \"typescript\", \"python\")",
-  )
+  try {
+    let _ = @tools.run_code_description(peek)
+    abort("expected a ToolContextUnavailableError")
+  } catch {
+    @tools.ToolContextUnavailableError(message) =>
+      assert_eq(
+        message, "dsh-tools: unsupported PTC runtime language \"python\"; use a TypeScript provider (language: \"typescript\")",
+      )
+    _ => abort("expected a ToolContextUnavailableError")
+  }
+}
+
+///|
+test "resolves the run_code schema flavor lazily and fails loud on a non-TypeScript runtime (ptc.spec.ts:475)" {
+  // The flavor reader owns the language guard, not the runtime lookup that an
+  // assembly runs first: what it covers is a mounted runtime naming a language
+  // the executor cannot present, and the rejection names the one language it
+  // can.
+  let peek : () -> @tools.PtcRuntimeSeam? = fn() { Some(language_seam("ruby")) }
+  try {
+    let _ = @tools.run_code_description(peek)
+    abort("expected a ToolContextUnavailableError")
+  } catch {
+    @tools.ToolContextUnavailableError(message) =>
+      assert_eq(
+        message, "dsh-tools: unsupported PTC runtime language \"ruby\"; use a TypeScript provider (language: \"typescript\")",
+      )
+    _ => abort("expected a ToolContextUnavailableError")
+  }
 }
 
 ///|
@@ -242,7 +280,7 @@ test "advertises configured timeout values and one-execution scope only when sup
   // A runtime that declares neither a budget nor a confinement advertises
   // neither control, rather than falling back to the static catalog set.
   let plain_peek : () -> @tools.PtcRuntimeSeam? = fn() {
-    Some(language_seam("python"))
+    Some(language_seam("typescript"))
   }
   let plain_parameters = @tools.run_code_parameters(plain_peek).stringify()
   assert_false(plain_parameters.contains("timeoutMs"))
@@ -283,16 +321,19 @@ test "advertises each control group independently of the other (ptc.ts:106)" {
 }
 
 ///|
-test "keeps logs, result, and no output distinct in durable content (ptc.spec.ts:1584)" {
+test "keeps logs and no output distinct in durable content (ptc.spec.ts:1584)" {
   assert_eq(
     render_output(json_of([("logs", Json::array([jstr("printed")]))])),
     "printed",
   )
+  // 0.2.2 removed the `result` field: a TypeScript program's completion value
+  // never reaches the renderer, so a record that still carries one renders as
+  // if it were absent rather than showing a stale lane.
   assert_eq(
     render_output(
       json_of([("logs", Json::array([])), ("result", jstr("returned"))]),
     ),
-    "returned",
+    "(run_code completed with no output)",
   )
   assert_eq(
     render_output(
@@ -301,7 +342,7 @@ test "keeps logs, result, and no output distinct in durable content (ptc.spec.ts
         ("result", jstr("returned")),
       ]),
     ),
-    "printed\nreturned",
+    "printed",
   )
   assert_eq(
     render_output(json_of([("logs", Json::array([]))])),
@@ -310,50 +351,33 @@ test "keeps logs, result, and no output distinct in durable content (ptc.spec.ts
 }
 
 ///|
-test "renders every non-string JSON root as pretty JSON while preserving strings raw (ptc.spec.ts:1795)" {
-  let with_result = fn(value : Json) -> String raise Error {
-    render_output(json_of([("logs", Json::array([])), ("result", value)]))
-  }
+test "appends the truncation notice after the captured logs (ptc.spec.ts:1795)" {
+  // Source: `dfc7dbf648` / `30dfcb7fae` — an overflowing output is truncated
+  // without interrupting execution, and the model is told to re-read state
+  // instead of replaying completed actions.
   assert_eq(
-    with_result(json_of([("n", jnum(42.0)), ("ok", Json::boolean(true))])),
-    "{\n  \"n\": 42,\n  \"ok\": true\n}",
+    render_output(
+      json_of([
+        ("logs", jarr([jstr("printed")])),
+        ("outputTruncated", Json::boolean(true)),
+      ]),
+    ),
+    "printed\nProgram completed. Output was truncated; read current state for missing information without repeating completed actions.",
   )
-  assert_eq(with_result(json_of([])), "{}")
+  // The marker is opt-in: absent or false leaves the logs alone.
   assert_eq(
-    with_result(
-      json_of([("outer", jarr([json_of([("inner", Json::boolean(true))])]))]),
-    ),
-    "{\n  \"outer\": [\n    {\n      \"inner\": true\n    }\n  ]\n}",
+    render_output(json_of([("logs", jarr([jstr("printed")]))])),
+    "printed",
   )
-  assert_eq(with_result(jarr([jstr("x"), jnum(2.0)])), "[\n  \"x\",\n  2\n]")
-  assert_eq(with_result(jarr([])), "[]")
-  assert_eq(with_result(Json::null()), "null")
-  assert_eq(with_result(Json::boolean(false)), "false")
-  assert_eq(with_result(jstr("raw")), "raw")
-}
-
-///|
-test "renders deeply nested JSON without recursive traversal or quadratic indentation (ptc.spec.ts:1818)" {
-  let leaf = json_of([
-    ("emptyArray", jarr([])),
-    ("emptyObject", json_of([])),
-    ("pair", jarr([jstr("leaf"), jnum(2.0)])),
-    (
-      "record",
-      json_of([("first", Json::boolean(true)), ("second", Json::null())]),
+  assert_eq(
+    render_output(
+      json_of([
+        ("logs", jarr([jstr("printed")])),
+        ("outputTruncated", Json::boolean(false)),
+      ]),
     ),
-  ])
-  let mut value = leaf
-  for _ in 0..<5_000 {
-    value = jarr([value])
-  }
-  let text = @tools.render_value(value)
-  assert_true(text.has_prefix("[\n  [\n    ["))
-  assert_true(text.contains("\"leaf\""))
-  assert_true(text.has_suffix("]"))
-  // Linear, not quadratic: past ten characters of total indentation the
-  // renderer compacts every deeper subtree.
-  assert_true(text.length() < 11_000)
+    "printed",
+  )
 }
 
 ///|
@@ -386,11 +410,19 @@ test "preserves partial enforcement and observed denial in successful output (pt
 }
 
 ///|
-test "CodeRunFailedError is a harness failure with the CODE_RUN_FAILED code (ptc.spec.ts:1463)" {
+test "CodeRunFailedError carries a routable code from the failure table (ptc.spec.ts:1463)" {
   let failure = @tools.code_run_failed_error("boom")
   assert_eq(failure.code(), "CODE_RUN_FAILED")
   assert_eq(failure.name(), "CodeRunFailedError")
   assert_eq(failure.message(), "boom")
+  // 0.2.2 (`09604ac04d`): a disposed executor reports its own code, so the
+  // model can tell a reconfiguration apart from a program failure.
+  let unavailable = @tools.code_run_failed_error(
+    "PTC tool executor disposed",
+    code=@tools.CodeRunErrorCode::RunUnavailable,
+  )
+  assert_eq(unavailable.code(), "CODE_RUN_UNAVAILABLE")
+  assert_eq(unavailable.message(), "PTC tool executor disposed")
 }
 
 ///|
@@ -442,7 +474,7 @@ test "dispatches and logs independent snapshots of the same lossless JSON value 
 }
 
 ///|
-test "declares the run_code output schema over logs, result, and sandbox facts (ptc.ts:346)" {
+test "declares the run_code output schema over logs, truncation, and sandbox facts (ptc.ts:277)" {
   // No case in `tests/ptc.spec.ts` pins this literal: the suite reaches the
   // output declaration only through the dispatch bridge this stage excludes.
   // The assertions below read the source record's fields, types, and
@@ -451,16 +483,15 @@ test "declares the run_code output schema over logs, result, and sandbox facts (
     @tools.run_code_output_schema().stringify(),
     "{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{" +
     "\"logs\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}," +
-    // `type: 'json'` is an author node with no enforced shape, so it projects
-    // to an annotation-only schema.
-    "\"result\":{}," +
+    // 0.2.2 replaced the annotation-only `result` node with this fact.
+    "\"outputTruncated\":{\"type\":\"boolean\"}," +
     "\"sandbox\":{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{" +
     "\"mode\":{\"type\":\"string\",\"enum\":[\"read-only\",\"workspace-write\",\"danger-full-access\"]}," +
     "\"denied\":{\"type\":\"boolean\"}," +
     "\"enforcement\":{\"type\":\"string\",\"enum\":[\"full\",\"partial\"]}}," +
     "\"required\":[\"mode\",\"denied\"]}}," +
-    // Only the log array is required: a program may complete with no value and
-    // a host may report no sandbox facts.
+    // Only the log array is required: a run may complete with no truncation
+    // marker and a host may report no sandbox facts.
     "\"required\":[\"logs\"]}",
   )
 }

@@ -3,6 +3,8 @@ import {
   "username/dodobit-harness/cordis",
   "username/dodobit-harness/llm",
   "username/dodobit-harness/scope",
+  "username/dodobit-harness/session",
+  "username/dodobit-harness/session_projection",
   "username/dodobit-harness/util",
 }
 

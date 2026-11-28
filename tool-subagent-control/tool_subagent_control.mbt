@@ -1,33 +1,49 @@
 // The `list_agents` control tool: a thin model-facing adapter over the
-// subagent catalog projection.
+// subagent catalog tree and the live agent registry.
 //
 // Ported from deepseek-harness
-// `packages/subagent/tool-subagent-control/src/list-agents.ts` (173 lines):
-// the registration at `:96-173` and the projection at `:56-71` — one-shot
-// children are omitted, status reads the live agent registry.
+// `packages/subagent/tool-subagent-control/src/list-agents.ts` (145 lines):
+// the registration at `:37-145`, the tree walk in
+// `subagent/src/list-children.ts:73-143`, the name addressing from
+// `subagent/src/names.ts`, and the presentation rules at `:20-56` — the root
+// row is `lead`, a descendant's name is its path from the root, one-shot and
+// external children are omitted, and status reads the live agent registry.
+// Names arrived in 0.2.2-alpha.2 (`ff563d07e0`, `a4c933ad1f`); the tree-wide
+// presentation and the fan-out diagnostics arrived with them.
 //
 // # Deviations from the TS source, all deliberate
 //
-// **Only the `children` scope is ported.** `descendants` reads child
-// catalogs recursively through the session-query service, which is outside
-// this port's package set; the parameter and its enum stay so the schema
-// is faithful, and a `descendants` request answers the direct children
-// with their depth fields set.
+// **Capacity is not presented.** TS reports `running`/`limit` from the
+// activation manager (`ctx.subagents.capacityOf`), whose shared limit and
+// occupied slots are manager state. The port has no activation capacity
+// (`ACTIVATION_LIMIT_REACHED` has no producer), so the output carries only the
+// `agents` array.
 //
-// **`send_message` and `interrupt_agent` are not ported** — they are the
-// async manager's continuation surface.
+// **Every row keeps its durable id.** TS addresses members by name because
+// `send_message` resolves names; the port has no name resolution or messaging
+// surface, so hiding the id would leave the model unable to correlate a row
+// with the `child_id` its delegation returned.
+//
+// **`send_message`, `interrupt_agent`, and `wait_agent` are not ported** —
+// they are the async manager's continuation and wait surface.
+//
+// **`corrupt` has no producer.** TS distinguishes a session-query corruption
+// from an unavailable branch; the port reads live Sessions directly, so an
+// unreadable branch is always `unavailable`, while `unknown` children stay
+// `unsupported`.
 
 ///|
-/// The tool name. Source: `:99`.
+/// The tool name. Source: `list-agents.ts:39`.
 pub let tool_name : String = "list_agents"
 
 ///|
-/// The tool description. Source: `:100-105`.
-pub let tool_description : String = "List subagents you started, with their ids, labels, and status. running means it is working; inactive means it is not currently working. You will be notified when a subagent finishes; there is no need to keep checking its status. Use send_message to continue the conversation."
+/// The tool description. Source: `list-agents.ts:42-54`, with the messaging
+/// and capacity sentences dropped because neither surface is ported.
+pub let tool_description : String = "List your entire subagent tree: the root agent and all reachable continuable descendants, including yourself. Rows carry names, descriptions, and status. A descendant's name is its path from the root, such as reviewer/checker. running means it is working; inactive means no turn is executing; it does not indicate task completion, success, or failure. corrupt, unsupported, or unavailable means this row's own descendants could not be read; the row itself is still a member of your tree. While you remain active, you will be notified when a direct child finishes; there is no need to keep checking its status."
 
 ///|
 /// Build the `list_agents` tool over one runtime.
-/// Source: `:96-173`.
+/// Source: `list-agents.ts:37-145`.
 pub fn[V] list_agents_tool(
   runtime : @subagent.SubagentRuntime[V],
   agents~ : @agent.AgentRegistry[V],
@@ -35,18 +51,9 @@ pub fn[V] list_agents_tool(
   @tools.define_tool({
     name: tool_name,
     description: tool_description,
-    parameters: Json::object({
-      "scope": Json::object({
-        "type": Json::string("string"),
-        "enum": Json::array([
-          Json::string("children"),
-          Json::string("descendants"),
-        ]),
-        "description": Json::string(
-          "children (default) lists direct children, which accept send_message in any status. descendants lists the whole tree below you with each entry's parent session id and depth; entries deeper than 1 accept only interrupt_agent.",
-        ),
-      }),
-    }),
+    parameters: Json::object({}),
+    // Catalog observations are read-only and release their Session handles.
+    is_concurrency_safe: Some(fn(_arguments) { true }),
     output: {
       schema: Json::object({
         "type": Json::string("array"),
@@ -54,7 +61,7 @@ pub fn[V] list_agents_tool(
           "type": Json::string("object"),
           "additionalProperties": Json::boolean(false),
           "properties": Json::object({
-            "kind": Json::object({
+            "name": Json::object({
               "type": Json::string("string"),
               "required": Json::boolean(true),
             }),
@@ -62,14 +69,18 @@ pub fn[V] list_agents_tool(
               "type": Json::string("string"),
               "required": Json::boolean(true),
             }),
-            "label": Json::object({ "type": Json::string("string") }),
             "status": Json::object({
               "type": Json::string("string"),
+              "required": Json::boolean(true),
               "enum": Json::array([
                 Json::string("running"),
                 Json::string("inactive"),
+                Json::string("corrupt"),
+                Json::string("unsupported"),
+                Json::string("unavailable"),
               ]),
             }),
+            "description": Json::object({ "type": Json::string("string") }),
           }),
         }),
       }),
@@ -83,19 +94,19 @@ pub fn[V] list_agents_tool(
               .map(fn(item) {
                 match item {
                   Object(fields) => {
-                    let id = match fields.get("id") {
-                      Some(String(id)) => id
-                      _ => ""
-                    }
-                    let label = match fields.get("label") {
-                      Some(String(label)) => label
+                    let name = match fields.get("name") {
+                      Some(String(name)) => name
                       _ => ""
                     }
                     let status = match fields.get("status") {
                       Some(String(status)) => status
                       _ => ""
                     }
-                    id + " [" + status + "] " + label
+                    let description = match fields.get("description") {
+                      Some(String(description)) => " — " + description
+                      _ => ""
+                    }
+                    name + " [" + status + "]" + description
                   }
                   _ => ""
                 }
@@ -108,7 +119,6 @@ pub fn[V] list_agents_tool(
       },
       presentation_meta: None,
     },
-    is_concurrency_safe: None,
     present_call: None,
     present_result: None,
     timeout_ms: None,
@@ -121,35 +131,91 @@ pub fn[V] list_agents_tool(
         None =>
           raise Failure("list_agents requires the exact live calling agent")
       }
-      let children = match runtime.list_children(agent.session()) {
-        Ok(children) => children
+      let root = runtime.root_of(agent)
+      let rows = match runtime.list_descendants(root.session()) {
+        Ok(rows) => rows
         Err(reason) => raise Failure(reason)
       }
-      let entries : Array[Json] = []
-      for child in children {
-        // One-shot children cannot be continued, so the model never
-        // selects them. Source: `:63`.
-        if child.mode != "continuable" {
-          continue
+      let entries : Array[Json] = [
+        entry_json(
+          "lead",
+          root.id().value,
+          status_of(agents, root.id()),
+          Some("root agent"),
+        ),
+      ]
+      for row in rows {
+        match row {
+          @subagent.Child(entry, _parent_id, _depth, path) =>
+            project_child(agents, entries, entry, path)
+          @subagent.Diagnostic(id, _parent_id, _depth, path, reason) =>
+            entries.push(
+              entry_json(path.unwrap_or(id.value), id.value, reason, None),
+            )
         }
-        let status = match agents.get(child.id) {
-          Some(live) =>
-            match live.status() {
-              @agent.Running => "running"
-              _ => "inactive"
-            }
-          None => "inactive"
-        }
-        let fields : Map[String, Json] = Map([])
-        fields["kind"] = Json::string("child")
-        fields["id"] = Json::string(child.id.value)
-        fields["label"] = Json::string(child.label.unwrap_or(""))
-        fields["status"] = Json::string(status)
-        entries.push(Json::object(fields))
       }
       Json::array(entries)
     },
   })
+}
+
+///|
+/// Project one readable child row: one-shot and external children cannot be
+/// continued, so the model never selects them.
+/// Source: `list-agents.ts:30-38` `project`.
+fn[V] project_child(
+  agents : @agent.AgentRegistry[V],
+  entries : Array[Json],
+  entry : @subagent.SubagentCatalogEntry,
+  path : String?,
+) -> Unit {
+  if entry.mode != "continuable" {
+    return
+  }
+  entries.push(
+    entry_json(
+      path.unwrap_or(entry.id.value),
+      entry.id.value,
+      status_of(agents, entry.id),
+      entry.label,
+    ),
+  )
+}
+
+///|
+/// One model-facing tree row.
+fn entry_json(
+  name : String,
+  id : String,
+  status : String,
+  description : String?,
+) -> Json {
+  let fields : Map[String, Json] = Map([])
+  fields["name"] = Json::string(name)
+  fields["id"] = Json::string(id)
+  fields["status"] = Json::string(status)
+  match description {
+    Some(description) => fields["description"] = Json::string(description)
+    None => ()
+  }
+  Json::object(fields)
+}
+
+///|
+/// Report turn activity without exposing whether the child is loaded.
+/// Source: `list-agents.ts:24-26` `statusOf`.
+fn[V] status_of(
+  agents : @agent.AgentRegistry[V],
+  id : @session.SessionId,
+) -> String {
+  match agents.get(id) {
+    Some(live) =>
+      match live.status() {
+        @agent.Running => "running"
+        _ => "inactive"
+      }
+    None => "inactive"
+  }
 }
 
 ///|

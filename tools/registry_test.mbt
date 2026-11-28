@@ -1366,42 +1366,44 @@ test "a refused section registration unwinds the presentation it was part of (pt
   let scope = mint_scope(ctx)
   let key = scope_key(scope)
   let scoped_prompt = prompt_of(scope.ctx())
-  // The scope already answers under the SDK section's name, so the declaration
-  // cannot register its own copy. The composite must leave nothing behind: a
-  // half-applied presentation would announce one surface and execute another.
-  let _ = expect_ok(
-    scoped_prompt.section(
-      @system_prompt.PromptSection::new(
-        @tools.sdk_section_name,
-        scoped_prompt.get_section_order("TOOLS_SDK").unwrap_or(0.0),
-        @system_prompt.PromptText::Static("already here"),
-      ),
-    ),
-  )
+  // Refuse the SECOND section the composite registers, so its first section and
+  // the declared mode must both unwind. A duplicate name no longer refuses a
+  // section (the latest same-name registration supersedes it), so the rollback
+  // is driven by the change notification instead.
+  let registrations : Ref[Int] = { val: 0, }
+  let _ = scoped_prompt.on_change(fn() {
+    registrations.val = registrations.val + 1
+    if registrations.val >= 2 {
+      Err("section registration refused")
+    } else {
+      Ok(())
+    }
+  })
   let message = expect_err(
     tools_of(scope.ctx()).present_as(@tools.ToolPresentationMode::Ptc),
   )
-  assert_true(message.contains("already registered in this scope"))
+  assert_true(message.contains("section registration refused"))
   assert_eq(
     tools_of(scope.ctx()).mode_for(scope=key),
     @tools.ToolPresentationMode::Native,
   )
   let assembly = assembly_of(ctx, scope=key)
   assert_eq(tool_names(assembly), ["echo"])
-  assert_eq(section_text(assembly, @tools.sdk_section_name), "already here")
+  assert_eq(section_text(assembly, @tools.sdk_section_name), "")
+  assert_eq(section_text(assembly, @tools.ptc_only_section_name), "")
 }
 
 ///|
-test "a renderer for a language the run_code flavor table does not know rejects the assembly (ptc.spec.ts:384)" {
+test "a renderer for a language the executor cannot present rejects the assembly (ptc.spec.ts:384)" {
   let (ctx, runtime) = mount(config={
     ..@tools.ToolConfig::new(),
     mode: @tools.ToolPresentationMode::Ptc,
   })
   // The renderer table is open by design — this stage ships no renderers, so a
-  // deployment supplies them — while `run_code`'s flavor table is pinned to
-  // `PtcSdkLanguage`. A language on the first table but not the second is
-  // therefore reachable, and it is the one state where the reserved transport
-  // cannot be built at all.
+  // deployment supplies them — while `requireRuntimeLanguage` admits only
+  // TypeScript. A language on the first table but not the second is therefore
+  // reachable, and it is the one state where the reserved transport cannot be
+  // built at all.
   @tools.register_sdk_renderer("ruby", stub_sdk_renderer)
   runtime.mount_ptc_runtime(Some(runtime_seam("ruby")))
 
@@ -1412,18 +1414,12 @@ test "a renderer for a language the run_code flavor table does not know rejects 
   assert_true(
     result.failure
     .unwrap_or("")
-    .contains(
-      "no run_code schema flavor registered for runtime language \"ruby\"",
-    ),
+    .contains("unsupported PTC runtime language \"ruby\""),
   )
   // The assembly REJECTS. Without the view's failure being reported, `ptc` mode
   // would assemble a prompt whose schema list is empty while `tools:ptc-only`
   // still stated the run_code-only rule — a self-contradicting prompt that no
   // tool can satisfy, reported as success.
   let message = expect_err(prompt_of(ctx).assemble())
-  assert_true(
-    message.contains(
-      "no run_code schema flavor registered for runtime language \"ruby\"",
-    ),
-  )
+  assert_true(message.contains("unsupported PTC runtime language \"ruby\""))
 }

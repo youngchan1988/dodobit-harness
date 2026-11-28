@@ -58,6 +58,8 @@ pub fn set_approval_policy(@session.Session, ApprovalPolicy) -> Unit raise Appro
 
 pub fn set_sandbox_mode(@session.Session, SandboxMode) -> Unit raise @session.SessionError
 
+pub let skipped_answer_guidance : String
+
 pub let user_questions_service_name : String
 
 // Errors
@@ -73,7 +75,9 @@ pub(all) suberror PermissionError {
   NoDefaultMatch
   UnknownPreset(String)
   Session(String)
+  BadRequest(String)
 }
+pub fn PermissionError::code(Self) -> String?
 pub fn PermissionError::message(Self) -> String
 pub impl Show for PermissionError
 
@@ -81,9 +85,11 @@ pub(all) suberror UserQuestionError {
   EmptyQuestions
   BadIntent(String)
   NoProvider
+  ProviderError(String)
   BadAnswer(String)
   ReplyQueued
   CallerNotLive
+  DelegatedCaller
 }
 pub fn UserQuestionError::code(Self) -> String
 pub fn UserQuestionError::message(Self) -> String
@@ -181,13 +187,20 @@ pub struct PermissionPresetService[V] {
 pub fn[V] PermissionPresetService::catalog(Self[V]) -> PermissionCatalog
 pub fn[V] PermissionPresetService::current(Self[V], @session.Session) -> String
 pub fn[V] PermissionPresetService::names(Self[V]) -> Array[String]
-pub fn[V] PermissionPresetService::new(@cordis.Context[V], projections~ : @session_projection.SessionProjectionRegistry[V], PermissionConfig) -> Result[Self[V], PermissionError]
+pub fn[V] PermissionPresetService::new(@cordis.Context[V], projections~ : @session_projection.SessionProjectionRegistry[V], sessions~ : @session.SessionStore, PermissionConfig) -> Result[Self[V], PermissionError]
 pub fn[V] PermissionPresetService::option_of(Self[V], String) -> PresetOption
 pub fn[V] PermissionPresetService::pin_initial_permission(Self[V], @session.Session) -> Unit raise PermissionError
 pub fn[V] PermissionPresetService::register_auto(Self[V], () -> Bool) -> Unit
 pub fn[V] PermissionPresetService::register_service(Self[V], (Self[V]) -> V) -> Result[() -> Unit, @cordis.RegistryError]
 pub fn[V] PermissionPresetService::resolve(Self[V], String) -> Result[PresetSpec, PermissionError]
 pub fn[V] PermissionPresetService::set(Self[V], @session.Session, String) -> Unit raise PermissionError
+pub fn[V] PermissionPresetService::set_preset(Self[V], PermissionPresetSetRequest) -> Result[String, PermissionError]
+pub fn[V] PermissionPresetService::set_preset_with_approval(Self[V], PermissionPresetSetRequest, (@session.Session, ApprovalPolicy) -> Unit raise PermissionError) -> Result[String, PermissionError]
+
+pub(all) struct PermissionPresetSetRequest {
+  session_id : @util.Branded[@session.SessionIdTag]
+  preset : String
+}
 
 pub(all) struct PresetOption {
   value : String

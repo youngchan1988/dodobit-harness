@@ -23,6 +23,15 @@
 //   `create_tool_result_message` (upstream's first-class `ToolResultMessage`
 //   role); tool-result content is the message's own `content`, no wrapper
 //   block — upstream's `ToolResultBlock` is gone from `types.mbt`.
+//
+// Deviations introduced by the 0.2.3-alpha.2 sync, all deliberate:
+// - Upstream's `SystemPromptSectionState` intersection type (shared `name`/
+//   `noticeIndex` joined with an `active`/`retired` branch) becomes a struct
+//   carrying a closed `SystemPromptSectionKind`; the union keeps the
+//   `contentIndex`-only-when-active rule in the value instead of the wire.
+// - Upstream's `complete?: true` / `reset?: true` are `Bool` fields set only
+//   by the producer, the same `true`-only idiom as `ToolSchema.defer_loading`.
+// - `extractTextContent`'s options object becomes optional arguments.
 
 ///|
 /// The provider-neutral conversation role of one message. Closes upstream's
@@ -79,6 +88,100 @@ pub(all) enum ContextForm {
 } derive(Eq, Debug)
 
 ///|
+/// The `active`/`retired` branch of one system-prompt section record.
+///
+/// `Active` carries the source's ascending prompt order (code-unit name order
+/// breaking ties) and the index of its actual text block in the containing
+/// message's content, including empty text. `Retired` carries no canonical
+/// instruction text, so it has no content index.
+/// Source: `message.ts` `SystemPromptSectionState`'s `state` branch.
+pub(all) enum SystemPromptSectionKind {
+  Active(Int, Int)
+  Retired
+} derive(Eq, Debug)
+
+///|
+/// Keep the derived comparisons off the type's public method surface.
+pub extend SystemPromptSectionKind with Eq::{not_equal, equal}
+
+///|
+pub extend SystemPromptSectionKind with @debug.Debug::{to_repr}
+
+///|
+/// One source's effective instructions and associated notices within a
+/// system message.
+/// Source: `message.ts` `SystemPromptSectionState`.
+pub(all) struct SystemPromptSectionState {
+  /// Stable registration name.
+  name : String
+  /// Whether this record supplies instructions or retires the source.
+  state : SystemPromptSectionKind
+  /// Indexes of source-associated replacement or retirement notices, disjoint
+  /// from all other attributed blocks.
+  notice_index : Array[Int]?
+} derive(Eq, Debug)
+
+///|
+/// Keep the derived comparisons off the type's public method surface.
+pub extend SystemPromptSectionState with Eq::{not_equal, equal}
+
+///|
+pub extend SystemPromptSectionState with @debug.Debug::{to_repr}
+
+///|
+/// One active section record: its name, prompt order, canonical text index,
+/// and optional associated notice indexes.
+pub fn active_section(
+  name~ : String,
+  order~ : Int,
+  content_index~ : Int,
+  notice_index? : Array[Int]? = None,
+) -> SystemPromptSectionState {
+  { name, state: Active(order, content_index), notice_index, }
+}
+
+///|
+/// One retirement record: the source name and optional notice indexes.
+pub fn retired_section(
+  name~ : String,
+  notice_index? : Array[Int]? = None,
+) -> SystemPromptSectionState {
+  { name, state: Retired, notice_index, }
+}
+
+///|
+/// Metadata of a `system-prompt`-sourced system-role message.
+///
+/// `complete` marks exclusive guidance from this message onward; `reset` marks
+/// an original admission that supersedes every previously admitted source.
+/// `sections` maps each source to its instruction and notice blocks; it is
+/// absent on legacy whole-prompt messages, which carry no attribution.
+/// Source: `message.ts` `SystemPromptMessageSource`.
+pub(all) struct SystemPromptSource {
+  complete : Bool
+  reset : Bool
+  sections : Array[SystemPromptSectionState]?
+} derive(Eq, Debug)
+
+///|
+/// Keep the derived comparisons off the type's public method surface.
+pub extend SystemPromptSource with Eq::{not_equal, equal}
+
+///|
+pub extend SystemPromptSource with @debug.Debug::{to_repr}
+
+///|
+/// Build one system-prompt source record; omitted flags are the TS fields
+/// being absent, and `sections` absent stays `None`.
+pub fn system_prompt_source(
+  complete? : Bool = false,
+  reset? : Bool = false,
+  sections? : Array[SystemPromptSectionState]? = None,
+) -> SystemPromptSource {
+  { complete, reset, sections, }
+}
+
+///|
 /// Where a message (or injected content) came from. TS keeps this
 /// merge-extensible via `MessageSourceMap` (each producer declares its own
 /// kind in its own module; there is no shared catch-all `plugin` kind
@@ -97,8 +200,9 @@ pub(all) enum MessageSource {
   Model(String, String, String?)
   /// The `ToolCallId` whose result this tool-role message answers.
   Tool(ToolCallId)
-  /// A system-role message produced by the system-prompt producer.
-  SystemPrompt
+  /// A system-role message produced by the system-prompt producer, carrying
+  /// its admission flags and per-source section attribution.
+  SystemPrompt(SystemPromptSource)
 } derive(Eq, Debug)
 
 ///|
@@ -255,7 +359,80 @@ pub fn create_assistant_message(
 /// shared `plugin` source kind; the source is `SystemPrompt`).
 pub fn create_system_message(id~ : MessageId, text~ : String) -> Message {
   let content = if text.length() == 0 { [] } else { [Text({ text, })] }
-  create_message(id~, role=System, content~, source=SystemPrompt)
+  create_message(
+    id~,
+    role=System,
+    content~,
+    source=SystemPrompt(system_prompt_source()),
+  )
+}
+
+///|
+/// Whether one UTF-16 code unit is JavaScript's `String.prototype.trim`
+/// whitespace: the WhiteSpace and LineTerminator productions of ES2015+
+/// (ASCII controls and space, NBSP, Ogham space, the U+2000..U+200A run,
+/// U+202F, U+205F, U+3000, U+FEFF, and the line/paragraph separators).
+/// Every member is a BMP code point, so a code-unit scan trims exactly the
+/// same text as the code-point scan `.trim()` performs.
+fn is_js_whitespace_unit(unit : UInt16) -> Bool {
+  match unit {
+    0x09 | 0x0A | 0x0B | 0x0C | 0x0D | 0x20 | 0x00A0 | 0x1680 => true
+    0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000 | 0xFEFF => true
+    other => other >= 0x2000 && other <= 0x200A
+  }
+}
+
+///|
+/// Trim every JavaScript `String.prototype.trim` whitespace code unit from
+/// both ends.
+///
+/// MoonBit's `String::trim` defaults to ASCII whitespace only, so upstream's
+/// `.trim()` (which also removes NBSP, the U+2000..U+200A run, U+3000, and
+/// the separators) needs this explicit scan; the sync's trim cases cover it.
+fn js_trim(text : String) -> String {
+  let length = text.length()
+  let mut start = 0
+  while start < length {
+    match text.get(start) {
+      Some(unit) => if is_js_whitespace_unit(unit) { start += 1 } else { break }
+      None => break
+    }
+  }
+  let mut end = length
+  while end > start {
+    match text.get(end - 1) {
+      Some(unit) => if is_js_whitespace_unit(unit) { end -= 1 } else { break }
+      None => break
+    }
+  }
+  text[start:end].to_owned()
+}
+
+///|
+/// Extract and join only text blocks in content order, preserving their
+/// whitespace unless `trim` is set. Non-text blocks contribute neither text
+/// nor separators; content is not modified.
+/// Source: `message.ts` `extractTextContent` (added by the 0.2.3-alpha.2
+/// sync; the consumers that now share it live in later stages).
+pub fn extract_text_content(
+  content : Array[ContentBlock],
+  separator? : String = "",
+  trim? : Bool = false,
+) -> String {
+  let texts : Array[String] = []
+  for block in content {
+    match block {
+      Text(text) => {
+        let value = if trim { js_trim(text.text) } else { text.text }
+        // A trimmed block left empty adds no separator upstream either.
+        if value.length() > 0 || !trim {
+          texts.push(value)
+        }
+      }
+      _ => ()
+    }
+  }
+  texts.join(separator)
 }
 
 ///|

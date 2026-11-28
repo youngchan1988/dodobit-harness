@@ -12,11 +12,19 @@ import {
 }
 
 // Values
+pub const APPROVAL_ERROR_NAME : String = "ApprovalError"
+
 pub const ESCALATION_GUIDANCE : String = " A sandbox escalation approves this complete program for one execution only. Nested tools retain their own policies and approvals. Request wider access only after evidence of a denial. Earlier effects may already have completed: inspect them before explicitly retrying. Programs are never replayed automatically."
 
 pub const RUN_CODE_DESCRIPTION_PARAM_DESCRIPTION : String = "Clear, concise description of what this program does in active voice, 5-10 words (shown in the UI). Examples: \"Count TODO markers across packages\"; \"Read failing test and its fixture\"; \"Rename config key in every cordis.yml\"."
 
 pub const RUN_CODE_NAME : String = "run_code"
+
+pub const TOOL_CONTEXT_UNAVAILABLE : String = "TOOL_CONTEXT_UNAVAILABLE"
+
+pub const TYPESCRIPT_OUTPUT_INSTRUCTION : String = "Show selected text and images with inspect(...values)."
+
+pub fn approval_denial(String, ApprovalErrorCode) -> PreToolDecision
 
 pub fn approval_request(agent~ : @scope.ScopeKey, tool_name~ : String, call_id~ : @util.Branded[@llm.ToolCallIdTag], reason? : String, display_reason? : LocalizedText) -> ApprovalRequest
 
@@ -30,7 +38,7 @@ pub fn assert_supported_json_schema(Json) -> Unit raise JsonSchemaError
 
 pub let change_event : String
 
-pub fn code_run_failed_error(String) -> CodeRunFailedError
+pub fn code_run_failed_error(String, code? : CodeRunErrorCode) -> CodeRunFailedError
 
 pub fn control_parameters(PtcRuntimeSeam?) -> Map[String, Json]
 
@@ -49,8 +57,6 @@ pub let execute_event : String
 pub fn file_diff(String, String?, String) -> FileDiff
 
 pub fn file_location(String, line? : Int) -> FileLocation
-
-pub fn flavor_of(PtcSdkLanguage) -> RunCodeFlavor
 
 pub fn generic_call_view(String, kind? : ToolCallKind, raw_input? : Json, content? : Array[@llm.ContentBlock], locations? : Array[FileLocation]) -> GenericCallView
 
@@ -72,7 +78,7 @@ pub fn post_decision_accept_content(Array[@llm.ContentBlock], additional_context
 
 pub fn post_decision_accept_value(Json, additional_contexts? : Array[@llm.Message]) -> PostToolDecision
 
-pub fn post_decision_block(Array[@llm.ContentBlock], additional_contexts? : Array[@llm.Message]) -> PostToolDecision
+pub fn post_decision_block(Array[@llm.ContentBlock], info? : ToolErrorInfo, additional_contexts? : Array[@llm.Message]) -> PostToolDecision
 
 pub let post_execute_event : String
 
@@ -96,15 +102,13 @@ pub let ptc_only_section_name : String
 
 pub fn ptc_runtime_seam(language~ : String, program_format? : PtcProgramFormat, execution_instructions? : String, timeout? : PtcTimeoutBudget, sandbox_mode? : String) -> PtcRuntimeSeam
 
-pub fn python_flavor() -> RunCodeFlavor
-
 pub fn read_file_line(Int, String) -> ReadFileLine
 
 pub fn read_result_view(title? : String, path~ : String, offset~ : Int, lines~ : Array[ReadFileLine], total_lines~ : Int, lang? : String, content? : Array[@llm.ContentBlock]) -> ReadResultView
 
 pub fn register_sdk_renderer(String, (Array[ToolSdkSchema], PtcProgramFormat) -> String) -> Unit
 
-pub fn render_value(Json) -> String
+pub fn require_runtime_language(PtcRuntimeSeam) -> PtcRuntimeSeam raise
 
 pub fn resolve_flavor(() -> PtcRuntimeSeam?) -> RunCodeFlavor raise
 
@@ -116,9 +120,7 @@ pub fn run_code_controls() -> Map[String, Json]
 
 pub fn run_code_description(() -> PtcRuntimeSeam?) -> String raise
 
-pub fn run_code_flavor(String, program_description? : String, output_instruction? : String, code_description? : String) -> RunCodeFlavor
-
-pub fn run_code_flavors() -> Map[String, RunCodeFlavor]
+pub fn run_code_flavor(String, String, program_description? : String, code_description? : String) -> RunCodeFlavor
 
 pub fn run_code_output(() -> PtcRuntimeSeam?) -> ToolOutputDefinition raise
 
@@ -150,6 +152,8 @@ pub fn tool_activation_error(String, String) -> ToolActivationError
 
 pub fn tool_args_error(Array[String]) -> ToolArgsError
 
+pub fn tool_context_unavailable_error(String) -> ToolContextUnavailableError
+
 pub fn tool_error_info(name~ : String, code~ : String, reason? : String) -> ToolErrorInfo
 
 pub fn tool_execution_failure(error~ : ToolFailure, content~ : Array[@llm.ContentBlock], meta? : Json, additional_contexts? : Array[@llm.Message]) -> ToolExecutionResult
@@ -161,6 +165,8 @@ pub fn tool_execution_success(value~ : Json, content~ : Array[@llm.ContentBlock]
 pub fn tool_execution_token(String) -> @util.Branded[ToolExecutionTokenTag]
 
 pub fn tool_failure(message~ : String, info? : ToolErrorInfo) -> ToolFailure
+
+pub fn tool_guard_denial(String, info? : ToolErrorInfo) -> ToolGuardDenial
 
 pub fn tool_not_found_error(String, reachable_from? : String) -> ToolNotFoundError
 
@@ -190,7 +196,7 @@ pub fn web_source(String, title? : String, snippet? : String, published_at? : St
 
 // Errors
 pub(all) suberror CodeRunFailedError {
-  CodeRunFailedError(String)
+  CodeRunFailedError(String, CodeRunErrorCode)
 }
 pub fn CodeRunFailedError::code(Self) -> String
 pub fn CodeRunFailedError::message(Self) -> String
@@ -223,6 +229,13 @@ pub fn ToolArgsError::code(Self) -> String
 pub fn ToolArgsError::message(Self) -> String
 pub fn ToolArgsError::violations(Self) -> Array[String]
 
+pub(all) suberror ToolContextUnavailableError {
+  ToolContextUnavailableError(String)
+}
+pub fn ToolContextUnavailableError::code(Self) -> String
+pub fn ToolContextUnavailableError::message(Self) -> String
+pub fn ToolContextUnavailableError::name(Self) -> String
+
 pub(all) suberror ToolNotFoundError {
   ToolNotFoundError(String, String?)
 }
@@ -239,6 +252,13 @@ pub fn ToolOutputError::name(Self) -> String
 pub fn ToolOutputError::violations(Self) -> Array[String]
 
 // Types and methods
+pub(all) enum ApprovalErrorCode {
+  Rejected
+  Cancelled
+  Unavailable
+}
+pub fn ApprovalErrorCode::code(Self) -> String
+
 pub(all) enum ApprovalOutcome {
   AllowedOnce
   Rejected
@@ -257,6 +277,12 @@ pub(all) struct ApprovalRequest {
 pub(all) struct ApprovalService {
   request : (ApprovalRequest) -> ApprovalOutcome raise
 }
+
+pub(all) enum CodeRunErrorCode {
+  RunFailed
+  RunUnavailable
+}
+pub fn CodeRunErrorCode::code(Self) -> String
 
 pub(all) struct ContentToolFixtureOptions {
   name : String
@@ -342,7 +368,7 @@ pub(all) struct LocalizedText {
 
 pub(all) enum PostToolDecision {
   Accept(Array[@llm.ContentBlock]?, Json?, Array[@llm.Message]?)
-  Block(Array[@llm.ContentBlock], Array[@llm.Message]?)
+  Block(Array[@llm.ContentBlock], ToolErrorInfo?, Array[@llm.Message]?)
 } derive(Eq, @debug.Debug)
 
 pub(all) enum PreToolDecision {
@@ -352,7 +378,7 @@ pub(all) enum PreToolDecision {
 } derive(Eq, @debug.Debug)
 
 pub(all) struct PtcCall {
-  mode : String
+  mode : String?
   mut aborted : Bool
   mut abort_reason : String?
 } derive(@debug.Debug)
@@ -366,7 +392,7 @@ pub struct PtcCalls {
 pub fn PtcCalls::dispose(Self) -> Unit
 pub fn PtcCalls::is_disposed(Self) -> Bool
 pub fn PtcCalls::new() -> Self
-pub fn[T] PtcCalls::run(Self, String, () -> String, (PtcCall) -> T raise) -> T raise
+pub fn[T] PtcCalls::run(Self, String, () -> String?, (PtcCall) -> T raise) -> T raise
 pub fn PtcCalls::sandbox_mode_changed(Self, String, String) -> Unit
 
 pub(all) struct PtcDispatchEventData {
@@ -403,6 +429,8 @@ pub(all) struct PtcDispatchStartEventData {
 pub(all) enum PtcProgramFormat {
   FunctionBody
   Repl
+  Script
+  ScopedRepl
 } derive(Eq, @debug.Debug)
 pub fn PtcProgramFormat::name(Self) -> String
 
@@ -413,12 +441,6 @@ pub(all) struct PtcRuntimeSeam {
   timeout : PtcTimeoutBudget?
   sandbox_mode : String?
 } derive(Eq, @debug.Debug)
-
-pub(all) enum PtcSdkLanguage {
-  TypeScript
-  Python
-} derive(Eq, @debug.Debug)
-pub fn PtcSdkLanguage::name(Self) -> String
 
 pub(all) struct PtcTimeoutBudget {
   default_ms : Int
@@ -630,6 +652,11 @@ pub(all) struct ToolFailure {
   info : ToolErrorInfo?
 } derive(Eq, @debug.Debug)
 
+pub(all) struct ToolGuardDenial {
+  reason : String
+  info : ToolErrorInfo?
+} derive(Eq, @debug.Debug)
+
 pub struct ToolLayer {
   // private fields
 }
@@ -700,7 +727,7 @@ pub fn[V] ToolRuntime::execute(Self[V], ToolExecutionInput, tool_set? : Resolved
 pub fn[V] ToolRuntime::execution_mode(Self[V], ToolExecutionInput, tool_set? : ResolvedToolSet) -> ToolExecutionMode
 pub fn[V] ToolRuntime::from_context(@cordis.Context[V], (V) -> Self[V]?) -> Self[V]?
 pub fn[V] ToolRuntime::get(Self[V], String, scope? : @scope.ScopeKey, tool_set? : ResolvedToolSet) -> ToolDefinition?
-pub fn[V] ToolRuntime::guard_reason(Self[V], ToolExecution) -> String?
+pub fn[V] ToolRuntime::guard_reason(Self[V], ToolExecution) -> ToolGuardDenial?
 pub fn[V] ToolRuntime::install_ptc_dispatch(Self[V], PtcDispatchSeam) -> Unit
 pub fn[V] ToolRuntime::mint_token(Self[V]) -> @util.Branded[ToolExecutionTokenTag]
 pub fn[V] ToolRuntime::mode_for(Self[V], scope? : @scope.ScopeKey) -> ToolPresentationMode
@@ -710,7 +737,7 @@ pub fn[V] ToolRuntime::on_change(Self[V], () -> Result[Unit, String]) -> () -> U
 pub fn[V] ToolRuntime::present_as(Self[V], ToolPresentationMode) -> Result[() -> Unit, String]
 pub fn[V] ToolRuntime::register(Self[V], ToolDefinition, options? : ToolRegistrationOptions) -> Result[() -> Unit, String]
 pub fn[V] ToolRuntime::register_execute(Self[V], (ToolRunContext, () -> ToolExecutionResult raise) -> ToolExecutionResult raise, prepend? : Bool, global? : Bool) -> () -> Bool
-pub fn[V] ToolRuntime::register_guard(Self[V], (ToolExecution) -> String?) -> Result[() -> Unit, String]
+pub fn[V] ToolRuntime::register_guard(Self[V], (ToolExecution) -> ToolGuardDenial?) -> Result[() -> Unit, String]
 pub fn[V] ToolRuntime::register_post_execute(Self[V], ((ToolExecution, ToolExecutionResult), () -> PostToolDecision raise) -> PostToolDecision raise, prepend? : Bool, global? : Bool) -> () -> Bool
 pub fn[V] ToolRuntime::register_pre_execute(Self[V], (ToolExecution, () -> PreToolDecision raise) -> PreToolDecision raise, prepend? : Bool, global? : Bool) -> () -> Bool
 pub fn[V] ToolRuntime::register_result(Self[V], (ToolExecution, ToolExecutionResult) -> Unit raise, prepend? : Bool, global? : Bool) -> () -> Bool
@@ -783,6 +810,6 @@ pub type ToolActivationCondition = (ToolActivationContext) -> Bool raise
 
 pub type ToolExecutionToken = @util.Branded[ToolExecutionTokenTag]
 
-pub type ToolGuard = (ToolExecution) -> String?
+pub type ToolGuard = (ToolExecution) -> ToolGuardDenial?
 
 // Traits

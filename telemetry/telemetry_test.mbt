@@ -400,7 +400,7 @@ test "the agent-error relay lands one ops record" {
     session~,
     ctx=@cordis.Context::new(),
   )
-  let _detach = fixture.agents.enter(agent, None) catch {
+  let _detach = fixture.agents.enter(agent) catch {
     error => abort("enter rejected: " + error.message())
   }
   fixture.agents.announce(agent, @agent.Startup) catch {

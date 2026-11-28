@@ -30,7 +30,9 @@ fn subagent_spawn(
   // Depth guard: a child (delegation_depth >= 1) may not spawn.
   match parent.session().header.delegation_depth {
     Some(depth) if depth >= 1 =>
-      fail("subagent depth limit reached: run the task yourself instead of delegating again")
+      fail(
+        "subagent depth limit reached: run the task yourself instead of delegating again",
+      )
     _ => ()
   }
   let number = state.next_number
@@ -50,18 +52,22 @@ fn subagent_spawn(
     delegation_depth: Some(1),
     agent_preset: None,
   }
-  let child = state.agent_loop.create(@session.session_id(child_id), options~, meta~)
+  let child = state.agent_loop.create(
+    @session.session_id(child_id),
+    options~,
+    meta~,
+  )
   state.metas[child_id] = Json::object({
     "id": Json::string(child_id),
     "cwd": Json::string(""),
-    "createdAt": Json::number(host_now_ms().to_double()),
+    "createdAt": Json::number((state.io.now_ms)().to_double()),
     "parentSession": Json::string(parent_id),
     "origin": Json::string("subagent"),
   })
   state.order.push(child_id)
   let message = @llm.create_user_message(
     id=@llm.message_id(host_next_message_id()),
-    content=[@llm.Text({ text: prompt })],
+    content=[@llm.Text({ text: prompt, })],
     source=@llm.User,
   )
   state.agents.with_initiator(child, fn() { (child.driver().followup)(message) })
@@ -74,9 +80,10 @@ fn subagent_spawn(
         @session.AssistantMessage(data) =>
           for block in data.message.content {
             match block {
-              @llm.Text(payload) => if payload.text != "" {
-                parts.push(payload.text)
-              }
+              @llm.Text(payload) =>
+                if payload.text != "" {
+                  parts.push(payload.text)
+                }
               _ => ()
             }
           }

@@ -94,6 +94,20 @@
 // deduplication. The registry-level `state_of` stays because host readers that
 // predate handles still call it.
 //
+// **A released unit stays in the table as a predecessor.** TS keeps the
+// registration with `refs === 0` after the final release, filters it out of
+// every drive, restore, and client read, and serves its last cell through
+// `checkpoint` so a writer that outlives its plugin keeps the state a retained
+// handle advanced. Registering the key again replaces the entry with a fresh
+// unit that refolds the log. The port mirrors that: every table walk skips
+// `refs == 0` except `checkpoint`, whose released arm reads the cached cell and
+// emits no row for a Session that has none.
+//
+// **`onEventChanged` is not ported.** TS's event-level change feed
+// (`index.ts:487`) collects per-key changes during the drive and calls each
+// listener once after it; it exists for the client frame producer, which this
+// branch does not host. The per-key `onChanged` feed is unchanged.
+//
 // **Summary keys are an `Array[String]` cache, not a `ReadonlySet`.** TS
 // derives a `Set` and hands it to the key-taking read faces as-is
 // (`ProjectionKeySelection`, `index.ts:138-156`, `:503-520`). The port's key
@@ -115,7 +129,9 @@
 priv struct Registration {
   def : ProjectionDefinition
   cells : Map[@session.SessionId, UnitCell]
-  /// Live registrants sharing this unit; the last one out removes the key.
+  /// Live registrants sharing this unit. `0` marks a released predecessor: only
+  /// `checkpoint` reads its cells through the registry, while a retained handle
+  /// read can still advance them.
   mut refs : Int
 }
 
@@ -201,6 +217,9 @@ fn on_session_created(
     return
   }
   for _, registration in state.registrations {
+    if registration.refs == 0 {
+      continue
+    }
     if registration.cells.contains(session.id()) {
       continue
     }
@@ -229,6 +248,9 @@ fn drive(
   event : @session.SessionEvent,
 ) -> Unit raise ProjectionError {
   for _, registration in state.registrations {
+    if registration.refs == 0 {
+      continue
+    }
     let def = registration.def
     let existing = registration.cells.get(session.id())
     if existing is Some(cell) &&
@@ -384,6 +406,9 @@ fn materialize_cells(
   session : @session.Session,
 ) -> Unit raise ProjectionError {
   for _, registration in state.registrations {
+    if registration.refs == 0 {
+      continue
+    }
     let _ = cell_for(registration, session)
   }
 }
@@ -539,8 +564,10 @@ pub fn[V] SessionProjectionRegistry::from_context(
 /// The handle holds the `Registration` it acquired, not the key: after the
 /// registration leaves the live table (by `dispose` or by the owner fiber
 /// unloading) the handle still folds its ORIGINAL unit over new events on
-/// demand. A later registration of the same key — even at a new stateVersion —
-/// builds its own registration and does not affect this reader.
+/// demand. After the final release a read also advances the released cell that
+/// `checkpoint(session)` serves, until the key registers again. A later
+/// registration of the same key — even at a new stateVersion — builds its own
+/// registration and does not affect this reader.
 /// Source: `index.ts:47-61` `ProjectionHandle`.
 pub struct ProjectionHandle {
   priv registration : Registration
@@ -561,11 +588,25 @@ pub fn ProjectionHandle::state_of(
 }
 
 ///|
-/// Release this registration from drives, snapshots, and checkpoints without
-/// invalidating the reader. Releases one reference; the unit leaves the live
-/// table when the last reference is released. Calling it again — or after the
-/// owner fiber unloaded — is a no-op, because it runs the same idempotent
-/// effect disposer the owner runs.
+/// Bind a reader to one exact Session without reading state or preparing it.
+/// The reader retains this unit after unregistration and owns no disposal, so
+/// a writer that outlives its domain registration keeps reading — and
+/// advancing — the cell `checkpoint(session)` serves.
+/// Source: `index.ts:307` `handle.readerFor`.
+pub fn ProjectionHandle::reader_for(
+  self : ProjectionHandle,
+  session : @session.Session,
+) -> () -> Json raise ProjectionError {
+  () => self.state_of(session)
+}
+
+///|
+/// Release this registration from drives, restores, snapshots, and checkpoint
+/// READS without invalidating the reader. Releases one reference; the final
+/// release leaves the key as a released predecessor whose last cells
+/// `checkpoint` still serves. Calling it again — or after the owner fiber
+/// unloaded — is a no-op, because it runs the same idempotent effect disposer
+/// the owner runs.
 /// Source: `index.ts:292-295` — `handle.dispose` awaiting the effect disposer.
 pub fn ProjectionHandle::dispose(self : ProjectionHandle) -> Unit {
   (self.dispose)()
@@ -587,9 +628,11 @@ fn wire_summary_text(wire : ProjectionWire?) -> String {
 /// Source: `index.ts:280-345` `register` / `acquire`. The registration is an
 /// effect on the calling context's owner: disposing the owner, or calling the
 /// returned handle's `dispose`, releases one reference; the final release
-/// removes the key — and the unit's cached cells — from subsequent drives,
-/// snapshots, and checkpoints. A retained handle keeps reading through its
-/// original unit afterwards (see `ProjectionHandle`).
+/// removes the key from drives, restores, and client snapshots, while
+/// `checkpoint` keeps each Session's last cell of it until the key registers
+/// again and the new unit refolds the log. A retained handle keeps reading
+/// through — and advancing — its original unit afterwards (see
+/// `ProjectionHandle`).
 ///
 /// The three rejections run before the effect is installed; see the file
 /// header. A rejected registration installs nothing and returns no handle.
@@ -602,26 +645,15 @@ pub fn[V] SessionProjectionRegistry::register(
       "session projection \{quoted(definition.key)} stateVersion must be a non-negative integer, got \{definition.state_version}",
     )
   }
-  match self.state.registrations.get(definition.key) {
-    Some(existing) => {
-      if existing.def.state_version != definition.state_version {
-        raise Rejected(
-          "session projection key \{quoted(definition.key)} is already registered at stateVersion \{existing.def.state_version}; refusing to share it with stateVersion \{definition.state_version}",
-        )
-      }
-      if wire_summary_text(existing.def.wire) !=
-        wire_summary_text(definition.wire) {
-        raise Rejected(
-          "session projection key \{quoted(definition.key)} is already registered with summary=\{wire_summary_text(existing.def.wire)}; refusing to share it with summary=\{wire_summary_text(definition.wire)}",
-        )
-      }
-    }
-    None => ()
-  }
   let state = self.state
   let key = definition.key
   // The effect body runs immediately and cannot raise, so the reference is
   // acquired before the effect installs and the disposer captures it directly.
+  // A released predecessor (`refs == 0`) is REPLACED rather than shared: its
+  // cells stay in the table for `checkpoint`, and a retained handle keeps
+  // advancing them, but the new unit starts empty and refolds the log on first
+  // touch. Only a live registrant can conflict on version or summary mark.
+  // Source: `index.ts:406-420`.
   let registration = match state.registrations.get(key) {
     None => {
       let created : Registration = { def: definition, cells: Map([]), refs: 1, }
@@ -630,18 +662,41 @@ pub fn[V] SessionProjectionRegistry::register(
       state.summary_keys = None
       created
     }
-    Some(existing) => {
-      existing.refs = existing.refs + 1
-      existing
-    }
+    Some(existing) =>
+      if existing.refs == 0 {
+        let created : Registration = {
+          def: definition,
+          cells: Map([]),
+          refs: 1,
+        }
+        state.registrations.set(key, created)
+        state.summary_keys = None
+        created
+      } else {
+        if existing.def.state_version != definition.state_version {
+          raise Rejected(
+            "session projection key \{quoted(definition.key)} is already registered at stateVersion \{existing.def.state_version}; refusing to share it with stateVersion \{definition.state_version}",
+          )
+        }
+        if wire_summary_text(existing.def.wire) !=
+          wire_summary_text(definition.wire) {
+          raise Rejected(
+            "session projection key \{quoted(definition.key)} is already registered with summary=\{wire_summary_text(existing.def.wire)}; refusing to share it with summary=\{wire_summary_text(definition.wire)}",
+          )
+        }
+        existing.refs = existing.refs + 1
+        existing
+      }
   }
   let dispose = self.accessor.effect(fn(scope) {
     scope.push(fn() {
       // The captured registration, not a key lookup: a handle that outlives
-      // its registration must release the reference it actually acquired.
+      // its registration must release the reference it actually acquired. The
+      // final release leaves the entry as a released predecessor; only
+      // `checkpoint` still reads its cells, and the next registration of this
+      // key replaces it. Source: `index.ts:421-427`.
       registration.refs = registration.refs - 1
       if registration.refs == 0 {
-        state.registrations.remove(key)
         state.summary_keys = None
       }
     })
@@ -690,10 +745,13 @@ pub fn[V] SessionProjectionRegistry::state_of(
   }
   match self.state.registrations.get(key) {
     None => None
-    Some(registration) => {
-      materialize_cells(self.state, session)
-      Some(cell_for(registration, session).state)
-    }
+    Some(registration) =>
+      if registration.refs == 0 {
+        None
+      } else {
+        materialize_cells(self.state, session)
+        Some(cell_for(registration, session).state)
+      }
   }
 }
 
@@ -709,8 +767,10 @@ pub fn[V] SessionProjectionRegistry::snapshot(
   keys? : Array[String],
 ) -> ProjectionSnapshot raise ProjectionError {
   let values : Map[String, Json] = Map([])
-  materialize_cells(self.state, session)
   for _, registration in self.state.registrations {
+    if registration.refs == 0 {
+      continue
+    }
     if registration.def.wire is None {
       continue
     }
@@ -737,6 +797,9 @@ pub fn[V] SessionProjectionRegistry::cached_snapshot(
   let values : Map[String, Json] = Map([])
   let mut as_of_seq : @session.SessionSeqCursor? = None
   for _, registration in self.state.registrations {
+    if registration.refs == 0 {
+      continue
+    }
     if registration.def.wire is None {
       continue
     }
@@ -779,6 +842,9 @@ pub fn[V] SessionProjectionRegistry::summary_keys(
     None => {
       let keys : Array[String] = []
       for _, registration in self.state.registrations {
+        if registration.refs == 0 {
+          continue
+        }
         match registration.def.wire {
           Some(wire) => if wire.summary { keys.push(registration.def.key) }
           None => ()
@@ -806,7 +872,19 @@ pub fn[V] SessionProjectionRegistry::checkpoint(
 ) -> ProjectionCheckpoint raise ProjectionError {
   let rows : ProjectionCheckpoint = Map([])
   for _, registration in self.state.registrations {
-    let cell = cell_for(registration, session)
+    // A released unit contributes the Session's LAST cell: the registry no
+    // longer advances it, while a retained handle read still advances it
+    // forward, so a writer running after a plugin unloads keeps that unit's
+    // latest state. A Session with no cell of the released unit gets no row.
+    // Source: `index.ts:604-616`.
+    let cell = if registration.refs == 0 {
+      match registration.cells.get(session.id()) {
+        None => continue
+        Some(cell) => cell
+      }
+    } else {
+      cell_for(registration, session)
+    }
     rows[registration.def.key] = ProjectionCheckpointRow::new(
       registration.def.state_version,
       cell.observed_seq,
@@ -837,6 +915,9 @@ pub fn[V] SessionProjectionRegistry::restore_floor(
 ) -> @session.SessionLogOffset? {
   let mut floor : Int? = None
   for _, registration in self.state.registrations {
+    if registration.refs == 0 {
+      continue
+    }
     let need = match checkpoint.get(registration.def.key) {
       Some(row) =>
         if row.ver == registration.def.state_version {
@@ -877,6 +958,9 @@ pub fn[V] SessionProjectionRegistry::view_checkpoint(
 ) -> Map[String, Json] raise ProjectionError {
   let values : Map[String, Json] = Map([])
   for _, registration in self.state.registrations {
+    if registration.refs == 0 {
+      continue
+    }
     let def = registration.def
     let wire = match def.wire {
       None => continue
@@ -936,6 +1020,9 @@ pub fn[V] SessionProjectionRegistry::restore(
   let values : Map[String, Json] = Map([])
   let refreshed : ProjectionCheckpoint = Map([])
   for _, registration in self.state.registrations {
+    if registration.refs == 0 {
+      continue
+    }
     let def = registration.def
     let row = checkpoint.get(def.key)
     let usable = match row {
@@ -1012,6 +1099,9 @@ pub fn[V] SessionProjectionRegistry::hydrate(
   }
   let mut complete = true
   for _, registration in self.state.registrations {
+    if registration.refs == 0 {
+      continue
+    }
     match registration.cells.get(session.id()) {
       None => {
         complete = false
@@ -1027,6 +1117,9 @@ pub fn[V] SessionProjectionRegistry::hydrate(
   if complete {
     let values : Map[String, Json] = Map([])
     for _, registration in self.state.registrations {
+      if registration.refs == 0 {
+        continue
+      }
       if registration.def.wire is None {
         continue
       }
@@ -1046,6 +1139,9 @@ pub fn[V] SessionProjectionRegistry::hydrate(
     session.inherited_event_count,
   )
   for _, registration in self.state.registrations {
+    if registration.refs == 0 {
+      continue
+    }
     let row = match restored.checkpoint.get(registration.def.key) {
       None => continue
       Some(row) => row

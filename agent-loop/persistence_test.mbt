@@ -20,6 +20,11 @@ struct FakePersistence {
   /// Identities `open` must refuse with `SessionAlreadyOwnedError` — the
   /// non-absence backend failure the fallback must NOT swallow (`index.ts:497`).
   owned : Array[String]
+  /// Fork parents `create` was handed, in call order.
+  fork_sources : Array[@agent_loop.ForkParentSource]
+  /// `flush:<id>` / `create` markers, so a case can assert the durability
+  /// barrier ordering the loop owes a sharing backend.
+  order : Array[String]
 }
 
 ///|
@@ -32,6 +37,8 @@ fn FakePersistence::new() -> FakePersistence {
     closed: [],
     absent: [],
     owned: [],
+    fork_sources: [],
+    order: [],
   }
 }
 
@@ -101,12 +108,22 @@ fn FakePersistence::backend(
   self : FakePersistence,
 ) -> @agent_loop.SessionPersistence {
   @agent_loop.SessionPersistence::new(
-    create=fn(header, inherited_event_count) raise {
+    create=fn(header, inherited_event_count, parent_source) raise {
       let id = header.id
       if self.log.contains(id.value) {
         raise @agent_loop.SessionPersistenceError::SessionAlreadyExistsError(id)
       }
-      self.seed(id, header, inherited_event_count, [])
+      self.order.push("create")
+      // A sharing backend stores the supplied history — the child's complete
+      // constructor log — and the loop must not append that prefix again.
+      let stored = match parent_source {
+        Some(source) => {
+          self.fork_sources.push(source)
+          source.events.copy()
+        }
+        None => []
+      }
+      self.seed(id, header, inherited_event_count, stored)
       self.handle(id)
     },
     open=fn(id, _access) raise {
@@ -591,7 +608,7 @@ test "stores setup events exactly once after Session creation completes (resume.
   let setup_refusal : Ref[String?] = { val: None, }
   let handle = harness.agents.create(@agent.CreateAgentOptions::{
     session_id,
-    parent_agent: None,
+    parent_source: None,
     meta: None,
     inherited_event_count: None,
     seed: None,
@@ -777,4 +794,131 @@ test "contains a config-driven resume of a missing session (config-session-id.sp
     ),
   )
   assert_eq(harness.agents.list().length(), 0)
+}
+
+///|
+/// The creation metadata a seeded fork carries.
+fn fork_meta() -> @session.SessionMetaOptions {
+  {
+    cwd: None,
+    parent_session: None,
+    created_at: None,
+    is_seeded: Some(true),
+    origin: None,
+    delegation_depth: None,
+    agent_preset: None,
+  }
+}
+
+///|
+/// Source: `fork-source.spec.ts:20` — "stores a prepared open-prefix seed
+/// without changing its marker or repair order". The loop hands the backend the
+/// parent identity, the cut, and the child's complete constructor log, and
+/// marks that log stored so publication appends only its own suffix.
+test "stores a shared fork parent source at creation without re-appending its prefix (fork-source.spec.ts:20)" {
+  let backend = FakePersistence::new()
+  let harness = loop_harness(persistence=backend.backend())
+  let parent_id = loop_agent_id("fork-parent")
+  let parent = harness.sessions.create(id=parent_id)
+  let _ = parent.append(@session.TurnStart({ turn: 1, }))
+  let _ = parent.append(
+    @session.TurnEnd({ turn: 1, reason: @session.Completed, }),
+  )
+  let seed = parent.snapshot_events()
+  let offset = match @session.session_log_offset(seed.length()) {
+    Ok(value) => value
+    Err(message) => abort(message)
+  }
+  let _ = harness.sessions.on_flush(fn(session) {
+    backend.order.push("flush:" + session.id().value)
+  })
+  let handle = harness.agents.create(@agent.CreateAgentOptions::{
+    session_id: loop_agent_id("fork-child"),
+    parent_source: Some(
+      @agent.ParentSource::new(session_id=parent.id(), end_seq=offset),
+    ),
+    meta: Some(fork_meta()),
+    inherited_event_count: Some(offset),
+    seed: Some(seed),
+    agent_options: Some(mock_options()),
+    setup: None,
+  })
+  let child = handle.agent()
+  // The parent's selected prefix is durable before the backend shares it.
+  assert_eq(backend.order[0], "flush:\{parent_id.value}")
+  assert_eq(backend.order[1], "create")
+  assert_eq(backend.fork_sources.length(), 1)
+  let source = backend.fork_sources[0]
+  assert_eq(source.session_id, parent.id())
+  assert_eq(source.end_seq, offset)
+  let child_events = child.session().snapshot_events()
+  assert_eq(source.events, child_events)
+  // The seed prefix is byte-for-byte the parent's history plus the child-owned
+  // fork markers the constructor appends.
+  assert_eq(admission_prefix_events(source.events, seed.length()), seed)
+  // The stored log starts with exactly the supplied history — no duplicate
+  // prefix from `appendUnstoredSuffix`.
+  let stored = backend.events(handle.agent().id().value)
+  assert_eq(
+    admission_prefix_events(stored, source.events.length()),
+    source.events,
+  )
+  for index, event in stored {
+    assert_eq(event.seq.value, index)
+  }
+  handle.dispose()
+}
+
+///|
+/// A cold parent (never live in this store) was read from storage, so its
+/// prefix is already durable and no flush applies; the backend still receives
+/// the source.
+test "does not flush a cold fork parent before creation (fork-source.spec.ts:138)" {
+  let backend = FakePersistence::new()
+  let harness = loop_harness(persistence=backend.backend())
+  let parent_id = loop_agent_id("cold-parent")
+  // A cold parent: its prefix was read from storage, so it is not live in this
+  // harness's store and the loop has nothing to flush.
+  let cold_store = @session.SessionStore::new()
+  let cold_parent = cold_store.create(id=parent_id)
+  let _ = cold_parent.append(@session.TurnStart({ turn: 1, }))
+  let seed = cold_parent.snapshot_events()
+  let offset = match @session.session_log_offset(seed.length()) {
+    Ok(value) => value
+    Err(message) => abort(message)
+  }
+  let flushes : Array[String] = []
+  let _ = harness.sessions.on_flush(fn(session) {
+    flushes.push(session.id().value)
+  })
+  let handle = harness.agents.create(@agent.CreateAgentOptions::{
+    session_id: loop_agent_id("cold-child"),
+    parent_source: Some(
+      @agent.ParentSource::new(session_id=parent_id, end_seq=offset),
+    ),
+    meta: Some(fork_meta()),
+    inherited_event_count: Some(offset),
+    seed: Some(seed),
+    agent_options: Some(mock_options()),
+    setup: None,
+  })
+  assert_eq(flushes, [])
+  assert_eq(backend.fork_sources.length(), 1)
+  assert_eq(backend.fork_sources[0].session_id.value, parent_id.value)
+  handle.dispose()
+}
+
+///|
+/// The first `count` events of a list.
+fn admission_prefix_events(
+  events : Array[@session.SessionEvent],
+  count : Int,
+) -> Array[@session.SessionEvent] {
+  let prefix : Array[@session.SessionEvent] = []
+  let mut index = 0
+  while index < count && index < events.length() {
+    prefix.push(events[index])
+    index = index + 1
+  }
+  prefix
 }

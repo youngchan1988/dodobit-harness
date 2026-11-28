@@ -1632,6 +1632,7 @@ fn assert_released_v4_relationships_raise(
   known_event_types : Array[String],
 ) -> Unit raise SessionFormatError {
   let ids : Array[String] = []
+  let names : Array[String] = []
   for event in artifact.events {
     if !known_event_types.contains(event.type_) {
       continue
@@ -1654,15 +1655,107 @@ fn assert_released_v4_relationships_raise(
     }
     if event.type_ == "subagent/catalog" &&
       event.seq >= artifact.inherited_event_count {
-      let fact = catalog_fact_raise(event.data, None)
+      let fact = native_catalog_fact_raise(event.data)
       let id = record_string(fact, "childId")
       if ids.contains(id) {
         raise Invalid("duplicate catalog child " + id)
       }
       ids.push(id)
+      // Sibling names are unique by construction, so a log that repeats one
+      // makes name lookup ambiguous. Source: `validation.ts:128`.
+      match fact.get("name") {
+        None => ()
+        Some(_) => {
+          let name = record_string(fact, "name")
+          if names.contains(name) {
+            raise Invalid("duplicate catalog child name " + name)
+          }
+          names.push(name)
+        }
+      }
     }
   }
   assert_v4_lifecycle_relationships_raise(artifact, known_event_types)
+}
+
+///|
+/// Validate an own native V4 catalog payload: a historical version, or version
+/// 3, which adds the child's name and is written only by native V4 creation.
+/// Source: `validation.ts:139` `nativeCatalogFact`.
+fn native_catalog_fact_raise(
+  value : Json,
+) -> Map[String, Json] raise SessionFormatError {
+  let fact = match json_object_or_none(value) {
+    Some(fact) => fact
+    None => return catalog_fact_raise(value, None)
+  }
+  let version = json_number_or_none(fact.get("version").unwrap_or(Json::null()))
+  if version != Some(3.0) {
+    return catalog_fact_raise(value, None)
+  }
+  let child_id_is_string = match fact.get("childId") {
+    Some(String(_)) => true
+    _ => false
+  }
+  let mode = match fact.get("mode") {
+    Some(String(mode)) => mode
+    _ => ""
+  }
+  let mode_is_native = mode == "continuable" || mode == "external"
+  let name_is_valid = match fact.get("name") {
+    Some(String(name)) => is_native_catalog_name(name)
+    _ => false
+  }
+  let label_is_string = match fact.get("label") {
+    None => true
+    Some(String(_)) => true
+    Some(_) => false
+  }
+  let has_string_label = match fact.get("label") {
+    Some(String(_)) => true
+    _ => false
+  }
+  if !child_id_is_string ||
+    !mode_is_native ||
+    !name_is_valid ||
+    (mode == "continuable" && !has_string_label) ||
+    !label_is_string {
+    raise Invalid(
+      "subagent/catalog requires a supported versioned catalog fact",
+    )
+  }
+  let _ = session_format_count(
+    fact.get("childCreatedAt").unwrap_or(Json::null()),
+    "catalog child creation time",
+  )
+  fact
+}
+
+///|
+/// Whether a native catalog child name has the durable grammar
+/// `^[a-z][a-z0-9-]{0,31}$` and is not the reserved creator name `lead`.
+/// Source: `validation.ts:146` the `/^[a-z][a-z0-9-]{0,31}$/u` guard.
+fn is_native_catalog_name(name : String) -> Bool {
+  if name == "lead" {
+    return false
+  }
+  match name.get_char(0) {
+    Some(first) => if first < 'a' || first > 'z' { return false }
+    None => return false
+  }
+  let mut length = 0
+  for char in name.iter() {
+    length = length + 1
+    if length > 32 {
+      return false
+    }
+    if char != '-' &&
+      !(char >= 'a' && char <= 'z') &&
+      !(char >= '0' && char <= '9') {
+      return false
+    }
+  }
+  true
 }
 
 // ---------------------------------------------------------------------------

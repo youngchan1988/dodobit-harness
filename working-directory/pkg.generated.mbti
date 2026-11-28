@@ -15,11 +15,23 @@ pub let change_event : String
 
 pub let context_name : String
 
-pub fn fs_seam(resolve~ : (String, String?) -> Result[FsTarget, String], stat~ : (FsTarget) -> Result[FsInfo?, String], process_path~ : (FsTarget) -> Result[String, String]) -> WorkingDirectoryFs
+pub fn fs_error(FsErrorCode, String) -> FsError
+
+pub fn fs_error_code_of(String) -> FsErrorCode?
+
+pub let fs_error_codes : Array[String]
+
+pub fn fs_error_from_errno(String, String, String, String) -> FsError
+
+pub fn fs_seam(resolve~ : (String, String?) -> Result[FsTarget, FsError], stat~ : (FsTarget) -> Result[FsInfo?, FsError], process_path~ : (FsTarget) -> Result[String, FsError]) -> WorkingDirectoryFs
+
+pub let legacy_change_event : String
 
 pub fn memory_fs(directories? : Array[String], files? : Array[String]) -> WorkingDirectoryFs
 
 pub let projection_key : String
+
+pub let working_directory_error_codes : Array[String]
 
 pub let working_directory_service : String
 
@@ -28,12 +40,14 @@ pub(all) suberror WorkingDirectoryError {
   DefaultNotAbsolute(String)
   EmptyPath
   DirectoryMissing(String)
-  Fs(String)
+  Unavailable(String, String)
+  Fs(FsError)
   Canceled
   AgentInactive
   Projection(String)
   Session(String)
 }
+pub fn WorkingDirectoryError::code(Self) -> String?
 pub fn WorkingDirectoryError::message(Self) -> String
 pub impl Show for WorkingDirectoryError
 
@@ -43,6 +57,32 @@ pub(all) enum FsEntryType {
   Directory
   Other
 } derive(Eq, @debug.Debug)
+
+pub(all) struct FsError {
+  code : FsErrorCode
+  message : String
+}
+pub impl Show for FsError
+
+pub(all) enum FsErrorCode {
+  NotFound
+  NotDirectory
+  NotText
+  NotRegularFile
+  TooLarge
+  PermissionDenied
+  SandboxDenied
+  IoError
+  StaleVersion
+  NotObserved
+  AmbiguousEdit
+  EditNotFound
+  Aborted
+  PatchMismatch
+  SameTarget
+  AlreadyExists
+}
+pub fn FsErrorCode::name(Self) -> String
 
 pub(all) struct FsInfo {
   entry_type : FsEntryType
@@ -57,9 +97,9 @@ pub(all) struct WorkingDirectoryConfig {
 }
 
 pub(all) struct WorkingDirectoryFs {
-  resolve : (String, String?) -> Result[FsTarget, String]
-  stat : (FsTarget) -> Result[FsInfo?, String]
-  process_path : (FsTarget) -> Result[String, String]
+  resolve : (String, String?) -> Result[FsTarget, FsError]
+  stat : (FsTarget) -> Result[FsInfo?, FsError]
+  process_path : (FsTarget) -> Result[String, FsError]
 }
 
 pub struct WorkingDirectoryService[V] {

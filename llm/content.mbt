@@ -19,6 +19,17 @@
 //   `tools` in and out is a plain array (empty means "no declarations")
 //   where upstream uses `undefined` — the sync contract fixes this; see
 //   `types.mbt` `ProjectedToolUpdates`.
+//
+// Deviations introduced by the 0.2.3-alpha.2 sync, all deliberate:
+// - The request-image budget helpers (`base64Length`, `offloadedImagePrefix
+//   Count`, `requiredImageOffload`) moved to `request_images.mbt` with
+//   upstream's split; the package's flat exports keep every public name.
+//   Upstream also moves the retained-occurrence walk into that module as a
+//   generator; the port materializes it as an array there instead.
+// - `projectToolUpdates`' rebase of addition-only history is ported
+//   together with `Map`'s insertion-order contract: the port keeps an
+//   ordered array of available declarations, because a MoonBit hash map
+//   would reorder the rebuilt baseline that later projections depend on.
 
 ///|
 /// Execution-world path model tools can use to read one normalized
@@ -136,21 +147,6 @@ fn request_role(message : RequestMessage) -> Role {
   match message {
     Durable(message) => message.role
     RequestOnlyUser(_) => User
-  }
-}
-
-///|
-/// Visit every image occurrence of typed content in message order.
-/// Source: `content.ts` `visitImageBlocks`.
-fn visit_image_blocks(
-  content : Array[ContentBlock],
-  visit : (ImageBlock) -> Unit,
-) -> Unit {
-  for block in content {
-    match block {
-      Image(image) => visit(image)
-      _ => ()
-    }
   }
 }
 
@@ -330,19 +326,6 @@ pub fn project_images_for_text_model(
 }
 
 ///|
-/// Base64 length of raw image bytes, including padding.
-/// Source: `content.ts` `base64Length`.
-fn base64_length(bytes : Int) -> Int {
-  (bytes + 2) / 3 * 4
-}
-
-///|
-/// Ceiling division for positive operands.
-fn ceil_div(a : Int, b : Int) -> Int {
-  (a + b - 1) / b
-}
-
-///|
 /// Copy the first `index` blocks into a fresh array.
 fn prefix(blocks : Array[ContentBlock], index : Int) -> Array[ContentBlock] {
   let out : Array[ContentBlock] = []
@@ -350,87 +333,6 @@ fn prefix(blocks : Array[ContentBlock], index : Int) -> Array[ContentBlock] {
     out.push(blocks[i])
   }
   out
-}
-
-///|
-/// Number of oldest retained image occurrences one route budget removes, in
-/// whole count and byte quanta, once the budget is exceeded. The result
-/// depends only on the represented lengths, so every route names the count
-/// the same way. Source: `content.ts` `offloadedImagePrefixCount`.
-fn offloaded_image_prefix_count(
-  lengths : Array[Int],
-  budget : LlmImageRequestBudget,
-) -> Int {
-  let mut total = 0
-  for bytes in lengths {
-    total += bytes
-  }
-  let excess_count = match budget.max_images {
-    Some(max) => if max < lengths.length() { lengths.length() - max } else { 0 }
-    None => 0
-  }
-  let excess_bytes = match budget.max_bytes {
-    Some(max) => if max < total { total - max } else { 0 }
-    None => 0
-  }
-  if excess_count == 0 && excess_bytes == 0 {
-    return 0
-  }
-  let count_quantum = budget.count_quantum.unwrap_or(1)
-  let byte_quantum = budget.byte_quantum.unwrap_or(1)
-  let remove_count = if excess_count == 0 {
-    0
-  } else {
-    ceil_div(excess_count, count_quantum) * count_quantum
-  }
-  let remove_bytes = if excess_bytes == 0 {
-    0
-  } else {
-    ceil_div(excess_bytes, byte_quantum) * byte_quantum
-  }
-  let mut count = 0
-  let mut removed_bytes = 0
-  for image_bytes in lengths {
-    let byte_target_met = remove_bytes == 0 ||
-      (if byte_quantum == 1 {
-        removed_bytes >= remove_bytes
-      } else {
-        removed_bytes > remove_bytes
-      })
-    if count >= remove_count && byte_target_met {
-      break
-    }
-    removed_bytes += image_bytes
-    count += 1
-  }
-  count
-}
-
-///|
-/// Number of oldest retained occurrences a route must still offload before a
-/// derived request fits its budget at the exact byte length the route sends;
-/// zero when the request fits. A route fails with `IMAGE_OFFLOAD_REQUIRED`
-/// carrying this count instead of offloading on its own. Source:
-/// `content.ts` `requiredImageOffload`.
-pub fn required_image_offload(
-  messages : Array[RequestMessage],
-  budget : LlmImageRequestBudget,
-  version_bytes : (ImageBlock) -> Int,
-) -> Int {
-  let lengths : Array[Int] = []
-  for message in messages {
-    visit_image_blocks(request_content(message), block => {
-      if !block.offloaded {
-        let bytes = version_bytes(block)
-        let represented = match budget.representation {
-          Base64 => base64_length(bytes)
-          Raw => bytes
-        }
-        lengths.push(represented)
-      }
-    })
-  }
-  offloaded_image_prefix_count(lengths, budget)
 }
 
 ///|
@@ -501,15 +403,9 @@ fn declaration_index(declarations : Array[ToolSchema], name : String) -> Int? {
 ///|
 /// Provider declarations from session-folded history without changing logged
 /// active tools. Later additions activate their definitions at their recorded
-/// position. Removal blocks disable tools without discarding their historical
-/// definitions on in-history routes; addition-only routes must omit inactive
-/// tools because they cannot deactivate through history.
+/// position.
 /// Source: `content.ts` `toolDeclarations`.
-fn tool_declarations(
-  tools : Array[ToolSchema],
-  mode : ToolUpdate,
-  history : ToolHistory,
-) -> Array[ToolSchema] {
+fn tool_declarations(history : ToolHistory) -> Array[ToolSchema] {
   let declarations : Array[ToolSchema] = []
   for tool in history.tools {
     declarations.push(tool)
@@ -522,10 +418,129 @@ fn tool_declarations(
       }
     }
   }
-  match mode {
-    ToolUpdate::InHistory => declarations
-    ToolUpdate::AdditionOnly =>
-      declarations.filter(tool => tools.any(active => active.name == tool.name))
+  declarations
+}
+
+///|
+/// Content of every developer message in the request, paired with its
+/// identity, in message order.
+/// Source: `content.ts` `projectToolUpdates`' `updates` map.
+fn developer_message_contents(
+  messages : Array[RequestMessage],
+) -> Array[(MessageId, Array[ContentBlock])] {
+  let out : Array[(MessageId, Array[ContentBlock])] = []
+  for message in messages {
+    match message {
+      Durable(durable) =>
+        if durable.role is Developer {
+          out.push((durable.id, durable.content))
+        }
+      RequestOnlyUser(_) => ()
+    }
+  }
+  out
+}
+
+///|
+/// The recorded content of the developer message with this identity, or
+/// `None` when the request prefix omits it.
+fn recorded_developer_content(
+  developer_contents : Array[(MessageId, Array[ContentBlock])],
+  id : MessageId,
+) -> Array[ContentBlock]? {
+  for entry in developer_contents {
+    if entry.0 == id {
+      return Some(entry.1)
+    }
+  }
+  None
+}
+
+///|
+/// Replace one available declaration in place, keeping its position, or
+/// append a new one — the insertion order `Map.set` gives upstream.
+fn set_available(available : Array[ToolSchema], tool : ToolSchema) -> Unit {
+  for index, existing in available {
+    if existing.name == tool.name {
+      available[index] = tool
+      return
+    }
+  }
+  available.push(tool)
+}
+
+///|
+/// Drop one available declaration, when present, preserving the order of the
+/// others.
+fn remove_available(available : Array[ToolSchema], name : String) -> Unit {
+  for index, existing in available {
+    if existing.name == name {
+      let last = available.length() - 1
+      for i in index..<last {
+        available[i] = available[i + 1]
+      }
+      let _ = available.pop()
+      return
+    }
+  }
+}
+
+///|
+/// Rebuild declarations on removals or additions to an empty set, where the
+/// request prefix changes.
+///
+/// Addition-only routes cannot express a removal through history, so each
+/// removal or first addition to an empty set turns the tools available at
+/// that point into the new baseline and drops the updates it supersedes.
+/// Source: `content.ts` `rebaseAdditionOnlyHistory`.
+fn rebase_addition_only_history(
+  history : ToolHistory,
+  developer_contents : Array[(MessageId, Array[ContentBlock])],
+) -> ToolHistory {
+  let available : Array[ToolSchema] = []
+  for tool in history.tools {
+    available.push(tool)
+  }
+  let mut baseline = history.tools
+  let mut retained_from = 0
+  for index, update in history.updates {
+    let additions = update.additions
+    // Deferred declarations count as existing tools.
+    let mut reset = available.length() == 0 && additions.length() > 0
+    // Completeness was checked before projection, and Session resolves every
+    // addition's definition.
+    let content = match
+      recorded_developer_content(developer_contents, update.message_id) {
+      Some(content) => content
+      None => abort("unreachable: history update has no developer message")
+    }
+    for block in content {
+      match block {
+        ToolAddition(name) =>
+          match declaration_index(additions, name) {
+            Some(found) =>
+              set_available(available, {
+                ..additions[found],
+                defer_loading: false,
+              })
+            None => abort("unreachable: history resolves every addition")
+          }
+        ToolRemoval(name) => {
+          reset = true
+          remove_available(available, name)
+        }
+        _ => ()
+      }
+    }
+    if reset {
+      baseline = available.copy()
+      retained_from = index + 1
+    }
+  }
+  if retained_from == 0 {
+    history
+  } else {
+    { tools: baseline, updates: history.updates[retained_from:].to_owned(), }
   }
 }
 
@@ -533,7 +548,13 @@ fn tool_declarations(
 /// Construct provider declarations from session-folded history without
 /// changing logged active tools. Unsupported routes and incomplete history
 /// use current declarations without developer updates. Explicitly deferred
-/// baseline tools become available only after their first retained addition.
+/// declarations require an addition to activate them.
+///
+/// A rebuild makes previously activated declarations immediate; unactivated
+/// declarations stay deferred. Addition-only routes rebuild when a tool is
+/// removed or tools are added to an empty set; deferred declarations count as
+/// existing tools. Later additions remain deferred and superseded tool blocks
+/// are omitted without dropping other content.
 ///
 /// - `messages`: complete request inputs, or the prefix selected for an
 ///   auxiliary call.
@@ -569,29 +590,29 @@ pub fn project_tool_updates(
           // past updates.
           { messages: without_developer_messages(messages), tools, }
         Some(history) => {
-          let developer_ids : Array[MessageId] = []
-          for message in messages {
-            match message {
-              Durable(durable) =>
-                if durable.role is Developer {
-                  developer_ids.push(durable.id)
-                }
-              RequestOnlyUser(_) => ()
-            }
-          }
+          let developer_contents = developer_message_contents(messages)
           if history.updates.any(update => {
-              !developer_ids.contains(update.message_id)
+              recorded_developer_content(developer_contents, update.message_id)
+              is None
             }) {
             // An auxiliary prefix may omit updates needed to activate
             // historical declarations.
             return { messages: without_developer_messages(messages), tools, }
           }
-          let declarations = tool_declarations(tools, mode, history)
+          let projected_history = match mode {
+            ToolUpdate::AdditionOnly =>
+              rebase_addition_only_history(history, developer_contents)
+            ToolUpdate::InHistory => history
+          }
+          let declarations = tool_declarations(projected_history)
           let update_ids = history.updates.map(update => update.message_id)
+          let retained_update_ids = projected_history.updates.map(update => {
+            update.message_id
+          })
           // Deferred baseline tools still need their first addition to
           // become available.
           let mut offered : Array[String] = []
-          for tool in history.tools {
+          for tool in projected_history.tools {
             if !tool.defer_loading {
               offered.push(tool.name)
             }
@@ -619,11 +640,15 @@ pub fn project_tool_updates(
             for block in durable.content {
               match block {
                 ToolAddition(name) =>
-                  // Only declared tools that are not already available need activation.
-                  if declaration_index(declarations, name) is Some(_) &&
-                    !offered.contains(name) {
-                    offered.push(name)
-                    content.push(block)
+                  // A rebuilt baseline already declares these tools; only
+                  // retained updates activate declarations.
+                  if retained_update_ids.contains(durable.id) {
+                    if declaration_index(declarations, name) is Some(_) {
+                      if !offered.contains(name) {
+                        offered.push(name)
+                        content.push(block)
+                      }
+                    }
                   }
                 ToolRemoval(name) =>
                   // Addition-only routes cannot deactivate a tool through history.

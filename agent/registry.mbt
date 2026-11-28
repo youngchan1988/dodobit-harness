@@ -46,6 +46,12 @@
 // `agent.spec.ts:42-66` is that registration's only test and is not ported
 // here.
 //
+// **Runtime creator ownership is not a registry concept.** 0.2.3-alpha.2
+// (`89e2a525aa`, `b3d4933f39`) removes `CreateAgentOptions.parentAgent` and the
+// entry `owner` with `roots()`/`isOwnedBy()`: live lineage belongs to the
+// subagent subsystem, not the core registry. `enter` therefore takes only the
+// agent, and an entry records its id, carrier, and announcement state.
+//
 // **`getTraceable` re-tracing is not ported.** TS resolves the factory through
 // the caller's context so a `Service`-backed factory's effects bind to the
 // caller (`index.ts:394-397`). The ported `Service` carries no tracker
@@ -137,8 +143,6 @@ priv struct AgentEntry[V] {
   id : @session.SessionId
   /// The live agent object.
   agent : Agent[V]
-  /// Runtime creator-agent ownership; independent of durable session lineage.
-  owner : Agent[V]?
   /// The stable scope carrier every dispatch for this agent routes through.
   carrier : @scope.ScopeCarrier[V]
   /// Whether `agent/created` was emitted for this entry.
@@ -506,7 +510,7 @@ pub fn[V] AgentRegistry::register_agent(
   self : AgentRegistry[V],
   agent : Agent[V],
 ) -> (() -> Unit) raise AgentRegistryError {
-  let detach = self.enter(agent, None)
+  let detach = self.enter(agent)
   let owned = self.ctx.effect(fn(scope) { scope.push(detach) })
   match self.announce_core(agent, Startup) {
     Ok(_) => owned
@@ -528,7 +532,6 @@ pub fn[V] AgentRegistry::register_agent(
 pub fn[V] AgentRegistry::enter(
   self : AgentRegistry[V],
   agent : Agent[V],
-  owner : Agent[V]?,
 ) -> (() -> Unit) raise AgentRegistryError {
   let id = agent.id()
   let session_id = agent.session().id()
@@ -544,7 +547,6 @@ pub fn[V] AgentRegistry::enter(
   let entry : AgentEntry[V] = {
     id,
     agent,
-    owner,
     carrier,
     announced: false,
     announcing: false,
@@ -704,46 +706,12 @@ pub fn[V] AgentRegistry::get(
 }
 
 ///|
-/// Whether a live agent was created through one exact parent agent's scoped
-/// context. Runtime ownership is independent of durable session lineage.
-/// Source: `index.ts:575-577` `isOwnedBy`.
-pub fn[V] AgentRegistry::is_owned_by(
-  self : AgentRegistry[V],
-  id : @session.SessionId,
-  owner : Agent[V],
-) -> Bool {
-  match self.store.get(id) {
-    Some(entry) =>
-      match entry.owner {
-        Some(current) => current.identity() == owner.identity()
-        None => false
-      }
-    None => false
-  }
-}
-
-///|
 /// All live agents, in registration order.
 /// Source: `index.ts:583-585` `list`.
 pub fn[V] AgentRegistry::list(self : AgentRegistry[V]) -> Array[Agent[V]] {
   let agents : Array[Agent[V]] = []
   for _, entry in self.store {
     agents.push(entry.agent)
-  }
-  agents
-}
-
-///|
-/// All live top-level agents in registration order. A top-level agent was
-/// created without an owning agent context; durable session lineage does not
-/// affect this runtime relation, so a resumed fork may still be a root.
-/// Source: `index.ts:593-597` `roots`.
-pub fn[V] AgentRegistry::roots(self : AgentRegistry[V]) -> Array[Agent[V]] {
-  let agents : Array[Agent[V]] = []
-  for _, entry in self.store {
-    if entry.owner is None {
-      agents.push(entry.agent)
-    }
   }
   agents
 }

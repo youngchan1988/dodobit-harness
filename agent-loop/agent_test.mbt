@@ -269,6 +269,7 @@ fn driver_harness(
   tools_config? : @tools.ToolConfig,
   llm_seam? : @agent_loop.LlmSeam,
   turn_boundary_turn? : Int,
+  read_inbox? : () -> Json raise,
 ) -> DriverHarness raise {
   let ctx : @cordis.Context[DriverService] = @cordis.Context::new()
   let prompt = driver_ok(@system_prompt.SystemPrompt::new(ctx))
@@ -284,6 +285,9 @@ fn driver_harness(
   let projections = @session_projection.SessionProjectionRegistry::new(
     ctx, store,
   )
+  // Admission reads the committed `systemSections` projection; an assembly
+  // carrying its Session derives its system updates from it.
+  let _ = driver_ok(prompt.register_admission(projections))
   // The agent service owns the turn-boundary registration the driver reads its
   // resume anchor from (`agent.ts:108` `agents.turnBoundaryOf`).
   let agents = @agent.AgentRegistry::new(ctx)
@@ -330,7 +334,9 @@ fn driver_harness(
     llm: llm_seam.unwrap_or(llm.seam()),
     agents,
     system_prompt: prompt,
-    read_inbox: fn() raise { inbox_projection.state_of(session) },
+    read_inbox: read_inbox.unwrap_or(fn() raise {
+      inbox_projection.state_of(session)
+    }),
     store,
     tools,
     max_parallel_tool_calls: @agent_loop.default_max_parallel_tool_calls,
@@ -1150,4 +1156,112 @@ test "settles an aborted attempt with no visible prefix as an attempt (agent.ts:
   assert_eq(assistant_messages(harness.session).length(), 0)
   let kinds = event_types(harness.session)
   assert_eq(kinds.filter(fn(kind) { kind == "assistant/attempt" }).length(), 1)
+}
+
+///|
+/// Source: `input-lifecycle.spec.ts:44` — "cancellation still aborts the
+/// running request when queue clearing fails". The port's inbox reader is a
+/// seam, so the failure is injected there: the clear refuses, the running
+/// activity is still aborted, and the refusal reaches the canceller.
+test "cancel aborts the running request when queue clearing fails (input-lifecycle.spec.ts:44)" {
+  let failing : Ref[Bool] = { val: false, }
+  let delegate : Ref[(() -> Json raise)?] = { val: None, }
+  let harness = driver_harness(options=mock_options(), read_inbox=fn() raise {
+    if failing.val {
+      raise @llm.harness_error("injected queue clear failure", "INBOX")
+    }
+    match delegate.val {
+      Some(read) => read()
+      None =>
+        raise @session_projection.ProjectionError::Rejected(
+          "inbox reader not bound",
+        )
+    }
+  })
+  delegate.val = Some(fn() raise {
+    harness.inbox_projection.state_of(harness.session)
+  })
+  let failures : Array[String] = []
+  let queued = user_message("queued")
+  let _ = harness.agents.on_notification(
+    fn(_subject, notification) {
+      match notification {
+        @agent.AssistantStream(@agent.Chunk(_)) => {
+          harness.driver.followup(queued) catch {
+            error => failures.push(@llm.error_chain(error))
+          }
+          failing.val = true
+          harness.driver.cancel(
+            @session.User,
+            options=@agent.CancelOptions::discard_inbox(),
+          ) catch {
+            error => failures.push(@llm.error_chain(error))
+          }
+        }
+        _ => ()
+      }
+      Ok(())
+    },
+    harness.agent.ctx(),
+  )
+  harness.llm.push([
+    @llm.BlockStart(0, TextT),
+    @llm.TextDelta(0, "half a thought"),
+  ])
+  followup(harness, "go")
+  // The clear refused — once for `next-step` — and no removal was committed,
+  // so the queued turn survived.
+  assert_true(
+    failures.any(fn(message) {
+      message.contains("injected queue clear failure")
+    }),
+  )
+  let mut queued_seq = -1
+  for event in harness.session.snapshot_events() {
+    match event.data {
+      @session.AgentInboxSpliced(data) =>
+        for message in data.inserted {
+          if message.id == queued.id {
+            queued_seq = event.seq.value
+          }
+        }
+      _ => ()
+    }
+  }
+  assert_true(queued_seq >= 0)
+  let removals = harness.session
+    .snapshot_events()
+    .filter(fn(event) {
+      match event.data {
+        @session.AgentInboxSpliced(data) =>
+          event.seq.value > queued_seq &&
+          data.target is @session.NextTurn &&
+          data.removed_count is Some(_)
+        _ => false
+      }
+    })
+  assert_eq(removals.length(), 0)
+  // Aborting happened before the refusal reached the caller: the turn closes
+  // as a user cancellation, not a failure.
+  assert_true(
+    match turn_end_reason(harness.session) {
+      Some(@session.Aborted(@session.Cause(@session.User))) => true
+      _ => false
+    },
+  )
+}
+
+///|
+/// Source: `cancel.spec.ts:335` — "does not start an idle Agent after disposal
+/// begins". A wake raised from a teardown listener must not open a turn over
+/// the session being released.
+test "ignores a wake raised during disposal (cancel.spec.ts:335)" {
+  let harness = driver_harness(options=mock_options())
+  harness.driver.end_lifetime()
+  assert_true(harness.driver.lifetime_ended())
+  harness.llm.push(text_response("late reply"))
+  followup(harness, "late wake")
+  assert_false(event_types(harness.session).contains("turn/start"))
+  assert_false(event_types(harness.session).contains("request/header"))
+  assert_eq(driver_roles(harness.session), [])
 }

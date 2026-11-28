@@ -45,7 +45,7 @@ fn mount() -> Fixture {
     error => abort("session rejected: " + error.message())
   }
   let agent = @agent.Agent::new(id=session.id(), session~, ctx~)
-  let _detach = agents.enter(agent, None) catch {
+  let _detach = agents.enter(agent) catch {
     error => abort("enter rejected: " + error.message())
   }
   agents.announce(agent, @agent.Startup) catch {

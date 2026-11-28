@@ -34,6 +34,20 @@
 // value with no getter to reenter through, so each append checks membership
 // once and the "payload evaluation transfers the Session to a store" cases
 // (`store-membership.spec.ts`) have no constructible counterpart here.
+// **Batch members have no holes.** The TS batch form rejects a sparse array
+// ("session batch has an empty member at index N", `append.spec.ts:9`); a
+// MoonBit `Array` has a value in every slot, so that rejection has no
+// producer. Everything else about the batch contract is ported: the whole
+// batch is snapshotted and validated before any sequence is assigned, sequences
+// are contiguous from the log length, the surface is prepared against the
+// combined window so one member may replace or reference an earlier member of
+// the same batch, publication happens only after every event entered the log,
+// and each published member observes the complete batch through
+// `current_batch_publication`.
+// **The TS `SessionEventInput` tuple is one record.** A `[type, data, opts?]`
+// tuple can restrict `opts` by type; the port's `SessionAppendInput` carries
+// the payload and intent, derives the type from the payload, and lets
+// `surface.mbt` reject surface metadata on log-only types at admission.
 //
 // # Deviations from the TS source, all deliberate
 //
@@ -568,7 +582,7 @@ fn assert_message_event_shape(
       // System prompts belong to the system-prompt producer; the retired
       // plugin-attributed shape is refused at every adoption boundary.
       match message.source {
-        @llm.SystemPrompt => ()
+        @llm.SystemPrompt(_) => ()
         _ => raise Rejected("\{subject} message must have system-prompt source")
       }
     "assistant/message" =>
@@ -805,6 +819,9 @@ pub(all) struct Session {
   priv mut derived_nodes : Int
   /// `SurfaceManager.contentGeneration` the cache was built under.
   priv mut derived_generation : Int
+  /// The event whose `session/event` publication is unwinding inside a batch,
+  /// or `None` outside one. Source: `index.ts:678` `batchPublication`.
+  priv mut batch_publication : SessionEvent?
 }
 
 ///|
@@ -827,6 +844,32 @@ pub fn Session::id(self : Session) -> SessionId {
 /// Source: `index.ts:678` `get seq`.
 pub fn Session::seq(self : Session) -> SessionLogOffset {
   offset_of(self.log.length())
+}
+
+///|
+/// The event whose `session/event` publication is unwinding inside a batch, or
+/// `None` outside one. A listener reads this to tell one member of a batch from
+/// the single-event form; the log and surface already hold the complete batch
+/// for every member.
+/// Source: `index.ts:682` `get currentBatchPublication`.
+pub fn Session::current_batch_publication(self : Session) -> SessionEvent? {
+  self.batch_publication
+}
+
+///|
+/// Snapshot one live append input before any sequence is assigned.
+/// Source: `index.ts:737` `snapshotAppend`. The TS rejects a payload or surface
+/// intent that is not losslessly JSON-serializable; a typed payload is JSON by
+/// construction, so only the detach remains.
+fn snapshot_append_input(input : SessionAppendInput) -> SessionAppendInput {
+  {
+    data: copy_event_data(input.data),
+    surface_op: input.surface_op,
+    source_event_seqs: match input.source_event_seqs {
+      Some(seqs) => Some(seqs.copy())
+      None => None
+    },
+  }
 }
 
 ///|
@@ -1038,6 +1081,7 @@ fn Session::build(
     derived: [],
     derived_nodes: 0,
     derived_generation: 0,
+    batch_publication: None,
   }
   // A fresh seeded child always owns one tagged marker at its inherited cut,
   // even when the copied prefix already ends in an ancestor marker. Restore
@@ -1173,6 +1217,98 @@ pub fn Session::append(
   }
   self.commit(event, entry)
   event
+}
+
+///|
+/// Append consecutive events together after validating every candidate and its
+/// surface transition. Observers read the complete committed log and the final
+/// message surface; a raise leaves both unchanged.
+///
+/// The batch form is the TS `append(inputs)` overload, including its accepted
+/// shapes: an empty batch records nothing, a one-member batch behaves like the
+/// single form, and members are positional payloads (`SessionAppendInput`)
+/// rather than `[type, data, opts?]` tuples (see the file header).
+///
+/// Source: `index.ts:759` `append(inputs)` / `:809` `#appendEvents`.
+/// @param inputs - payloads and surface intents in commit order.
+/// @returns the immutable committed events in the same order.
+/// @throws if the Session cannot accept writes, or any candidate or surface
+///   transition is invalid; nothing is committed then.
+pub fn Session::append_batch(
+  self : Session,
+  inputs : Array[SessionAppendInput],
+) -> Array[SessionEvent] raise SessionError {
+  // Membership is checked before anything is snapshotted, matching the TS
+  // `append` entry check.
+  let entry = self.publication_entry()
+  if inputs.length() == 0 {
+    return []
+  }
+  // Detach every payload BEFORE any sequence is assigned, so the values the
+  // batch validates are the values it keeps and a caller mutating what it
+  // passed cannot reach the committed events. Source: `index.ts:812-817`.
+  let snapshots : Array[SessionAppendInput] = []
+  for input in inputs {
+    snapshots.push(snapshot_append_input(input))
+  }
+  let start = self.log.length()
+  let events : Array[SessionEvent] = []
+  for index, snapshot in snapshots {
+    let event : SessionEvent = {
+      seq: seq_of(start + index),
+      time: (self.clock)(),
+      data: snapshot.data,
+      ignorable: false,
+      surface_op: snapshot.surface_op,
+      source_event_seqs: snapshot.source_event_seqs,
+    }
+    let type_name = session_event_data_type(event.data)
+    match
+      validate_session_event_data(
+        event,
+        "session event \"\{type_name}\" at seq \{event.seq.value}",
+      ) {
+      Ok(_) => ()
+      Err(error) => raise Rejected(error.message())
+    }
+    events.push(event)
+  }
+  // Planning is against the combined committed-plus-candidate window, so a
+  // member may replace or reference an earlier member of this batch.
+  let accept_surface = match self.surface_manager.prepare_batch(events) {
+    Ok(accept) => accept
+    Err(error) => raise Rejected(error.message())
+  }
+  match entry {
+    Some(entry) => entry.appending = true
+    None => ()
+  }
+  for event in events {
+    self.log.push(event)
+  }
+  accept_surface()
+  match entry {
+    Some(entry) =>
+      match entry.owner {
+        Some(store) => store.publish_batch(entry, events)
+        None => ()
+      }
+    None => ()
+  }
+  self.batch_publication = None
+  match entry {
+    Some(entry) => {
+      entry.appending = false
+      if entry.detach_requested && entry.announcement != Dispatching {
+        match entry.owner {
+          Some(store) => store.detach_entered(entry)
+          None => ()
+        }
+      }
+    }
+    None => ()
+  }
+  events
 }
 
 ///|
@@ -1868,35 +2004,9 @@ fn SessionStore::build_created(
   session_id : SessionId,
   options : CreateSessionOptions,
 ) -> Session raise SessionError {
-  let meta = match options.meta {
-    Some(meta) => meta
-    None =>
-      {
-        cwd: None,
-        parent_session: None,
-        created_at: None,
-        is_seeded: None,
-        origin: None,
-        delegation_depth: None,
-        agent_preset: None,
-      }
-  }
-  let header : SessionHeader = {
-    version: SESSION_FORMAT_VERSION,
-    id: session_id,
-    created_at: match meta.created_at {
-      Some(created_at) => created_at
-      None => (self.clock)()
-    },
-    cwd: meta.cwd,
-    parent_session: meta.parent_session,
-    is_seeded: match meta.is_seeded {
-      Some(is_seeded) => is_seeded
-      None => false
-    },
-    origin: meta.origin,
-    delegation_depth: meta.delegation_depth,
-    agent_preset: meta.agent_preset,
+  let header = match options.meta {
+    Some(meta) => build_session_header(session_id, meta~, clock=self.clock)
+    None => build_session_header(session_id, clock=self.clock)
   }
   let seed = options.seed
   let inherited_event_count = options.inherited_event_count
@@ -2062,6 +2172,32 @@ fn SessionStore::publish_event(
         (self.warning_sink)(
           warning_for(entry, "session/event", error.message()),
         )
+    }
+  }
+}
+
+///|
+/// Publish one committed batch to the store's append listeners with ONE
+/// listener snapshot for the whole batch, and per-listener containment.
+/// Source: `index.ts:594-607` `#appendEvents` — every member's callback list is
+/// collected before the log changes, so a listener registered while member 0
+/// publishes does not receive member 1. The current member is exposed through
+/// `Session::current_batch_publication` while its listeners run.
+fn SessionStore::publish_batch(
+  self : SessionStore,
+  entry : SessionEntry,
+  events : Array[SessionEvent],
+) -> Unit {
+  let callbacks = self.event_listeners.copy()
+  for event in events {
+    entry.session.batch_publication = Some(event)
+    for callback in callbacks {
+      callback(entry.session, event) catch {
+        error =>
+          (self.warning_sink)(
+            warning_for(entry, "session/event", error.message()),
+          )
+      }
     }
   }
 }

@@ -70,8 +70,15 @@ pub fn[V] Service::register(
 }
 
 ///|
-/// Merge the intercept config recorded for this service on the context's
-/// ancestors. Source: `service.ts:86-102` `[symbols.resolveConfig]`.
+/// Merge the config recorded for this service on the context's chain.
+/// Source: `service.ts:99-112` `[symbols.resolveIntercept]` — the admitting
+/// fiber's injected metadata applies first (lowest precedence), then the
+/// intercept entries from the root down.
+///
+/// rc.12 renamed `resolveConfig` to `resolveIntercept` and dropped `base` /
+/// `head`; the port keeps the two parameters (existing callers use them) and the
+/// flat `Config` merge instead of the overridable `mergeIntercept` hook, which
+/// needs per-service metadata types the port does not have.
 pub fn[V] Service::resolve_config(
   self : Service[V],
   base? : Config = Config::empty(),

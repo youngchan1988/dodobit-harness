@@ -27,6 +27,11 @@
 // - `GenerateOptions.signal` (an `AbortSignal`) is not portable; the port's
 //   seam carries cancellation outside the request value. `sessionId`'s
 //   cordis brand is a plain `String?` here.
+// - By the 0.2.3-alpha.2 sync: `LlmModelBadge`/`LlmModelInfo.badge` and the
+//   `llm/models-updated` hook are model-catalog presentation metadata for
+//   the unported selectors, and `LlmRequestPurposeMap` is TS declaration
+//   merging over a caller-extensible string union — the port keeps the closed
+//   `RequestPurpose` enum the typed seam already publishes.
 
 ///|
 /// Raster image formats accepted by the version-one attachment path.
@@ -300,6 +305,9 @@ pub(all) struct ToolSchema {
 ///|
 /// Declared mid-conversation system prompt handling of one resolved route.
 /// `None` at a use site means the route reads only a leading system message.
+///
+/// `InHistory` says whether the route accepts native system updates within
+/// conversation history; it does not select system-section admission.
 ///
 /// Source: `packages/llm/llm/src/types.ts:383` `SystemPromptUpdate` — a
 /// one-value string-literal union in TS, an enum here so a later value is an

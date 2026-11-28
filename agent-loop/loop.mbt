@@ -30,6 +30,16 @@
 // no live-event listener (`persistence.mbt`), so the loop flushes the unstored
 // suffix again after setup to store setup's events exactly once.
 //
+// **The shared-fork durability barrier is the store's flush seam.** 0.2.3-alpha.2
+// (`e50e24de40`) passes `parentSource` to persistence, whose sharing backend
+// drains the live parent writer before it references the prefix. The port has
+// no backend, so `create_stored_session` expresses the barrier itself: a live
+// parent is flushed through `SessionStore::flush` before `create`, and a cold
+// parent is trusted because it was read from storage. `stored_count` becomes
+// the supplied constructor log's length, so publication never appends that
+// prefix twice. The network of backend sharing/copying stays host-owned; see
+// `persistence.mbt`.
+//
 // **`startupTasks` / `trackWrapper` are vacuous.** `:122-131` joins config
 // startup work and public create/resume continuations so `dispose` can await
 // them (`:142-145`). A synchronous startup job has already settled — completed
@@ -1011,14 +1021,7 @@ fn[V] AgentLoop::create_meta(
   }
   let prepared = match
     (Ok(
-      self.prepare(
-        self.ctx,
-        id,
-        options,
-        session,
-        handle=stored_handle(stored),
-        parent_agent=None,
-      ),
+      self.prepare(self.ctx, id, options, session, handle=stored_handle(stored)),
     ) catch {
       error => Err(error)
     }) {
@@ -1056,7 +1059,11 @@ pub fn[V] AgentLoop::create_agent(
   )
   let preparation = @session.SessionPreparation::create(session)
   let stored = match
-    (Ok(self.create_stored_session(session)) catch { error => Err(error) }) {
+    (Ok(
+      self.create_stored_session(session, parent_source?=options.parent_source),
+    ) catch {
+      error => Err(error)
+    }) {
     Ok(stored) => stored
     Err(error) => {
       preparation.dispose()
@@ -1071,7 +1078,6 @@ pub fn[V] AgentLoop::create_agent(
     options.setup,
     Startup,
     stored,
-    options.parent_agent,
   )
 }
 
@@ -1091,7 +1097,6 @@ fn[V] AgentLoop::setup_and_publish(
   setup : @agent.AgentSetup[V]?,
   source : @agent.SessionStartSource,
   stored : StoredSession?,
-  parent_agent : @agent.Agent[V]?,
 ) -> @agent.AgentHandle[V] raise {
   let session = preparation.session
   let prepared = match
@@ -1102,7 +1107,6 @@ fn[V] AgentLoop::setup_and_publish(
         agent_options,
         session,
         handle=stored_handle(stored),
-        parent_agent~,
       ),
     ) catch {
       error => Err(error)
@@ -1208,17 +1212,55 @@ fn[V] AgentLoop::persistence(self : AgentLoop[V]) -> SessionPersistence? {
 
 ///|
 /// Take a fresh session's write ownership when persistence is mounted.
-/// Source: `:731-739` `createStoredSession`. `None` is the TS `undefined`.
+/// Source: `:685-699` `createStoredSession`. `None` is the TS `undefined`.
+///
+/// A shared fork hands the backend the parent it shares its prefix with plus
+/// the constructor log it must store. Upstream lets the backend drain the live
+/// parent's writer before it references that prefix; this loop has no backend
+/// of its own, so the same durability barrier is expressed through the one
+/// seam it does own — the live parent's `SessionStore::flush` — before
+/// `create`. A cold parent was read from storage, so its prefix is already
+/// durable and no flush applies. The host-persistence exclusion remains: the
+/// backend decides whether it shares or copies.
 fn[V] AgentLoop::create_stored_session(
   self : AgentLoop[V],
   session : @session.Session,
+  parent_source? : @agent.ParentSource,
 ) -> StoredSession? raise {
   let persistence = match self.persistence() {
     None => return None
     Some(persistence) => persistence
   }
-  let handle = persistence.create(session.header, session.inherited_event_count)
-  Some({ handle, stored_count: 0, })
+  let stored : ForkParentSource? = match parent_source {
+    None => None
+    Some(source) => {
+      // The fork's selected parent prefix must be durable before a sharing
+      // backend stores a child that references it (`e50e24de40`).
+      match self.deps.store.get(source.session_id) {
+        Some(parent) => {
+          let _ = self.deps.store.flush(parent)
+        }
+        None => ()
+      }
+      Some({
+        session_id: source.session_id,
+        end_seq: source.end_seq,
+        events: session.snapshot_events(),
+      })
+    }
+  }
+  let handle = persistence.create(
+    session.header,
+    session.inherited_event_count,
+    parent_source?=stored,
+  )
+  Some({
+    handle,
+    stored_count: match stored {
+      Some(stored) => stored.events.length()
+      None => 0
+    },
+  })
 }
 
 ///|
@@ -1328,7 +1370,6 @@ pub fn[V] AgentLoop::resume_with(
           options.setup,
           Resume,
           Some(stored),
-          options.parent_agent,
         ),
       )
     } catch {
@@ -1452,7 +1493,6 @@ fn[V] AgentLoop::start_configured_agents(self : AgentLoop[V]) -> Unit {
                   let outcome : Result[Unit, Error] = try {
                     let _ = self.resume_with(self.ctx, persistence, @agent.ResumeAgentOptions::{
                       resume_session_id,
-                      parent_agent: None,
                       agent_options: Some(options),
                       setup: Some(configured_route_setup(options)),
                     })
@@ -1496,7 +1536,6 @@ fn[V] AgentLoop::restore_or_create_configured(
   let restored : Result[@agent.AgentHandle[V], Error] = Ok(
     self.resume_with(owner_ctx, persistence, @agent.ResumeAgentOptions::{
       resume_session_id: session_id,
-      parent_agent: None,
       agent_options: Some(agent_options),
       setup: Some(configured_route_setup(agent_options)),
     }),
@@ -1662,28 +1701,33 @@ fn close_handle_text(handle : SessionHandle?) -> String? {
 }
 
 ///|
-/// Stop one machine and unwind its scope, rendering a refusal instead of
-/// dropping it.
-/// Source: `:586-599` — `cancel`/`whenIdle`/`scope.dispose()` in that order.
+/// Stop one machine and unwind its scope, collecting every refusal instead of
+/// dropping it or skipping the steps after the first one.
+/// Source: `:586-599` — the lifetime abort, `cancel`/`whenIdle`/`scope.dispose`
+/// in that order, each attempt contained.
+///
+/// The lifetime ends before the cancel so a wake from any teardown listener is
+/// ignored rather than opening a turn over the session being released. A
+/// refused queue clear must not release resources underneath admitted work,
+/// so quiescence and scope unwinding still run.
 fn[V] stop_machine(
   machine : ReactLoopAgent[V],
   scope : @scope.Scope[V],
-) -> String? {
-  let outcome : Result[Unit, Error] = try {
-    machine.cancel(
-      @session.Disposed,
-      options=@agent.CancelOptions::discard_inbox(),
-    )
-    machine.when_idle()
-    scope.dispose()
-    Ok(())
-  } catch {
-    error => Err(error)
+) -> Array[String] {
+  let failures : Array[String] = []
+  machine.end_lifetime()
+  machine.cancel(
+    @session.Disposed,
+    options=@agent.CancelOptions::discard_inbox(),
+  ) catch {
+    error => failures.push(@llm.error_chain(error))
   }
-  match outcome {
-    Ok(_) => None
-    Err(error) => Some(@llm.error_chain(error))
-  }
+  // `when_idle` is the identity in this synchronous port and `scope.dispose`
+  // has no raise channel, so neither can add a failure here; upstream's
+  // containment arms collapse with the promises they guarded.
+  machine.when_idle()
+  scope.dispose()
+  failures
 }
 
 ///|
@@ -1715,7 +1759,6 @@ fn[V] AgentLoop::prepare(
   options : @agent.AgentOptions,
   session : @session.Session,
   handle~ : SessionHandle?,
-  parent_agent~ : @agent.Agent[V]?,
 ) -> PreparedAgent[V] raise {
   match assert_agent_options(options) {
     Ok(_) => ()
@@ -1747,15 +1790,18 @@ fn[V] AgentLoop::prepare(
   }
   // The agent's durable model choice reads this session's `modelSelection`
   // cell through the loop's retained registration.
+  // The two projection readers are bound once to this Session
+  // (`readerFor`), so they keep reading the unit's cell even after its domain
+  // registration is released — teardown reads through them.
+  // Source: `index.ts:568-571` — `projections = { modelSelection:
+  // modelProjectionHandle.readerFor(session), inbox:
+  // inboxProjectionHandle.readerFor(session) }`.
   let read_model = fn() {
-    self.model_selection_projection.state_of(session) catch {
+    self.model_selection_projection.reader_for(session)() catch {
       _ => @agent.model_selection_initial_state()
     }
   }
-  // The inbox reader is the driver's own, and the handle facade below reads
-  // through the same one, so both observe one durable cell.
-  // Source: `index.ts:337` — `() => inboxProjectionHandle.stateOf(session)`.
-  let read_inbox = fn() raise { self.inbox_projection.state_of(session) }
+  let read_inbox = fn() raise { self.inbox_projection.reader_for(session)() }
   let agent = @agent.Agent::new(
     id~,
     session~,
@@ -1786,10 +1832,7 @@ fn[V] AgentLoop::prepare(
   let untrack_cell : Ref[() -> Unit] = { val: fn() { () }, }
   let dispose_failures : Array[String] = []
   let dispose : () -> Unit = fn() {
-    match stop_machine(machine, scope) {
-      Some(message) => dispose_failures.push(message)
-      None => ()
-    }
+    dispose_failures.append(stop_machine(machine, scope))
     match close_handle_text(handle) {
       Some(message) => dispose_failures.push(message)
       None => ()
@@ -1856,7 +1899,7 @@ fn[V] AgentLoop::prepare(
     self.deps.store.announce(session)
   }
   let publish_agent = fn(source : @agent.SessionStartSource) raise {
-    detach_agent.val = Some(self.deps.agents.enter(agent, parent_agent))
+    detach_agent.val = Some(self.deps.agents.enter(agent))
     self.deps.agents.announce(agent, source)
     @agent.AgentHandle::new(agent~, dispose~)
   }

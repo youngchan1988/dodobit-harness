@@ -259,14 +259,32 @@ fn bare_assembly(
   contexts : Array[@system_prompt.AssembledContext],
   variables : Map[String, String?],
 ) -> @system_prompt.PromptAssembly {
-  { sections, contexts, tools: [], variables, }
+  {
+    sections,
+    contexts,
+    tools: [],
+    variables,
+    system_updates: fn(_retry) { Ok([]) },
+  }
 }
 
 ///|
 /// One resolved section.
 /// Source: `system-prompt.spec.ts:431` — `{ name, text }`.
-fn assembled(name : String, text : String) -> @system_prompt.AssembledSection {
-  { name, text, interpolate: None, }
+fn assembled(
+  name : String,
+  text : String,
+  order? : Double = 10210.0,
+) -> @system_prompt.AssembledSection {
+  {
+    name,
+    complete: None,
+    order,
+    text,
+    interpolate: None,
+    replacement: None,
+    retire: false,
+  }
 }
 
 ///|

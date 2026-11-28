@@ -96,7 +96,7 @@ test "a rejecting setup publishes nothing and unwinds the unpublished scope (sco
     (try {
       let _ = harness.agents.create(@agent.CreateAgentOptions::{
         session_id: loop_agent_id("rejected-setup"),
-        parent_agent: None,
+        parent_source: None,
         meta: None,
         inherited_event_count: None,
         seed: None,
@@ -187,7 +187,7 @@ test "announces the Session before setup and the agent after (resume.spec.ts:656
   )
   let _ = harness.agents.create(@agent.CreateAgentOptions::{
     session_id,
-    parent_agent: None,
+    parent_source: None,
     meta: None,
     inherited_event_count: None,
     seed: None,
@@ -217,4 +217,86 @@ test "announces the Session before setup and the agent after (resume.spec.ts:656
   assert_true(session_live.val)
   assert_false(agent_published.val)
   assert_eq(append_refusal.val, None)
+}
+
+///|
+/// The creation options one disposal case uses.
+fn disposal_options(id : String) -> @agent.CreateAgentOptions[AgentLoopHost] {
+  {
+    ..@agent.CreateAgentOptions::of(loop_agent_id(id)),
+    agent_options: Some(mock_options()),
+  }
+}
+
+///|
+/// Source: `input-lifecycle.spec.ts:44` — "waits for admitted maintenance after
+/// a queue-clear failure before releasing its Session". The synchronous port has
+/// no in-flight maintenance to drain, so the same contract is that a refused
+/// clear is collected while the scope still unwinds and both registries still
+/// drop the Agent and Session; the failure reaches the warning sink.
+test "releases the Agent and Session after a refused queue clear (input-lifecycle.spec.ts:44)" {
+  let warnings : Array[String] = []
+  let harness = loop_harness(warnings~)
+  let handle = harness.agents.create(disposal_options("clear-failure"))
+  let agent = handle.agent()
+  let scope_disposed : Ref[Bool] = { val: false, }
+  let _ = agent
+    .ctx()
+    .effect(fn(agent_scope) {
+      agent_scope.push(fn() { scope_disposed.val = true })
+    })
+  // An out-of-range persisted splice latches the inbox fold, so the disposal's
+  // discard-and-clear refuses at `current()`.
+  let _ = agent
+    .session()
+    .append(
+      @session.AgentInboxSpliced({
+        target: @session.NextTurn,
+        start: 0,
+        removed_count: Some(1),
+        inserted: [],
+        canceled: false,
+      }),
+    ) catch {
+      _ => abort("the corrupting splice must be accepted")
+    }
+  handle.dispose()
+  assert_true(scope_disposed.val)
+  assert_true(harness.agents.get(agent.id()) is None)
+  assert_true(harness.sessions.get(agent.id()) is None)
+  // The refusal is collected and reported at the disposal boundary; the
+  // suberror renders by name (the inbox fold rejection).
+  assert_true(
+    warnings.any(fn(message) {
+      message.contains("disposal failed") && message.contains("ProjectionError")
+    }),
+  )
+}
+
+///|
+/// Source: `cancel.spec.ts:335` — "does not start an idle Agent after disposal
+/// begins". A wake raised from a scope teardown listener is ignored: the
+/// lifetime ends before the cancel, so no turn opens over the session being
+/// released.
+test "ignores a wake raised during disposal (cancel.spec.ts:335)" {
+  let harness = loop_harness()
+  let handle = harness.agents.create(disposal_options("late-wake"))
+  let agent = handle.agent()
+  let _ = agent
+    .ctx()
+    .effect(fn(agent_scope) {
+      agent_scope.push(fn() {
+        (agent.driver().followup)(user_message("late wake")) catch {
+          _ => ()
+        }
+      })
+    })
+  handle.dispose()
+  let types = agent
+    .session()
+    .snapshot_events()
+    .map(fn(event) { event.event_type() })
+  assert_false(types.contains("turn/start"))
+  assert_false(types.contains("request/header"))
+  assert_eq(roles(agent.session().derive_messages()), [])
 }

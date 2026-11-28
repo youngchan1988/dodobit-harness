@@ -177,8 +177,9 @@ pub fn[V] emit_serial_agent_event(
 }
 
 ///|
-/// Build the prompt assembly context with agent and scope set together, so
-/// agent-scoped prompt and tool contributions cannot be silently omitted.
+/// Build the prompt assembly context with agent, Session, and scope set
+/// together, so agent-scoped prompt and tool contributions cannot be silently
+/// omitted and admission compares against the Session the assembly is for.
 /// Source: `dispatch.ts:174-176` `assembleContextFor`.
 pub fn[V] assemble_context_for(
   agent : Agent[V],
@@ -194,6 +195,7 @@ pub fn[V] assemble_context_for(
     None => @system_prompt.AssembleContext::none()
   }
   let context = base
+    .with_session(agent.session())
     .with_field(
       agent_identity_field,
       Json::number(agent.identity().to_double()),

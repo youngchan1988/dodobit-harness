@@ -141,22 +141,45 @@ test "the fiber's state and its context's state are one value (context.mbt Owner
 }
 
 ///|
-test "inject configs become intercept links on the fiber's own context (fiber.ts:238-245)" {
+test "inject metadata is the lowest-precedence entry and stops at an isolation boundary (service.ts:99-112)" {
   let ctx : Context[WbService] = Context::new()
+  let outer = ctx.intercept(
+    "svc",
+    Config::of([("mode", "outer"), ("only_outer", "yes")]),
+  )
   let fiber = wb_mount(
-    ctx,
+    outer,
     Plugin::new(
       "consumer",
       fn(_ctx, _config) {  },
       inject=Inject::Configs([
-        ("svc", Some(Config::of([("mode", "fast")]))),
+        ("svc", Some(Config::of([("mode", "inject"), ("extra", "inject")]))),
         ("other", None),
       ]),
     ),
   )
-  assert_eq(fiber.ctx.resolve_config("svc").get("mode"), Some("fast"))
-  // A declaration with no config contributes no link.
-  assert_eq(fiber.ctx.resolve_config("other").get("mode"), None)
-  // The context the plugin was mounted from is not affected.
-  assert_eq(ctx.resolve_config("svc").get("mode"), None)
+  // rc.12: the ancestor `intercept` overrides the injected value, while a key
+  // only the declaration sets still applies.
+  assert_eq(
+    fiber.ctx.resolve_config("svc"),
+    Config::of([("mode", "outer"), ("only_outer", "yes"), ("extra", "inject")]),
+  )
+  // An intercept added at the fiber's own context wins over both.
+  assert_eq(
+    fiber.ctx
+    .intercept("svc", Config::of([("extra", "inner")]))
+    .resolve_config("svc")
+    .get("extra"),
+    Some("inner"),
+  )
+  // The isolation boundary drops the injected entry for the isolated name; the
+  // enclosing context's intercept is still inherited.
+  assert_eq(
+    fiber.ctx.isolate("svc").resolve_config("svc"),
+    Config::of([("mode", "outer"), ("only_outer", "yes")]),
+  )
+  // The enclosing context never sees the declaration.
+  assert_eq(ctx.resolve_config("svc").get("extra"), None)
+  // A declaration with no config contributes nothing.
+  assert_eq(fiber.ctx.resolve_config("other"), Config::empty())
 }

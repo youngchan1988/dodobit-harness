@@ -1,16 +1,16 @@
-// PTC mode `run_code` — the pure schema half: the language flavor table, the
-// per-program execution controls, the model-facing description clauses, the
-// argument-normalization boundary, and the iterative JSON presentation the
-// tool's own result renderer is built on.
+// PTC mode `run_code` — the pure schema half: the program-format flavor table,
+// the per-program execution controls, the model-facing description clauses, the
+// argument-normalization boundary, and the transport's output declaration.
 //
-// Ported from deepseek-harness `packages/core/tools/src/ptc.ts` (792 lines at
-// 0.2.1-rc.2),
-// limited to the schema half this stage declares: `:22-288`, plus the schema
-// emission members of `createRunCodeTool` (`:326-370` output schema and render
-// closure, `:737-761` language-aware description and parameters). The dispatch
-// bridge (`:289-763` minus those members) is NOT ported — it is driven by
-// `PtcRuntime.run`, `session.append`, `approveEscalation`, `AbortController`
-// and Promise concurrency, none of which reduce to the synchronous model.
+// Ported from deepseek-harness `packages/core/tool-executor-ptc/src/ptc.ts`
+// (796 lines at 0.2.3-alpha.2, `4b399c39`), limited to the schema half this
+// stage declares: the flavor table and `requireRuntimeLanguage`
+// (`:46-92`), the controls and description clauses (`:105-135`), the output
+// schema and render closure (`:277-292`), and the schema-emission members
+// (`:774-795`). The dispatch bridge (`:289-763` minus those members) is NOT
+// ported — it is driven by `PtcRuntime.run`, `session.append`,
+// `approveEscalation`, `AbortController` and Promise concurrency, none of which
+// reduce to the synchronous model.
 //
 // Deviations from the TS source, all deliberate:
 //
@@ -23,17 +23,16 @@
 //   signatures from its own record.
 // - `peekRuntime: () => PtcRuntime | undefined` becomes `() -> PtcRuntimeSeam?`.
 //   Both branches the TS guard owns survive: `None` is "no runtime mounted"
-//   (degrade to the TypeScript default), and an unknown `language` on a mounted
-//   runtime is the loud rejection.
-// - `RUN_CODE_FLAVORS` is built from `flavor_of`, an exhaustive match over
-//   `PtcSdkLanguage`. The TS table is `satisfies`-checked against that union,
-//   which makes "a language added to the union but not to the table" a
-//   typecheck failure; an exhaustive match is the same guarantee from the same
-//   compiler.
-// - `Object.hasOwn(RUN_CODE_FLAVORS, language)`'s own-property read has no
-//   counterpart: `Map::get` cannot reach an inherited member, so a language
-//   named `toString` or `constructor` is simply absent — which is the branch
-//   the TS guard exists to take.
+//   (degrade to the TypeScript default), and a mounted runtime language other
+//   than TypeScript is the loud rejection (`require_runtime_language`).
+// - There is no `PtcSdkLanguage` table any more. 0.2.2 (`656533bde1`) removed
+//   the Python flavor, its SDK renderer, and the language union with them, so
+//   `RUN_CODE_FLAVORS`/`flavor_of` become the TypeScript pair below and
+//   `resolveFlavor` keys off `programFormat` alone. `requireRuntimeLanguage`
+//   replaces the absent-table read: a language other than `"typescript"`
+//   raises `ToolContextUnavailableError` (`TOOL_CONTEXT_UNAVAILABLE`), which is
+//   the code upstream added for exactly this class of failure
+//   (`3f3e9caeae`).
 // - `run_code`'s description and parameters are plain functions here
 //   (`run_code_description` / `run_code_parameters`), not accessors installed
 //   on a minted `ToolDefinition`. MoonBit has no property getters, and the
@@ -41,19 +40,19 @@
 //   (`createRunCodeTool`), which this stage excludes. The behavior the accessor
 //   exists for — resolving the flavor at schema-emission time rather than at
 //   registration — is preserved by resolving inside the function.
-// - Plain `throw new Error(...)` sites (the flavor-table guard,
-//   `jsonNormalizeArgs`'s rejections) raise the builtin `Failure`, MoonBit's
-//   spelling of a plain error. `@llm.error_chain` renders it as its bare
-//   message, which is what the TS callers read off `.message`.
-// - 0.2.1 additions and where they live. `runCodeFlavor` is now a factory
-//   (`run_code_flavor`) over three shipped flavors: the generic per-language
-//   one, the TypeScript `function-body` variant, and Python; `resolve_flavor`
-//   picks the `function-body` variant for a TypeScript runtime whose
-//   `programFormat` says so, so the model-facing schema and the SDK
-//   instructions always agree on the execution syntax. The working-directory
-//   sentence now states that each program starts in the Session's current
-//   directory and keeps it. The `justification` control asks for the user's
-//   language. The dispatch-bridge behaviors 0.2.1 added — the
+// - Plain `throw new Error(...)` sites (`jsonNormalizeArgs`'s rejections) raise
+//   the builtin `Failure`, MoonBit's spelling of a plain error.
+//   `@llm.error_chain` renders it as its bare message, which is what the TS
+//   callers read off `.message`. The language rejection uses
+//   `ToolContextUnavailableError` instead, as upstream does.
+// - 0.2.1 additions and where they live. `runCodeFlavor` is a factory
+//   (`run_code_flavor`) over the two TypeScript flavors: the statement flavor
+//   and the `function-body` variant; `resolve_flavor` picks the latter for a
+//   runtime whose `programFormat` says so, so the model-facing schema and the
+//   SDK instructions always agree on the execution syntax. The
+//   working-directory sentence states that each program starts in the Session's
+//   current directory and keeps it. The `justification` control asks for the
+//   user's language. The dispatch-bridge behaviors 0.2.1 added — the
 //   `createRunCodeTool(registry, options, ctx)` third parameter, the
 //   `resolveWorkingDirectory` bridge option, `PtcCalls` gating, per-agent
 //   `stateOwner` registration, and `meta` on the `tool/ptc-dispatch` event —
@@ -67,12 +66,28 @@
 //   `Named(String, ContextForm)`, so a ported bridge records it as
 //   `Named("ptc-mode", ...)`. (The registry likewise declares a `'tool-registry'`
 //   message source upstream, `index.ts:35`, with no emission site.)
+// - 0.2.2/0.2.3 changes this stage ports: both flavors share
+//   `TYPESCRIPT_OUTPUT_INSTRUCTION` ("Show selected text and images with
+//   inspect(...values)."), which replaced the per-format `Curate the program
+//   output.` / `Only what you print or return is program output — curate it.`
+//   sentences and the trailing "Image-bearing subtool results are attached
+//   after the run." clause; the outer output drops `result` (TypeScript runs
+//   discard the program's completion value) and gains `outputTruncated`, whose
+//   notice the render closure appends; and `PtcProgramFormat` widens to
+//   `function-body` / `repl` / `script` / `scoped-repl`.
 // - `CodeRunFailedError extends HarnessError` becomes the suberror
-//   `CodeRunFailedError` carrying the message, with `code` and `name`
+//   `CodeRunFailedError` carrying the message and a `CodeRunErrorCode`
+//   (`CODE_RUN_FAILED` / `CODE_RUN_UNAVAILABLE`), with `code` and `name`
 //   accessors. MoonBit has no subclassing, so `HarnessError`'s payload cannot
 //   be inherited; `@llm.is_harness_error` therefore does not recognise it —
 //   match the suberror instead. This is the cut `json_schema.mbt` already
 //   records for `JsonSchemaError`, which also extends `HarnessError` in TS.
+//   `CodeResetFailedError` and the retained-environment reset policy are NOT
+//   ported: both belong to the host runtime the port excludes.
+// - `renderRunOutput` takes `PtcOutput[]` upstream (ordered text and image
+//   blocks). The port's transport output is a `logs: string[]` lane, so the
+//   renderer joins the log lines and appends the same notices; image-bearing
+//   results are host vocabulary the port does not carry.
 // - `jsonNormalizeArgs`'s inner detail is not recoverable:
 //   `@util.snapshot_json_value` reports a non-lossless value as `None` without
 //   a reason, so the wrapper prefix ("tool arguments must be lossless JSON")
@@ -82,24 +97,16 @@
 //   worse of the two renderings for a fact the output schema already declares
 //   required; nothing off-contract produces a good one, so the port takes the
 //   one that names no mode rather than a name that is not a mode.
-// - `Json` object rendering is insertion-ordered in both languages — MoonBit's
-//   `Map` is a linked hash map — with one edge left over: JavaScript's
-//   `Object.keys` hoists integer-like keys ahead of the rest, which the port
-//   does not. No `run_code` result is built from such a record.
 //
-// rc.3 location (`455686626d`): upstream moved `ptc.ts` out of
+// Location (`455686626d`): upstream moved `ptc.ts` out of
 // `packages/core/tools` into `packages/core/tool-executor-ptc`, together with
-// the dispatch bridge. Verified against that new location: the flavor table
-// (`RUN_CODE_FLAVORS` with `typescript` / `python` and the
-// `function-body` TypeScript variant), the tool and `code` descriptions,
-// `RUN_CODE_CONTROLS`, the timeout/escalation control emission, and the
-// working-directory sentence are textually unchanged. What changed there is
-// runtime dependence: `controlParameters` and `resolveFlavor` now take a
-// required runtime (the executor only projects a schema with one mounted) and
-// the unknown-language guard moved to `requirePtcRuntime`. The port keeps its
+// the dispatch bridge. What changed there is runtime dependence:
+// `controlParameters` and `resolveFlavor` take a required runtime (the executor
+// only projects a schema with one mounted) and the unknown-language guard
+// moved to `requirePtcRuntime` / `requireRuntimeLanguage`. The port keeps its
 // `PtcRuntimeSeam?` form — no runtime degrades to the TypeScript flavor and the
-// static controls for catalog readers — and keeps the flavor-table rejection
-// beside the projection; both are the documented test-seam deviation above.
+// static controls for catalog readers — and keeps the language rejection beside
+// the projection; both are the documented test-seam deviation above.
 
 ///|
 /// The model-facing name of the PTC mode tool.
@@ -107,35 +114,13 @@
 pub const RUN_CODE_NAME : String = "run_code"
 
 ///|
-/// The languages PTC mode ships a presentation for.
-///
-/// Source: `ptc.ts:81` `PtcSdkLanguage`. Both per-language tables — the flavors
-/// below and the SDK renderers of the wire-projection half — are pinned against
-/// this union, so a language added to one and not the other fails the compiler
-/// instead of waiting for a runtime that reports it.
-pub(all) enum PtcSdkLanguage {
-  TypeScript
-  Python
-} derive(Eq, Debug)
-
-///|
-/// The runtime-facing spelling of one shipped SDK language.
-/// Source: `ptc.ts:82` — the `'typescript' | 'python'` union's members.
-pub fn PtcSdkLanguage::name(self : PtcSdkLanguage) -> String {
-  match self {
-    TypeScript => "typescript"
-    Python => "python"
-  }
-}
-
-///|
 /// The language-specific `run_code` schema text: the tool `description` and its
 /// `code` parameter description, kept together so a language's two model-facing
 /// strings share one source of truth.
 ///
-/// Source: `ptc.ts:32` `RunCodeFlavor`. The emitted flavor MUST match the
-/// semantics the same language's SDK instructions promise, so the model never
-/// receives a TypeScript schema beside a Python SDK.
+/// Source: `ptc.ts:46` `RunCodeFlavor`. The emitted flavor MUST match the
+/// semantics the same program format's SDK instructions promise, so the model
+/// never receives a schema whose promised syntax differs from the SDK below it.
 pub(all) struct RunCodeFlavor {
   /// The tool `description` the model sees for this language.
   description : String
@@ -145,41 +130,57 @@ pub(all) struct RunCodeFlavor {
 
 ///|
 /// The program-syntax a mounted runtime evaluates: a `function-body` runtime
-/// wraps the program in an async function (a `return` hands back a result); a
-/// `repl` runtime evaluates statements (the program emits output).
+/// wraps the program in an async function (a `return` hands back a result);
+/// `repl`, `script`, and `scoped-repl` evaluate statements (the program emits
+/// output).
 ///
-/// Source: `PtcRuntime.programFormat` — the `'function-body' | 'repl'` union
-/// (`ptc.ts:157` reads it, `ts-types.ts` defaults its SDK renderer parameter
-/// to `'function-body'`). The schema half needs it because a TypeScript
+/// Source: `PtcProgramFormat` (`packages/ptc-runtime/ptc-runtime/src/types.ts`)
+/// — the union widened from `'function-body' | 'repl'` to four members
+/// (`793ce790a6`, `c6b8146b51`). `ptc.ts:130` reads it, and only
+/// `function-body` selects a different flavor; `ts-types.ts` defaults its SDK
+/// renderer parameter to `'function-body'`. The schema half needs it because a
 /// runtime's flavor — and therefore the model-facing `code` description —
 /// depends on it.
 pub(all) enum PtcProgramFormat {
   FunctionBody
   Repl
+  Script
+  ScopedRepl
 } derive(Eq, Debug)
 
 ///|
 /// The runtime-facing spelling of one program syntax.
-/// Source: `ptc.ts:157` — the `'function-body'` / `'repl'` literals.
+/// Source: the `PtcProgramFormat` union's four members.
 pub fn PtcProgramFormat::name(self : PtcProgramFormat) -> String {
   match self {
     FunctionBody => "function-body"
     Repl => "repl"
+    Script => "script"
+    ScopedRepl => "scoped-repl"
   }
 }
+
+///|
+/// The one output instruction every TypeScript flavor shares.
+///
+/// Source: `ptc.ts:62` `TYPESCRIPT_OUTPUT_INSTRUCTION` (0.2.2): both flavors
+/// name `inspect(...)` because selected text and images reach the model through
+/// it, not through printing or a returned value.
+pub const TYPESCRIPT_OUTPUT_INSTRUCTION : String = "Show selected text and images with inspect(...values)."
 
 ///|
 /// Build one language's `run_code` schema text. The tool-call rules stay here;
 /// the runtime owns evaluation syntax and state retention.
 ///
-/// Source: `ptc.ts:49` `runCodeFlavor` (added upstream in 0.2.1, replacing the
+/// Source: `ptc.ts:53` `runCodeFlavor` (added upstream in 0.2.1, replacing the
 /// two hand-written `TYPESCRIPT_FLAVOR` / `PYTHON_FLAVOR` constants). The
-/// defaults are the factory's own: the generic program description, the
-/// curated-output instruction, and the per-language code description.
+/// output instruction became a REQUIRED second parameter in 0.2.2, when both
+/// TypeScript flavors adopted the shared `inspect` wording; the program
+/// description and the per-language code description keep their defaults.
 pub fn run_code_flavor(
   language : String,
+  output_instruction : String,
   program_description? : String = "the program to execute",
-  output_instruction? : String = "Curate the program output.",
   code_description? : String,
 ) -> RunCodeFlavor {
   let code_description = match code_description {
@@ -188,71 +189,34 @@ pub fn run_code_flavor(
       "The \{language} program to execute, following this tool's execution instructions."
   }
   {
-    description: "Execute a \{language} program against the available tools. Takes two required arguments: `code`, \{program_description}, and `description`, a short summary of what the program does. Call tools as `await tools.name(args)` per the declarations in the system prompt. \{output_instruction} Image-bearing subtool results are attached after the run.",
+    description: "Execute a \{language} program against the available tools. Takes two required arguments: `code`, \{program_description}, and `description`, a short summary of what the program does. Call tools as `await tools.name(args)` per the declarations in the system prompt. \{output_instruction}",
     code_description,
   }
 }
 
 ///|
 /// The TypeScript flavor: the fallback for a schema read with no runtime
-/// mounted (see `resolve_flavor` for which readers reach that) and for a
-/// TypeScript runtime evaluating REPL statements. A real `function-body`
-/// assembly resolves `typescript_function_body_flavor` instead, so the model
-/// never sees this fallback outside its own language and syntax.
-/// Source: `ptc.ts:71` `TYPESCRIPT_FLAVOR`.
+/// mounted (see `resolve_flavor` for which readers reach that) and for every
+/// TypeScript runtime whose program format is not a function body. A
+/// `function-body` assembly resolves `typescript_function_body_flavor` instead,
+/// so the model never sees this fallback in that syntax.
+/// Source: `ptc.ts:63` `TYPESCRIPT_FLAVOR`.
 pub fn typescript_flavor() -> RunCodeFlavor {
-  run_code_flavor("TypeScript")
+  run_code_flavor("TypeScript", TYPESCRIPT_OUTPUT_INSTRUCTION)
 }
 
 ///|
 /// The TypeScript `function-body` flavor: the erasable-syntax body contract
 /// with a `return`, matching the SDK instructions a `function-body` runtime
 /// renders.
-/// Source: `ptc.ts:72-76` `TYPESCRIPT_FUNCTION_FLAVOR`.
+/// Source: `ptc.ts:64-67` `TYPESCRIPT_FUNCTION_FLAVOR`.
 pub fn typescript_function_body_flavor() -> RunCodeFlavor {
   run_code_flavor(
     "TypeScript",
+    TYPESCRIPT_OUTPUT_INSTRUCTION,
     program_description="the BODY of an async function (erasable syntax only; top-level `await` and `return` work)",
-    output_instruction="Only what you print or return is program output — curate it.",
     code_description="The program: the body of an async TypeScript function.",
   )
-}
-
-///|
-/// The Python flavor: the program to execute, matching `py-types.ts`'s SDK
-/// instructions.
-/// Source: `ptc.ts:77` `PYTHON_FLAVOR`.
-pub fn python_flavor() -> RunCodeFlavor {
-  run_code_flavor("Python")
-}
-
-///|
-/// The flavor one shipped language presents.
-///
-/// Source: `ptc.ts:85` `RUN_CODE_FLAVORS satisfies Record<PtcSdkLanguage,
-/// RunCodeFlavor>`. The exhaustive match is what the `satisfies` clause buys:
-/// a language added to `PtcSdkLanguage` fails to compile here until it is given
-/// a flavor.
-pub fn flavor_of(language : PtcSdkLanguage) -> RunCodeFlavor {
-  match language {
-    TypeScript => typescript_flavor()
-    Python => python_flavor()
-  }
-}
-
-///|
-/// Per-language `run_code` schema flavors, keyed by `PtcRuntimeSeam.language`.
-///
-/// Source: `ptc.ts:85` `RUN_CODE_FLAVORS`. The table stays keyed by `String`
-/// because a mounted runtime's language is an unconstrained string: the union
-/// above pins what the harness ships, and the absent-key branch of
-/// `resolve_flavor` rejects what a mounted runtime may report beyond it.
-pub fn run_code_flavors() -> Map[String, RunCodeFlavor] {
-  let flavors : Map[String, RunCodeFlavor] = Map([])
-  for language in [TypeScript, Python] {
-    flavors[language.name()] = flavor_of(language)
-  }
-  flavors
 }
 
 ///|
@@ -319,13 +283,33 @@ pub fn ptc_runtime_seam(
 }
 
 ///|
-/// Resolve the `RunCodeFlavor` for the loaded runtime's language.
+/// Reject a mounted runtime whose source language the executor cannot present.
 ///
-/// Source: `ptc.ts:143` `resolveFlavor`. Read at schema-emission time so the
-/// model-visible `run_code` schema always matches the SDK section's language.
-/// A missing runtime degrades to the TypeScript default; a mounted runtime
-/// whose language has no flavor entry fails loud, exactly as the registry's
-/// assembly-time check rejects such a language.
+/// Source: `ptc.ts:88` `requireRuntimeLanguage` (0.2.2, `656533bde1`): after
+/// Python PTC support was removed, TypeScript is the only language with a
+/// transport schema AND an SDK renderer, so anything else raises the shared
+/// `ToolContextUnavailableError` with `TOOL_CONTEXT_UNAVAILABLE`.
+pub fn require_runtime_language(
+  runtime : PtcRuntimeSeam,
+) -> PtcRuntimeSeam raise Error {
+  if runtime.language != "typescript" {
+    raise ToolContextUnavailableError(
+      "dsh-tools: unsupported PTC runtime language \{quoted(runtime.language)}; use a TypeScript provider (language: \"typescript\")",
+    )
+  }
+  runtime
+}
+
+///|
+/// Resolve the `RunCodeFlavor` for the loaded runtime's program format.
+///
+/// Source: `ptc.ts:130` `resolveFlavor`. Read at schema-emission time so the
+/// model-visible `run_code` schema always matches the SDK section's syntax: a
+/// `function-body` runtime presents the erasable-syntax body contract, every
+/// other program format presents the statement flavor. A missing runtime
+/// degrades to the statement flavor (catalog readers only), and a mounted
+/// runtime whose language is not TypeScript fails loud through
+/// `require_runtime_language`.
 pub fn resolve_flavor(
   peek_runtime : () -> PtcRuntimeSeam?,
 ) -> RunCodeFlavor raise Error {
@@ -334,28 +318,15 @@ pub fn resolve_flavor(
       // No runtime mounted: reached by definition readers and the doc-catalog
       // harvest, none of which feeds a model.
       typescript_flavor()
+    // A TypeScript `function-body` runtime presents the erasable-syntax body
+    // contract; every other program format keeps the statement flavor.
+    // Source: `ptc.ts:130` `resolveFlavor`'s program-format switch.
     Some(runtime) => {
-      let flavors = run_code_flavors()
-      match flavors.get(runtime.language) {
-        Some(flavor) =>
-          // A TypeScript `function-body` runtime presents the erasable-syntax
-          // body contract; every other combination keeps its language flavor.
-          // Source: `ptc.ts:157` `resolveFlavor`'s program-format switch.
-          if runtime.language == "typescript" &&
-            runtime.program_format is FunctionBody {
-            typescript_function_body_flavor()
-          } else {
-            flavor
-          }
-        None => {
-          let known : Array[String] = []
-          for name, _ in flavors {
-            known.push(quoted(name))
-          }
-          raise Failure(
-            "dsh-tools: no run_code schema flavor registered for runtime language \{quoted(runtime.language)} (known: \{known.join(", ")})",
-          )
-        }
+      let runtime = require_runtime_language(runtime)
+      if runtime.program_format is FunctionBody {
+        typescript_function_body_flavor()
+      } else {
+        typescript_flavor()
       }
     }
   }
@@ -559,38 +530,68 @@ pub fn run_code_parameters(
 }
 
 ///|
-/// Thrown by `run_code` when the program run itself failed — a program
-/// exception, a budget expiry, an abort, or substrate death.
-///
-/// Source: `ptc.ts:196` `CodeRunFailedError`. The TS class extends
-/// `HarnessError` with the `CODE_RUN_FAILED` code; the port carries the code as
-/// an accessor, following `json_schema.mbt`. The registry's execution pipeline
-/// converts it into a structured `isError` result whose text carries the
-/// failure kind plus the captured logs, so the model can self-correct.
-pub(all) suberror CodeRunFailedError {
-  /// The failure detail as the run's transport reported it.
-  CodeRunFailedError(String)
+/// Every `CodeRunFailedError` code.
+/// Source: `errors.ts:31-36` `CODE_RUN_ERROR_CODES`: the program run failed (or
+/// the runtime rejected it without its own code), or the executor was disposed
+/// before the run started.
+pub(all) enum CodeRunErrorCode {
+  /// `CODE_RUN_FAILED`.
+  RunFailed
+  /// `CODE_RUN_UNAVAILABLE`.
+  RunUnavailable
 }
 
 ///|
-/// Build one program-run failure. Source: `ptc.ts:197` `constructor`.
-pub fn code_run_failed_error(message : String) -> CodeRunFailedError {
-  CodeRunFailedError(message)
+/// The wire code of one program-run failure kind.
+pub fn CodeRunErrorCode::code(self : CodeRunErrorCode) -> String {
+  match self {
+    RunFailed => "CODE_RUN_FAILED"
+    RunUnavailable => "CODE_RUN_UNAVAILABLE"
+  }
+}
+
+///|
+/// Thrown by `run_code` when the program run itself failed — a program
+/// exception, a budget expiry, a runtime-local abort, or substrate death — or
+/// could not start.
+///
+/// Source: `errors.ts:42-60` `CodeRunFailedError`. The TS class extends
+/// `HarnessError` with a code from `CODE_RUN_ERROR_CODES`; the port carries the
+/// code on the payload, following `json_schema.mbt`. The registry's execution
+/// pipeline converts it into a structured `isError` result whose text carries
+/// the failure kind plus the captured logs, so the model can self-correct.
+/// Caller cancellation uses the shared `AbortError` / `ABORTED` tool outcome,
+/// which the port's cancellation-free model does not have (see
+/// `execution.mbt`'s header).
+pub(all) suberror CodeRunFailedError {
+  /// The failure detail, plus which code it records.
+  CodeRunFailedError(String, CodeRunErrorCode)
+}
+
+///|
+/// Build one program-run failure. Source: `errors.ts:49` `constructor`.
+pub fn code_run_failed_error(
+  message : String,
+  code? : CodeRunErrorCode = RunFailed,
+) -> CodeRunFailedError {
+  CodeRunFailedError(message, code)
 }
 
 ///|
 /// Stable machine-routable code of one program-run failure.
-/// Source: `ptc.ts:198` `CODE_RUN_FAILED`.
-pub fn CodeRunFailedError::code(_self : CodeRunFailedError) -> String {
-  "CODE_RUN_FAILED"
+/// Source: `errors.ts:49-52` — the `code` the constructor recorded.
+pub fn CodeRunFailedError::code(self : CodeRunFailedError) -> String {
+  match self {
+    CodeRunFailedError(_, code) => code.code()
+  }
 }
 
 ///|
 /// The rendered message of one program-run failure.
-/// Source: `ptc.ts:197` — the `message` the constructor was given.
+/// Source: `errors.ts:49` — the `message` the constructor was given.
 pub fn CodeRunFailedError::message(self : CodeRunFailedError) -> String {
   match self {
-    CodeRunFailedError(message) => message
+    CodeRunFailedError(message, _) => message
   }
 }
 
@@ -647,154 +648,12 @@ pub fn json_normalize_args(value : Json?) -> JsonNormalizedArgs raise Error {
   { dispatched: snapshot, logged, }
 }
 
-///|
-/// Two-space JSON presentation, matching the shallow `run_code` text contract.
-/// Source: `ptc.ts:228` `JSON_INDENT`.
-const JSON_INDENT : String = "  "
-
-///|
-/// The total indentation budget of one rendered subtree.
-///
-/// Source: `ptc.ts:235` `MAX_JSON_INDENT_CHARS` — ECMAScript caps
-/// `JSON.stringify`'s `space` string at ten characters, and the renderer caps
-/// TOTAL indentation there too, compacting deeper subtrees so formatted output
-/// stays linear in the canonical JSON size.
-const MAX_JSON_INDENT_CHARS : Int = 10
-
-///|
-/// A pending fragment in the iterative JSON presentation traversal.
-/// Source: `ptc.ts:238` `JsonRenderTask`.
-priv enum JsonRenderTask {
-  /// Literal text to append verbatim.
-  RenderText(String)
-  /// One value to render, its container depth, and whether an ancestor already
-  /// exceeded the indentation budget.
-  RenderValue(Json, Int, Bool)
-}
-
-///|
-/// Render one non-string JSON root without recursive traversal or unbounded
-/// indentation growth.
-///
-/// Source: `ptc.ts:245` `renderJsonValue`. The traversal keeps its own stack
-/// because a result tree thousands of levels deep would otherwise exhaust the
-/// call stack, and it compacts every subtree past `MAX_JSON_INDENT_CHARS` so a
-/// deep tree costs linear, not quadratic, space.
-fn render_json_value(value : Json) -> String {
-  let chunks : Array[String] = []
-  let tasks : Array[JsonRenderTask] = [RenderValue(value, 0, false)]
-  while tasks.length() > 0 {
-    let task = match tasks.pop() {
-      Some(task) => task
-      None => break
-    }
-    match task {
-      RenderText(text) => chunks.push(text)
-      RenderValue(current, depth, parent_compact) =>
-        match current {
-          Json::Null => chunks.push("null")
-          Json::True => chunks.push("true")
-          Json::False => chunks.push("false")
-          // `String(number)` in TS; the fresh `Json::number` drops any parsed
-          // `repr`, which is what `String` reads past.
-          Json::Number(number, ..) =>
-            chunks.push(Json::number(number).stringify())
-          Json::String(text) => chunks.push(Json::string(text).stringify())
-          Json::Array(items) => {
-            let compact = parent_compact ||
-              (depth + 1) * JSON_INDENT.length() > MAX_JSON_INDENT_CHARS
-            chunks.push("[")
-            if items.length() == 0 {
-              chunks.push("]")
-              continue
-            }
-            let child_depth = depth + 1
-            tasks.push(
-              RenderText(
-                if compact {
-                  "]"
-                } else {
-                  "\n\{JSON_INDENT.repeat(depth)}]"
-                },
-              ),
-            )
-            for index = items.length() - 1; index >= 0; index = index - 1 {
-              tasks.push(RenderValue(items[index], child_depth, compact))
-              tasks.push(
-                RenderText(
-                  if compact {
-                    if index == 0 {
-                      ""
-                    } else {
-                      ","
-                    }
-                  } else if index == 0 {
-                    "\n\{JSON_INDENT.repeat(child_depth)}"
-                  } else {
-                    ",\n\{JSON_INDENT.repeat(child_depth)}"
-                  },
-                ),
-              )
-            }
-          }
-          Json::Object(entries) => {
-            let compact = parent_compact ||
-              (depth + 1) * JSON_INDENT.length() > MAX_JSON_INDENT_CHARS
-            // MoonBit's `Map` is a linked hash map, so this is the TS
-            // `Object.keys` order.
-            let keys : Array[String] = []
-            for key, _ in entries {
-              keys.push(key)
-            }
-            chunks.push("{")
-            if keys.length() == 0 {
-              chunks.push("}")
-              continue
-            }
-            let child_depth = depth + 1
-            tasks.push(
-              RenderText(
-                if compact {
-                  "}"
-                } else {
-                  "\n\{JSON_INDENT.repeat(depth)}}"
-                },
-              ),
-            )
-            for index = keys.length() - 1; index >= 0; index = index - 1 {
-              let key = keys[index]
-              let item = match entries.get(key) {
-                Some(item) => item
-                None => continue
-              }
-              tasks.push(RenderValue(item, child_depth, compact))
-              tasks.push(
-                RenderText(
-                  if compact {
-                    "\{if index == 0 { "" } else { "," }}\{quoted(key)}:"
-                  } else {
-                    "\{if index == 0 { "\n" } else { ",\n" }}\{JSON_INDENT.repeat(child_depth)}\{quoted(key)}: "
-                  },
-                ),
-              )
-            }
-          }
-        }
-    }
-  }
-  chunks.join("")
-}
-
-///|
-/// Render one present program completion value for the model-facing result
-/// text: a string is its own presentation, everything else is pretty JSON.
-/// Source: `ptc.ts:283` `renderValue`.
-pub fn render_value(value : Json) -> String {
-  match value {
-    Json::String(text) => text
-    _ => render_json_value(value)
-  }
-}
+// 0.2.2 (`656533bde1`) deleted `JSON_INDENT`, `MAX_JSON_INDENT_CHARS`,
+// `JsonRenderTask`, `renderJsonValue`, and `renderValue` with the `result`
+// field of the outer output: a TypeScript-only runtime discards the program's
+// completion value (`discardCompletion: true`), so no canonical value reaches
+// the model-facing renderer any more. The port deletes the same block rather
+// than keeping a formatter with no producer.
 
 ///|
 /// One field of a JSON object, or `None` for a missing field or a non-object.
@@ -806,13 +665,16 @@ fn json_field(value : Json, key : String) -> Json? {
 }
 
 ///|
-/// The `run_code` output schema: the captured logs, the optional program
-/// result, and the sandbox facts the host observed.
+/// The `run_code` output schema: the captured logs, the truncation marker, and
+/// the sandbox facts the host observed.
 ///
-/// Source: `ptc.ts:346-363` `output.schema`, the author spec `defineTool`
-/// compiles. No case in `tests/ptc.spec.ts` pins this record; the fields, their
-/// types and their requiredness are read off the source literal and
-/// `docs/tool-catalog.md`'s generated `run_code` entry.
+/// Source: `ptc.ts:277-292` `output.schema`, the author spec `defineTool`
+/// compiles. 0.2.2 (`656533bde1`) removed the `result` field with the last
+/// Python runtime — a TypeScript program's completion value is discarded — and
+/// added `outputTruncated` (`dfc7dbf648`), the fact the renderer turns into the
+/// truncation notice. No case in `tests/ptc.spec.ts` pins this record; the
+/// fields, their types and their requiredness are read off the source literal
+/// and `docs/tool-catalog.md`'s generated `run_code` entry.
 fn run_code_output_schema_spec() -> Json {
   json_object([
     ("type", Json::string("object")),
@@ -828,7 +690,7 @@ fn run_code_output_schema_spec() -> Json {
             ("items", json_object([("type", Json::string("string"))])),
           ]),
         ),
-        ("result", json_object([("type", Json::string("json"))])),
+        ("outputTruncated", json_object([("type", Json::string("boolean"))])),
         (
           "sandbox",
           json_object([
@@ -882,12 +744,13 @@ pub fn run_code_output_schema() -> Json raise Error {
 }
 
 ///|
-/// Present one `run_code` output: the captured logs, then the curated result,
-/// then the sandbox facts, or the empty-run notice when all three are absent.
+/// Present one `run_code` output: the captured logs, the truncation notice,
+/// then the sandbox facts, or the empty-run notice when nothing was observed.
 ///
-/// Source: `ptc.ts:364-370` `output.render`. The escalation clause is resolved
-/// at render time against the same runtime the schema reads, so a denial
-/// explanation matches the schema the model was given.
+/// Source: `ptc.ts:181-196` `renderRunOutput`, restricted to the text lane the
+/// port carries (the ordered text/image output is host vocabulary). The
+/// escalation clause is resolved at render time against the same runtime the
+/// schema reads, so a denial explanation matches the schema the model was given.
 fn render_run_code_output(
   peek_runtime : () -> PtcRuntimeSeam?,
   value : Json,
@@ -909,14 +772,10 @@ fn render_run_code_output(
   if logs.length() > 0 {
     parts.push(logs)
   }
-  match json_field(value, "result") {
-    Some(result) => {
-      let rendered = render_value(result)
-      if rendered.length() > 0 {
-        parts.push(rendered)
-      }
-    }
-    None => ()
+  if json_field(value, "outputTruncated") is Some(Json::True) {
+    parts.push(
+      "Program completed. Output was truncated; read current state for missing information without repeating completed actions.",
+    )
   }
   let sandbox = json_field(value, "sandbox")
   match sandbox {

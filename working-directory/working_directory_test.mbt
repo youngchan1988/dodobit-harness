@@ -1,14 +1,17 @@
-// Blackbox tests for the working-directory service and its tool.
+// Blackbox tests for the working-directory service, its stored-change rules,
+// and its typed failures.
 //
 // Ported from deepseek-harness
-// `packages/session/working-directory/tests/working-directory.spec.ts` (the
-// 19 `it` blocks, 22 runtime cases) reduced to the cases a synchronous,
-// seam-backed port can observe. The async-timing cases — concurrent relative
-// changes interleaving through the per-Session promise chain
-// (`serializes concurrent relative changes`), the `admission.spec.ts`
-// pre-step/prepareCall pair, and every timer-advanced window — have no
-// synchronous counterpart and are documented in the service header's
-// deviation notes rather than transplanted.
+// `packages/session/working-directory/tests/working-directory.spec.ts`, the
+// added `tests/stored-changes.spec.ts` (host moves beside a log that still
+// holds deprecated `working-directory/change` events), and the error-code cases
+// of the same suite. Cases a synchronous, seam-backed port cannot observe —
+// concurrent relative changes interleaving through the per-Session promise
+// chain, the `working-directory/access` waterfall, and every timer-advanced
+// window — are documented in the service header's deviation notes rather than
+// transplanted. The model-facing `working_directory` tool is gone: upstream
+// deleted `tool-working-directory`, and only the host-callable service
+// operations remain.
 
 ///|
 /// The host's service value type for these tests.
@@ -37,6 +40,7 @@ struct Fixture {
   agents : @agent.AgentRegistry[TestService]
   prompt : @system_prompt.SystemPrompt[TestService]
   sessions : @session.SessionStore
+  projections : @session_projection.SessionProjectionRegistry[TestService]
   service : @working_directory.WorkingDirectoryService[TestService]
   dispose : () -> Unit
 }
@@ -63,6 +67,12 @@ fn mount(
   let projections = @session_projection.SessionProjectionRegistry::new(
     ctx, sessions,
   )
+  // Admission reads the committed `systemSections` projection; every assembly
+  // built from an Agent carries its Session.
+  match prompt.register_admission(projections) {
+    Ok(_) => ()
+    Err(message) => abort("admission registration rejected: " + message)
+  }
   let service = match
     @working_directory.WorkingDirectoryService::new(
       ctx,
@@ -81,7 +91,7 @@ fn mount(
   let _ = agents.provide(fn(_) { { _wd: None, } })
   let _ = prompt.register(fn(_) { { _wd: None, } })
   let _ = service.register(fn(_) { { _wd: Some(service), } })
-  { ctx, agents, prompt, sessions, service, dispose, }
+  { ctx, agents, prompt, sessions, projections, service, dispose, }
 }
 
 ///|
@@ -147,45 +157,12 @@ fn agent_over(
 /// Enter and announce one agent in the fixture registry, so the service's
 /// assemble guard and the tool can resolve it.
 fn publish_agent(fixture : Fixture, agent : @agent.Agent[TestService]) -> Unit {
-  let _detach = fixture.agents.enter(agent, None) catch {
+  let _detach = fixture.agents.enter(agent) catch {
     error => abort("agent enter rejected: " + error.message())
   }
   fixture.agents.announce(agent, @agent.Startup) catch {
     error => abort("agent announce rejected: " + error.message())
   }
-}
-
-///|
-/// One agent mounted in a fresh scope, so `scope_of` names it.
-fn scoped_agent_over(
-  fixture : Fixture,
-  id : String,
-  cwd : String?,
-  notices : Array[@llm.Message],
-) -> @agent.Agent[TestService] {
-  let key = @scope.ScopeKey::new()
-  let scope = match @scope.create_scope(fixture.ctx, key) {
-    Ok(scope) => scope
-    Err(_error) => abort("scope rejected")
-  }
-  let session = fixture.sessions.create(
-    id=@session.session_id(id),
-    options=@session.Created({
-      seed: None,
-      inherited_event_count: None,
-      meta: Some(no_meta(cwd)),
-    }),
-  ) catch {
-    error => abort("session create rejected: " + error.message())
-  }
-  let agent = @agent.Agent::new(
-    id=session.id(),
-    session~,
-    ctx=scope.ctx(),
-    driver=recording_driver(notices),
-  )
-  publish_agent(fixture, agent)
-  agent
 }
 
 ///|
@@ -230,12 +207,12 @@ fn rejection(action : () -> Unit raise) -> String {
 }
 
 ///|
-/// The `cwd` of the LAST change event a session's log holds, or `None`.
+/// The `cwd` of the LAST Host move a session's log holds, or `None`.
 fn logged_cwd(session : @session.Session) -> String? {
   let mut found : String? = None
   for event in session.own_events() {
     match event.data {
-      @session.Extension(name, data) if name == "working-directory/change" =>
+      @session.Extension(name, data) if name == "workspace-root/change" =>
         match data {
           Object(entries) =>
             match entries.get("cwd") {
@@ -248,6 +225,27 @@ fn logged_cwd(session : @session.Session) -> String? {
     }
   }
   found
+}
+
+///|
+/// The `cwd` payloads of every Host move a session's log holds.
+fn logged_moves(session : @session.Session) -> Array[String] {
+  let moves : Array[String] = []
+  for event in session.own_events() {
+    match event.data {
+      @session.Extension(name, data) if name == "workspace-root/change" =>
+        match data {
+          Object(entries) =>
+            match entries.get("cwd") {
+              Some(String(path)) => moves.push(path)
+              _ => ()
+            }
+          _ => ()
+        }
+      _ => ()
+    }
+  }
+  moves
 }
 
 ///|
@@ -289,7 +287,7 @@ fn replay_projection(
       },
       fn(state, event) {
         match event.data {
-          @session.Extension(name, data) if name == "working-directory/change" =>
+          @session.Extension(name, data) if name == "workspace-root/change" =>
             match data {
               Object(entries) =>
                 match entries.get("cwd") {
@@ -301,7 +299,7 @@ fn replay_projection(
           _ => state
         }
       },
-      state_version=1,
+      state_version=3,
     ),
   ) catch {
     error => abort("projection rejected: " + error.message())
@@ -393,7 +391,7 @@ test "recovery with no surviving original fails closed" {
       let _ = fixture.service.ensure(agent)
       ()
     }),
-    "working-directory: directory does not exist: \"/also-gone\"",
+    "working-directory: directory does not exist: \"/also-gone\"; the current working directory \"/also-gone\" is also unavailable",
   )
   assert_eq(logged_cwd(agent.session), None)
   assert_eq(notices.length(), 0)
@@ -410,7 +408,7 @@ test "empty and non-directory paths are rejected without durable change" {
       let _ = fixture.service.set(agent, "")
       ()
     }),
-    "working-directory: cd must not be empty",
+    "working-directory: path must not be empty",
   )
   assert_eq(
     rejection(fn() raise Error {
@@ -532,49 +530,255 @@ test "the required context renders the current directory and survives stripping"
 }
 
 ///|
-test "the working_directory tool reads and changes the directory" {
-  let fixture = mount(directories=["/proj", "/proj/child"])
-  let agent = scoped_agent_over(fixture, "owner", Some("/proj"), [])
-  let definition = @tool_working_directory.working_directory_tool(
-    fixture.service,
-    agents=fixture.agents,
-  ) catch {
-    error => abort("tool build rejected: " + error.to_string())
+/// One stored `working-directory/change` event, the deprecated form earlier
+/// releases wrote.
+fn stored_change(directory : String) -> @session.SessionEventData {
+  @session.Extension(
+    "working-directory/change",
+    Json::object({ "cwd": Json::string(directory) }),
+  )
+}
+
+///|
+test "a stored working-directory/change moves nothing" {
+  let fixture = mount(directories=["/proj", "/proj/inside", "/outside"])
+  let agent = agent_over(fixture, "stored", Some("/proj"), [])
+  for stored in ["/proj/inside", "/outside", "/proj"] {
+    let _ = agent.session.append(stored_change(stored)) catch {
+      error => abort("stored change rejected: " + error.message())
+    }
+    assert_eq(fixture.service.get(agent.session), "/proj")
+    assert_eq(
+      fixture.projections.state_of(agent.session, "workingDirectory"),
+      Some(Json::string("/proj")),
+    )
   }
-  assert_eq(definition.name, "working_directory")
-  let scope = @scope.scope_of(agent.ctx())
-  let base : @tools.ToolRunContext = {
-    call_id: @llm.tool_call_id("call-1"),
-    root_call_id: @llm.tool_call_id("call-1"),
-    name: "working_directory",
-    schema: None,
-    arguments: Json::object({}),
-    agent: scope,
-    parent: None,
-    token: @util.brand_string("token-1", @tools.ToolExecutionTokenTag),
-    defer_context: fn(_message) { () },
-    conclude_turn: fn() { () },
+  // The next request tells the model the Host's directory, not the stored one.
+  let context = @agent.assemble_context_for(agent).with_field(
+    @agent.agent_id_field,
+    Json::string(agent.id().value),
+  )
+  let assembly = match fixture.prompt.assemble(context~) {
+    Ok(assembly) => assembly
+    Err(message) => abort("assemble rejected: " + message)
   }
-  // No cd: read (ensure).
-  let read = (definition.execute)(Json::object({}), base) catch {
-    error => abort("tool read rejected: " + error.to_string())
+  let rendered = match @system_prompt.render_context_snapshot(assembly) {
+    Ok(text) => text
+    Err(message) => abort("render rejected: " + message)
   }
-  assert_eq(read, Json::object({ "cwd": Json::string("/proj") }))
-  // cd: change.
-  let changed = (definition.execute)(
-    Json::object({ "cd": Json::string("child") }),
-    { ..base, arguments: Json::object({ "cd": Json::string("child") }), },
-  ) catch {
-    error => abort("tool change rejected: " + error.to_string())
+  assert_true(rendered.contains("Current working directory: \"/proj\"."))
+  (fixture.dispose)()
+}
+
+///|
+test "host moves follow a log that also holds stored changes" {
+  let fixture = mount(directories=["/proj", "/proj/inside", "/outside"])
+  let agent = agent_over(fixture, "host-moved", Some("/proj"), [])
+  let _ = agent.session.append(stored_change("/proj/inside")) catch {
+    error => abort("stored change rejected: " + error.message())
   }
-  assert_eq(changed, Json::object({ "cwd": Json::string("/proj/child") }))
-  // Without an agent the tool refuses.
+  // The stored change moved nothing, so a Host move to the same directory is
+  // a change of its own.
+  assert_eq(fixture.service.set(agent, "/proj/inside"), "/proj/inside")
+  assert_eq(fixture.service.set(agent, "/outside"), "/outside")
+  assert_eq(logged_moves(agent.session), ["/proj/inside", "/outside"])
+  let _ = agent.session.append(stored_change("/proj")) catch {
+    error => abort("stored change rejected: " + error.message())
+  }
+  assert_eq(fixture.service.get(agent.session), "/outside")
   assert_eq(
-    rejection(fn() raise Error {
-      let _ = (definition.execute)(Json::object({}), { ..base, agent: None, })
-      ()
-    }),
-    "working_directory requires an agent Session",
+    fixture.projections.state_of(agent.session, "workingDirectory"),
+    Some(Json::string("/outside")),
   )
   (fixture.dispose)()
+}
+
+///|
+test "a version-1 projection row refolds the journal instead of being trusted" {
+  let fixture = mount(directories=["/proj", "/proj/child"])
+  let agent = agent_over(fixture, "refolded", Some("/proj"), [])
+  let _ = fixture.service.set(agent, "/proj/child")
+  let events = agent.session.snapshot_events()
+  let stale = @session_projection.ProjectionCheckpointRow::new(
+    1,
+    @session.At(events[events.length() - 1].seq),
+    Json::string("/stale"),
+  )
+  let checkpoint : @session_projection.ProjectionCheckpoint = Map([
+    ("workingDirectory", stale),
+  ])
+  let restored = fixture.projections.restore(
+    checkpoint,
+    events,
+    offset(0),
+    header_of("refolded", Some("/proj")),
+    offset(0),
+  ) catch {
+    error => abort("restore rejected: " + error.message())
+  }
+  let row = match restored.checkpoint.get("workingDirectory") {
+    Some(row) => row
+    None => abort("no workingDirectory row")
+  }
+  assert_eq(row.ver, 3)
+  assert_eq(row.val, Json::string("/proj/child"))
+  (fixture.dispose)()
+}
+
+///|
+test "typed failures carry their upstream codes" {
+  let fixture = mount(directories=["/proj"])
+  let agent = agent_over(fixture, "owner", Some("/proj"), [])
+  assert_eq(
+    rejection(fn() raise Error {
+      let _ = fixture.service.set(agent, "")
+      ()
+    }),
+    "working-directory: path must not be empty",
+  )
+  match
+    (try {
+      let _ = fixture.service.set(agent, "")
+      Ok(())
+    } catch {
+      error => Err(error)
+    }) {
+    Ok(_) => fail("an empty path must be rejected")
+    Err(@working_directory.WorkingDirectoryError::EmptyPath) =>
+      assert_eq(
+        @working_directory.WorkingDirectoryError::EmptyPath.code(),
+        Some("WORKING_DIRECTORY_INVALID"),
+      )
+    Err(_) => fail("unexpected failure arm")
+  }
+  match
+    (try {
+      let _ = fixture.service.set(agent, "missing")
+      Ok(())
+    } catch {
+      error => Err(error)
+    }) {
+    Ok(_) => fail("a missing directory must be rejected")
+    Err(@working_directory.WorkingDirectoryError::DirectoryMissing(_)) =>
+      assert_eq(
+        @working_directory.WorkingDirectoryError::DirectoryMissing("missing").code(),
+        Some("WORKING_DIRECTORY_NOT_FOUND"),
+      )
+    Err(_) => fail("unexpected failure arm")
+  }
+  (fixture.dispose)()
+}
+
+///|
+test "recovery reports the original project and the recorded directory as unavailable" {
+  let before = mount(directories=["/proj", "/proj/old"])
+  let owner = agent_over(before, "owner", Some("/proj"), [])
+  let _ = before.service.set(owner, "/proj/old")
+  // The same log on a filesystem where both the recorded directory and the
+  // original project are gone.
+  let after = mount(directories=[], default="/fallback")
+  let restored = restored_agent(
+    after,
+    "owner",
+    Some("/proj"),
+    owner.session.snapshot_events(),
+    [],
+  )
+  match
+    (try {
+      let _ = after.service.ensure(restored)
+      Ok(())
+    } catch {
+      error => Err(error)
+    }) {
+    Ok(_) => fail("missing original must fail")
+    Err(
+      @working_directory.WorkingDirectoryError::Unavailable(original, current)
+    ) => {
+      assert_eq(original, "/proj")
+      assert_eq(current, "/proj/old")
+      assert_eq(
+        @working_directory.WorkingDirectoryError::Unavailable(
+          "/proj", "/proj/old",
+        ).code(),
+        Some("WORKING_DIRECTORY_UNAVAILABLE"),
+      )
+    }
+    Err(error) => fail("unexpected failure arm: " + error.message())
+  }
+  (before.dispose)()
+  (after.dispose)()
+}
+
+///|
+test "the disposed owning context answers the unavailable code" {
+  let fixture = mount(directories=["/proj"])
+  let key = @scope.ScopeKey::new()
+  let scope = match @scope.create_scope(fixture.ctx, key) {
+    Ok(scope) => scope
+    Err(_error) => abort("scope rejected")
+  }
+  let session = fixture.sessions.create(
+    id=@session.session_id("disposed"),
+    options=@session.Created({
+      seed: None,
+      inherited_event_count: None,
+      meta: Some(no_meta(Some("/proj"))),
+    }),
+  ) catch {
+    error => abort("session rejected: " + error.message())
+  }
+  let scoped = @agent.Agent::new(
+    id=session.id(),
+    session~,
+    ctx=scope.ctx(),
+    driver=recording_driver([]),
+  )
+  publish_agent(fixture, scoped)
+  scope.dispose()
+  match
+    (try {
+      let _ = fixture.service.ensure(scoped)
+      Ok(())
+    } catch {
+      error => Err(error)
+    }) {
+    Ok(_) => fail("a disposed context must be rejected")
+    Err(@working_directory.WorkingDirectoryError::AgentInactive) =>
+      assert_eq(
+        @working_directory.WorkingDirectoryError::AgentInactive.code(),
+        Some("WORKING_DIRECTORY_UNAVAILABLE"),
+      )
+    Err(error) => fail("unexpected failure arm: " + error.message())
+  }
+  (fixture.dispose)()
+}
+
+///|
+test "errno classification keeps the shared filesystem codes" {
+  let classified = @working_directory.fs_error_from_errno(
+    "read", "~/a", "ENOENT", "",
+  )
+  assert_eq(classified.message, "cannot read \"~/a\": not found")
+  assert_eq(classified.code.name(), "FS_NOT_FOUND")
+  assert_eq(
+    @working_directory.fs_error_from_errno("stat", "a", "EPERM", "").code.name(),
+    "FS_PERMISSION_DENIED",
+  )
+  assert_eq(
+    @working_directory.fs_error_from_errno("write", "a", "EISDIR", "").code.name(),
+    "FS_NOT_REGULAR_FILE",
+  )
+  let unclassified = @working_directory.fs_error_from_errno(
+    "read", "a", "ELOOP", "ELOOP: injected",
+  )
+  assert_eq(unclassified.message, "cannot read \"a\": ELOOP: injected")
+  assert_eq(unclassified.code.name(), "FS_IO_ERROR")
+  assert_eq(@working_directory.fs_error_codes.length(), 16)
+  assert_eq(
+    @working_directory.fs_error_code_of("FS_PATCH_MISMATCH").map(fn(code) {
+      code.name()
+    }),
+    Some("FS_PATCH_MISMATCH"),
+  )
 }

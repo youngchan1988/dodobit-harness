@@ -69,6 +69,27 @@
 //   (`f2f563c681`).
 // - `Fiber::config` starts as the raw input at mount, so it is defined before
 //   the first activation; TS's `effectiveConfig` is `undefined` until then.
+// - rc.12's `update()` resolves the candidate before it replaces anything, so a
+//   rejected config leaves both the raw input and the running config untouched;
+//   the port keeps that order. The `internal/commit` persistence notification
+//   and the pending-restart publish guard have no counterpart: there is no
+//   persistence hook and no update waterfall a listener could veto.
+// - rc.12 makes a dependency change while the fiber is `FAILED` a no-op
+//   (`fiber.ts:655-656`): only `update()`, which clears the error, recovers it.
+//   The port adds the same guard at the top of `set_epoch`.
+// - rc.12 notifies a provider's dependents as it leaves `ACTIVE`, before its own
+//   effects are disposed, and keeps the provision registered until the
+//   dependents finish (`fiber.ts:609-623`, `:734-770`). The port notifies at
+//   the same point; the wait is unnecessary because a dependent's teardown runs
+//   synchronously inside `notify`. The `committed` per-fiber snapshot and
+//   `Impl.dependents` bookkeeping are not ported — service reads go through
+//   `Context::get` rather than a proxy carrying the reader's committed view, so
+//   a dependent's teardown still sees a provider in `UNLOADING` as unavailable.
+// - `Impl.uid` and the revision-prefixed epoch of rc.11 (`fiber.ts:639-643`)
+//   are not ported: the epoch keeps naming the providing owner. A re-provision
+//   necessarily withdraws the old implementation first, and that notification
+//   already drives the dependent's transition, so a separate provision identity
+//   has no observable effect without the unported committed view.
 
 ///|
 /// Lifecycle state of one plugin instance.
@@ -463,17 +484,18 @@ fn[V] Fiber::mount(
   config : Config,
 ) -> Fiber[V] {
   let owner = Owner::plugin(plugin.name)
-  // `fiber.ts:238-245`: the declaration's intercept configs are installed on the
-  // fiber's own context, so a service this plugin injects resolves the config it
-  // asked for without the parent context seeing it. Each entry is one more
-  // `intercept` link, exactly the shadow the TS prototype chain creates.
-  let mut ctx = parent.extend_owned(owner)
+  // `fiber.ts:238-245` + `service.ts:99-112`: the declaration's object-form
+  // configs are carried by the fiber's own context as *inject metadata*, which
+  // resolves at the lowest precedence — an ancestor `ctx.intercept()` overrides
+  // it. rc.12 moved this off the intercept chain for exactly that reason.
+  let inject_configs : Map[String, Config] = Map([])
   for entry in plugin.inject.resolve() {
     match entry.1 {
-      Some(config) => ctx = ctx.intercept(entry.0, config)
+      Some(config) => inject_configs[entry.0] = config
       None => ()
     }
   }
+  let ctx = parent.extend_owned(owner, inject_configs)
   let fiber : Fiber[V] = {
     owner,
     ctx,
@@ -655,12 +677,15 @@ pub fn[V] Fiber::restart(self : Fiber[V]) -> Result[Unit, FiberError] {
 
 ///|
 /// Validate and apply a new config, then restart the plugin.
-/// Source: `fiber.ts:736-753` `update`.
+/// Source: `fiber.ts:801-840` `update`.
 ///
+/// An `ACTIVE` fiber resolves the candidate *before* anything is replaced, so a
+/// rejected config leaves both the raw input and the running config untouched.
 /// A fiber that is not `ACTIVE` stores the raw config and re-resolves
 /// dependencies instead of restarting, because config resolution may read
-/// injected services that are not there yet. A config that fails validation is
-/// reported without restarting anything.
+/// injected services that are not there yet. Either path clears the recorded
+/// failure: `update` is the only way a failed fiber recovers
+/// (`fiber.ts:655-656`).
 pub fn[V] Fiber::update(
   self : Fiber[V],
   config : Config,
@@ -669,8 +694,8 @@ pub fn[V] Fiber::update(
     Err(error) => return Err(error)
     Ok(_) => ()
   }
-  self.raw_config.val = config
   if self.state.val != Active {
+    self.raw_config.val = config
     self.error.val = None
     let _ = self.set_epoch(inactive_epoch)
     self.refresh()
@@ -678,8 +703,9 @@ pub fn[V] Fiber::update(
   }
   match self.resolve_config(config) {
     Err(error) => return Err(error)
-    Ok(resolved) => self.config.val = resolved
+    Ok(_) => ()
   }
+  self.raw_config.val = config
   self.error.val = None
   self.restart()
 }
@@ -768,6 +794,12 @@ fn[V] Fiber::set_epoch(self : Fiber[V], epoch : String) -> Bool {
   if epoch == old {
     return false
   }
+  // Source: `fiber.ts:655-656` — a failed fiber only recovers through
+  // `update()`, which clears the error; a dependency change neither retries the
+  // callback nor leaves the `FAILED` state.
+  if self.error.val is Some(_) {
+    return false
+  }
   self.epoch.val = epoch
   // The epoch is recorded before this check, exactly as in TS: a transition
   // already running re-reads it when it finishes, so a service that reappears
@@ -776,6 +808,7 @@ fn[V] Fiber::set_epoch(self : Fiber[V], epoch : String) -> Bool {
     return false
   }
   self.busy.val = true
+  let was_active = self.state.val == Active
   if epoch != inactive_epoch && old == inactive_epoch {
     self.state.val = Loading
     self.registry.emit_event(self, StatusChanged(Loading))
@@ -783,10 +816,29 @@ fn[V] Fiber::set_epoch(self : Fiber[V], epoch : String) -> Bool {
   } else {
     self.state.val = Unloading
     self.registry.emit_event(self, StatusChanged(Unloading))
+    // Source: `fiber.ts:609-623` + `:734-739` — leaving `ACTIVE` notifies the
+    // dependents *before* this fiber's own effects run, so a dependent may still
+    // reach the service while it tears down. TS then waits for the dependents;
+    // the sync port has already run them to completion here. This replaces the
+    // notification the provision disposer used to make after the effects had
+    // been drained.
+    if was_active {
+      self.notify_provisions()
+    }
     self.unload()
   }
   self.busy.val = false
   true
+}
+
+///|
+/// Wake the fibers that require a service this fiber provides.
+/// Source: `fiber.ts:617-622` — the scan of the reflect store for the
+/// implementations one fiber owns.
+fn[V] Fiber::notify_provisions(self : Fiber[V]) -> Unit {
+  for name in self.ctx.provided_names(self.owner.id) {
+    self.registry.notify([name], self.ctx)
+  }
 }
 
 ///|
@@ -907,7 +959,7 @@ fn[V] Fiber::unload(self : Fiber[V]) -> Unit {
 ///|
 /// Settle into the state the fiber's uid, error and epoch imply, and notify the
 /// dependents of everything this fiber provides.
-/// Source: `fiber.ts:581-595` `_updateState` — a state change emits
+/// Source: `fiber.ts:609-623` `_updateState` — a state change emits
 /// `internal/status`, and a crossing of `ACTIVE` wakes the fibers that require
 /// a service this one provides, because a service is only visible while its
 /// provider is active.
@@ -920,11 +972,10 @@ fn[V] Fiber::settle(self : Fiber[V]) -> Unit {
   // `derived_state` never returns a transient one. TS needs the guard because
   // two concurrent transitions can both land here.
   self.registry.emit_event(self, StatusChanged(next))
-  if old != Active && next != Active {
-    return
-  }
-  for name in self.ctx.provided_names(self.owner.id) {
-    self.registry.notify([name], self.ctx)
+  // Leaving `ACTIVE` is notified from `set_epoch`, before the effects drain;
+  // only entering it is left to the settled state.
+  if next == Active && old != Active {
+    self.notify_provisions()
   }
 }
 

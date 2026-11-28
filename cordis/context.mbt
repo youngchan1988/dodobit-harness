@@ -22,6 +22,17 @@
 // - The `symbols.isolate` / `symbols.intercept` maps become `Scope` chains of
 //   string keys. `extend` / `isolate` / `intercept` only ever add a link, so a
 //   lookup walks the same parent links TS walked with `Object.create`.
+// - rc.12's inject metadata is a map on the fiber's context (`inject` below)
+//   instead of a link on the intercept chain: a plugin's object-form `inject`
+//   config resolves at the *lowest* precedence, so an ancestor `intercept`
+//   overrides it (`service.ts:99-112`). `isolate(name)` drops the entry for
+//   `name`, which is rc.12's "an isolated context never falls back to the
+//   enclosing plugin's injected metadata" rule.
+// - `Context.root` becoming `ctx[symbols.root]` has no public counterpart: the
+//   port already keeps the root lookup private (`Context::root`), so there is
+//   no public `ctx.root` to remove. The `Service.config`/`resolveConfig` rename
+//   to `metadata`/`resolveIntercept` is likewise not mirrored: the port has no
+//   typed intercept-metadata layer, only the flat `Config` map.
 // - `accessor` / `mixin` (`reflect.ts:345-390`) are proxy machinery — they
 //   project a service onto `ctx.<key>` — and are replaced by explicit calls.
 //   `events` / `logger` as context services are not installed here: stage 1's
@@ -261,6 +272,12 @@ pub struct Context[V] {
   priv owner : Owner
   priv isolate : Scope[String]
   priv intercept : Scope[Config]
+  /// The object-form `inject` metadata of the fiber mounted on this context.
+  /// Source: `service.ts:99-112` — `resolveIntercept` prepends the admitting
+  /// fiber's injected value, so it is the lowest-precedence entry. Held here
+  /// rather than on the intercept chain because `isolate(name)` has to discard
+  /// it without affecting any other name.
+  priv inject : Map[String, Config]
   priv store : ServiceStore[V]
   priv registry : PluginRegistry[V]
 }
@@ -276,6 +293,7 @@ pub fn[V] Context::new() -> Context[V] {
     owner: Owner::root(),
     isolate: Scope::root(),
     intercept: Scope::root(),
+    inject: Map([]),
     store: ServiceStore::new(),
     registry: PluginRegistry::new(),
   }
@@ -307,6 +325,7 @@ pub fn[V] Context::extend_scope(self : Context[V]) -> Context[V] {
     owner: self.owner,
     isolate: self.isolate,
     intercept: self.intercept,
+    inject: self.inject,
     store: self.store,
     registry: self.registry,
   }
@@ -318,12 +337,17 @@ pub fn[V] Context::extend_scope(self : Context[V]) -> Context[V] {
 /// inherited `fiber` property with the child fiber, so the child's `effect` and
 /// `provide` register against the child fiber's disposal stack. Passing a fresh
 /// `Owner` here is that shadowing; every other scope is inherited unchanged.
-fn[V] Context::extend_owned(self : Context[V], owner : Owner) -> Context[V] {
+fn[V] Context::extend_owned(
+  self : Context[V],
+  owner : Owner,
+  inject : Map[String, Config],
+) -> Context[V] {
   {
     parent: Some(self),
     owner,
     isolate: self.isolate,
     intercept: self.intercept,
+    inject,
     store: self.store,
     registry: self.registry,
   }
@@ -393,6 +417,18 @@ pub fn[V] Context::isolate(
     owner: self.owner,
     isolate: Scope::child(self.isolate, name, label),
     intercept: self.intercept,
+    // rc.12: an isolated context never falls back to the enclosing plugin's
+    // injected metadata for the isolated name, so its entry is dropped. The
+    // other names keep the enclosing plugin's declarations.
+    inject: {
+      let kept : Map[String, Config] = Map([])
+      for key, config in self.inject {
+        if key != name {
+          kept[key] = config
+        }
+      }
+      kept
+    },
     store: self.store,
     registry: self.registry,
   }
@@ -413,6 +449,7 @@ pub fn[V] Context::intercept(
     owner: self.owner,
     isolate: self.isolate,
     intercept: Scope::child(self.intercept, name, config),
+    inject: self.inject,
     store: self.store,
     registry: self.registry,
   }
@@ -588,10 +625,11 @@ pub fn[V] Context::same_scope(
 }
 
 ///|
-/// Merge the intercept config recorded for `name` on this context's ancestors.
-/// Source: `service.ts:86-102` `[symbols.resolveConfig]` — entries closer to
-/// the root apply first, `base` is prepended and `head` appended, and the
-/// fallback merge is a shallow `Object.assign`.
+/// Merge the config recorded for `name` on this context's chain.
+/// Source: `service.ts:99-112` `[symbols.resolveIntercept]` — the admitting
+/// fiber's injected metadata applies first (rc.12: lowest precedence), then
+/// the intercept entries from the root down, `base` is prepended and `head`
+/// appended, and the fallback merge is a shallow `Object.assign`.
 pub fn[V] Context::resolve_config(
   self : Context[V],
   name : String,
@@ -599,6 +637,10 @@ pub fn[V] Context::resolve_config(
   head? : Config = Config::empty(),
 ) -> Config {
   let mut merged = base
+  match self.inject.get(name) {
+    Some(config) => merged = merged.merge(config)
+    None => ()
+  }
   for config in self.intercept.values(name) {
     merged = merged.merge(config)
   }

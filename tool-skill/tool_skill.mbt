@@ -18,10 +18,37 @@
 // **No working-directory lookup.** The TS handler resolved the caller's
 // cwd through `ctx.workingDirectory.ensure` (`:138`); the port's tool
 // takes the cwd its caller already holds.
+//
+// **Coded failures cross the tool boundary as `HarnessError`.** Upstream's
+// `skill` tool throws `ToolArgsError` for a malformed name and `SkillError`
+// for an unknown or non-model-invocable skill (0.2.3-alpha.2). The port
+// raises the shared `SkillError` with the same codes and re-expresses it as
+// the tool-result vocabulary's `HarnessError` (name `HarnessError`, same
+// code) because MoonBit has no error subclassing; the message is unchanged.
+//
+// **`excludedSkills` is not ported.** Upstream's new config hides exact
+// names from the catalog, named loads, and user invocations; it exists for
+// plugin bundles and profiles that scope Creator skills. This port has no
+// plugin bundle/profile config, and its catalog and user-invocation
+// surfaces are host-owned (`abi/skill_catalog.mbt`), so the exclusion list
+// would have no producer.
 
 ///|
 /// The tool name. Source: `index.ts:84`.
 pub let tool_name : String = "skill"
+
+///|
+/// Re-express one raised `SkillError` as the tool result's `HarnessError`,
+/// keeping its code; other failures pass through unchanged.
+fn[T] with_skill_error(action : () -> T raise Error) -> T raise Error {
+  action() catch {
+    error =>
+      match @skill.skill_error_info(error) {
+        Some((message, code)) => raise @llm.harness_error(message, code)
+        None => raise error
+      }
+  }
+}
 
 ///|
 /// The tool description. Source: `index.ts:85`.
@@ -126,51 +153,52 @@ pub fn[V] skill_tool(
     finalize_content: None,
     project_content: None,
     execute: fn(arguments, exec) raise Error {
-      let name = match arguments {
-        Object(entries) =>
-          match entries.get("name") {
-            Some(String(name)) => name
-            _ =>
-              raise Failure("invalid skill name: expected a non-empty string")
-          }
-        _ => raise Failure("invalid skill name: expected a non-empty string")
-      }
-      if !@skill.is_skill_name(name) {
-        raise Failure("invalid skill name \"" + name + "\"")
-      }
-      let lookup : @skill.SkillLookup = { cwd: None, }
-      let scope = exec.agent
-      let summary = registry
-        .list(lookup, scope?)
-        .find_or_empty(fn(skill) { skill.name == name })
-      match summary {
-        None =>
-          raise Failure(
-            "skill \"" + name + "\" is unknown or no longer available",
-          )
-        Some(summary) => {
-          if !summary.invocation.model_invocable {
-            raise Failure(
-              "skill \"" + name + "\" is not available to the model",
-            )
-          }
-          match registry.get(name, lookup, scope?) {
-            None =>
-              raise Failure(
-                "skill \"" + name + "\" is unknown or no longer available",
-              )
-            Some(definition) =>
-              Json::object({
-                "name": Json::string(definition.summary.name),
-                "provider": Json::string(definition.summary.provider),
-                "resourceBase": resource_base_json(
-                  definition.summary.resource_base,
-                ),
-                "content": Json::string(definition.content),
-              })
-          }
+      with_skill_error(fn() raise {
+        let name = match arguments {
+          Object(entries) =>
+            match entries.get("name") {
+              Some(String(name)) => name
+              _ =>
+                raise @tools.ToolArgsError([
+                  "invalid skill name: expected a non-empty string",
+                ])
+            }
+          _ =>
+            raise @tools.ToolArgsError([
+              "invalid skill name: expected a non-empty string",
+            ])
         }
-      }
+        if !@skill.is_skill_name(name) {
+          raise @tools.ToolArgsError(["invalid skill name \"" + name + "\""])
+        }
+        let lookup : @skill.SkillLookup = { cwd: None, }
+        let scope = exec.agent
+        let summary = match
+          registry
+          .list(lookup, scope?)
+          .find_or_empty(fn(skill) { skill.name == name }) {
+          Some(summary) => summary
+          None => raise @skill.NotFound(name)
+        }
+        if !summary.invocation.model_invocable {
+          raise @skill.NotModelInvocable(name)
+        }
+        let definition = match registry.get(name, lookup, scope?) {
+          Some(definition) => definition
+          None => raise @skill.NotFound(name)
+        }
+        // The definition that actually loads decides model invocation, not
+        // the summary it was listed under.
+        if !definition.summary.invocation.model_invocable {
+          raise @skill.NotModelInvocable(name)
+        }
+        Json::object({
+          "name": Json::string(definition.summary.name),
+          "provider": Json::string(definition.summary.provider),
+          "resourceBase": resource_base_json(definition.summary.resource_base),
+          "content": Json::string(definition.content),
+        })
+      })
     },
   })
 }

@@ -132,18 +132,18 @@
 
 | 包 | TS 源 | 核心偏差 |
 | --- | --- | --- |
-| `working-directory` | `packages/session/working-directory` + `tool-working-directory` | `dsh-fs` 不移植：`FsSeam`（resolve/stat/process_path 三闭包）+ `memory_fs`；serialize/operations/lifecycle 无同步窗口；assemble 守卫内 ensure 失败降级为告警（waterfall 监听不可 raise） |
+| `working-directory` | `packages/session/working-directory`（`tool-working-directory` 已按上游删除） | `dsh-fs` 不移植：`FsSeam`（resolve/stat/process_path 三闭包 + `FsError`/`FS_*` 码 + errno 分类表）+ `memory_fs`；serialize/operations/lifecycle/`working-directory/access` 无同步窗口；assemble 守卫内 ensure 失败降级为告警（waterfall 监听不可 raise）；`workspace-root/change` 为唯一读入的移动事件，`working-directory/change` 只忽略 |
 | `telemetry` | `session/session-telemetry` + `session-telemetry-otel` + `telemetry/otel` | OTel SDK 管线为宿主接缝 `SessionLogReporter`；`feedback/committed` 捕获随 dsh-feedback 不移植；shutdown 无 deadline 竞速；redaction waterfall 为包内监听表 |
 | `jobs` | `jobs/jobs` + `jobs-local` + `tool-jobs` | 抽象注册表与本地实现合一（无 cordis 服务替换面）；`job_output` 的 wait/steer/pending 撤回不移植；完成通知注入（模型自己 kill 的不通知）；archive-admission 随 dsh-workspace 不移植 |
 | `preset` | `preset/agent-preset-registry` | cordis-plugin-loader 不移植：无 mounted tree/generation/bind/composeFrom/acquireScope/compositionInventory；`select` 校验 + 持久 selected 事件；entryListProblem 即激活诊断 |
 | `skill` | `skill/skill` + `skill-filesystem` + `tool-skill` | collect 缓存/revision 重试不移植（同步不可失效）；provider 同步 Result 化；watch（chokidar）不移植；frontmatter 为平面标量子集；durable session catalog 不移植 |
-| `interaction` | `user-approval` + `user-questions` + `tool-ask-user` + `permission-presets` | timed 问询窗口与其投影不移植；`answer` 用进程内登记表（重启丢失）；`/permission` 命令与 settings 默认不移植；sandbox/mode 事件与词汇落本包 |
-| `context` | `time-context` + `tmux-context` | `Intl.DateTimeFormat` → 可替换 formatter（默认 UTC）；浏览器时区恒 missing（无 user-rpc 生产者）；tmux 查询为 `TmuxLocationSource` 接缝（tty 验证归宿主）；shell 执行器不移植 |
-| `subagent` | `subagent/subagent` + `subagent-spawn/fork-in-process` + `tool-subagent` + `tool-subagent-control` | 激活管理器塌缩为子会话创建（执行/续期/interrupt/drain/远程面不移植）；`subagent` 工具返回 child_id（不等结果）；模型/preset 选择与 `list_subagent_models` 不移植；`list_agents` 仅 children 范围；chunked catalog → 平面数组 |
+| `interaction` | `user-approval` + `user-questions` + `tool-ask-user` + `permission-presets` | timed 问询窗口与其投影不移植；`answer` 用进程内登记表（重启丢失）；`/permission` 命令、settings 默认与 Typert `set` Remote 不移植（`set_preset` 以 `sessionId` 解析 live Session 并按 `gateway/bad-request` 拒绝）；回答者失败统一为 `PROVIDER_ERROR`，子代理按 Session `origin` 拒绝 `DELEGATED_CALLER`；sandbox/mode 事件与词汇落本包 |
+| `context` | `time-context` + `tmux-context` | `Intl.DateTimeFormat` → 可替换 formatter（默认 UTC）；浏览器时区恒 missing（无 user-rpc 生产者；上游取消的 `rpcId` 前置门在接缝上本就不存在）；tmux 查询为 `TmuxLocationSource` 接缝（tty 验证归宿主）；shell 执行器不移植 |
+| `subagent` | `subagent/subagent` + `subagent-spawn/fork-in-process` + `tool-subagent` + `tool-subagent-control` | 激活管理器塌缩为子会话创建（执行/续期/interrupt/drain/远程面不移植）；`subagent` 工具返回 child_id（不等结果）；模型/preset 选择与 `list_subagent_models` 不移植；`list_agents` 遍历整树枝（`lead` 根行 + 名称/描述/状态，保留 id，无容量）；catalog v3 名称与兄弟名准入随会话落日志；chunked catalog → 平面数组；archive-admission、结构化输出与激活容量不移植 |
 
 ### 事件词汇的对齐
 
-所有新事件类型（`working-directory/change`、`job/registered`、`job/settled`、`agent-preset/selected`、`approval/*`、`sandbox/mode`、`permission/preset`、`subagent/descriptor`、`subagent/catalog`）都以 `SessionEventData::Extension` 落日志，事件名已在 `session/known_event_types.mbt` 的既有词汇表内——与上游生成清单一致，无需改动。
+所有新事件类型（`workspace-root/change`、`working-directory/change`（只忽略）、`job/registered`、`job/settled`、`agent-preset/selected`、`approval/*`、`sandbox/mode`、`permission/preset`、`subagent/descriptor`、`subagent/catalog`）都以 `SessionEventData::Extension` 落日志，事件名已在 `session/known_event_types.mbt` 的既有词汇表内——与上游生成清单一致，无需改动。
 
 ---
 
@@ -176,3 +176,23 @@
 - v4 关系校验的 delivery marker 当前代判定改为 `seq >= inheritedEventCount`。
 - series start 且最新有效节点文本未变时不发 system 事件（保留 provider 前缀缓存，上游 `2676c67f32`）。
 - 阶段 7 修正了 7 条断言 rc.3 之前归一化行为的旧用例。
+
+---
+
+## 六、第四轮同步（deepseek-harness 0.2.3-alpha.2，2026-11-26）新增的偏差
+
+计划与逐阶段交付在 `docs/upstream-sync-0.2.3-alpha.2.zh-CN.md`。第一节链级主题 1、2、5、6、7 继续
+适用于本轮全部阶段，不重复列出；下表只记本轮**新做下的承接选择**（行为与上游一致的不算偏差）：
+
+| # | 主题 | 上游（TS）有什么 | 本仓承接 | 涉及包 |
+| --- | --- | --- | --- | --- |
+| 1 | 宿主交叉的注入形态 | 宿主能力由 cordis `ctx` 服务提供，测试直接替换服务 | `abi` 的 10 个 `extern "wasm"` 导入收进 `HostIo` 记录：`abi_init` 注入 `host_io_real()`，`build_world(io, …)` 与全部挂载路径只读该记录。bare/test 构建没有 `host` 导入对象，链接任一导入即无法实例化，这是让 ABI 可测的唯一承接方式 | `abi` |
+| 2 | 审批豁免按实例存放 | 审批策略读工具自身的只读元数据 | 本地纯读工具 + 清单 `readOnly` 工具存入 `HostState.readonly_tools`，判定为纯函数 `approval_gate_reason(name, policy, exempt_names)`；不再使用进程级 `pub let local_readonly_tools`（会跨 harness 实例泄漏） | `abi` |
+| 3 | 投影句柄显式挂载 | `Service.init` 里 `register` 投影，服务在注册前不可见 | `SystemPrompt::register_admission(registry)` 由宿主显式调用；未挂载时带 Session 的装配返回 `Err` 而不是隐式的 fiber 时序 | `system-prompt`、`abi` |
+| 4 | 捕获列表按 Session id 键控 | `WeakMap<Session, …>` 记每会话捕获 | `session_sources` 以 `Session::id` 为键；同一 id 的两个 detached 对象共享捕获列表（窄化） | `system-prompt` |
+| 5 | 系统段 order 与损坏索引 | 段 order 是任意数；损坏 `contentIndex` 由运行时校验拒绝 | `SystemPromptSectionKind::Active.order` 为 `Int`；投影 fold 没有 raise 通道，损坏的 `contentIndex` 折叠为空文本 | `system-prompt` |
+| 6 | FS 错误类型化 | `dsh-fs` 抛带 `code` 的 `HarnessError` | `FsSeam` 三闭包返回 `Result[_, FsError]`（共享 `FS_*` 码 + errno 分类），`WorkingDirectoryError::code()` 映射上游三码 | `working-directory` |
+| 7 | 权限预设的会话解析 | Session Controller 的 resolver 命名 `session` 资源，Typert Remote 读取 | `PermissionPresetSetRequest` 带 `session_id`，服务构造需要 `sessions~`，写入前在 store 定位 live Session，未知会话/preset 一律 `gateway/bad-request` | `interaction` |
+| 8 | 同步等待窗口 | `job_output` 可 `wait` + `timeout_ms`；技能 provider 可异步观测 | 同步端口无前台等待：`job_output` 只读当前输出，结算在下一次读取；`SkillProvider.list` 返回 `SkillProviderObservation`（候选 + `complete`），失败以 `SkillError` 四码封闭 | `jobs`、`tool-jobs`、`skill` |
+| 9 | 子代理命名与团队面 | catalog v3 名称、兄弟名预留、`send_message`/`wait_agent`/容量/排空 | 名称准入（`^[a-z][a-z0-9-]{0,31}$`、保留 `lead`、兄弟重名拒绝）随 catalog 落日志；没有 Team/消息/容量面，`list_agents` 以整树枝 + durable id 展示；`subagent` 工具回执仍是 `child_id` | `subagent`、`tool-subagent`、`tool-subagent-control` |
+| 10 | ABI 子代理仍是一次性同步 | 上游 spawn 返回后在后台执行并异步结算 | ABI 的 `subagent` 工具在父 turn 内同步跑完子 turn 并直接返回文本；子会话带 `origin=subagent`、`delegationDepth=1`，深度 1 即拒绝再派生（本轮未扩面） | `abi` |

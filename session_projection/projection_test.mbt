@@ -606,15 +606,20 @@ test "rejects a negative stateVersion at register time (registry.spec.ts:494)" {
 }
 
 ///|
-test "register() disposer removes the key (with its cells) and frees it for re-registration (registry.spec.ts:500)" {
+test "register() disposer removes the key from live faces and frees it for re-registration (registry.spec.ts:500)" {
   let (_ctx, registry, store) = mount()
   let session = create_session(store)
   let handle = register_unit(registry, marks_unit())
   let _ = append_mark(session, ["cached"])
   handle.dispose()
   assert_eq(sorted_keys(snapshot_of(registry, session).values).length(), 0)
+  // The released cell stays for `checkpoint` (see the released-unit case).
+  assert_eq(
+    row_at(checkpoint_of(registry, session), "test/marks").val,
+    marks(["cached"]),
+  )
   install(registry, marks_unit())
-  // Fresh registration rebuilds from the log, not from a stale cell.
+  // Fresh registration rebuilds from the log, not from the released cell.
   assert_eq(
     value_at(snapshot_of(registry, session).values, "test/marks"),
     marks(["cached"]),
@@ -1283,7 +1288,11 @@ test "retained reader folds new events after release without rejoining snapshots
   assert_eq(handle.state_of(session), jnum(2.0))
   assert_eq(changed.length(), 1)
   assert_eq(snapshot_of(registry, session).values.length(), 0)
-  assert_eq(checkpoint_of(registry, session).length(), 0)
+  // The checkpoint keeps the released cell exactly as the retained read
+  // advanced it: the reader folded turn 2 (seq 1) into `2`.
+  let released_row = row_at(checkpoint_of(registry, session), "test/reader")
+  assert_eq(released_row.seq, cursor(1))
+  assert_eq(released_row.val, jnum(2.0))
   // A Session the released unit never saw folds from the full log on demand.
   let later = create_session(store)
   let _ = append_turn_start(later, 1)
@@ -1374,6 +1383,129 @@ test "releases one reference once under double disposal and owner unload (regist
   assert_eq(handle.state_of(session), jnum(1.0))
   retained.dispose()
   assert_eq(snapshot_of(registry, session).values.length(), 0)
+}
+
+///|
+test "freezes a released unit: checkpoints keep its last cell while every live face skips it (registry.spec.ts:589)" {
+  let (_ctx, registry, store) = mount()
+  let session = create_session(store)
+  let marks_handle = register_unit(registry, marks_unit())
+  install(registry, count_unit())
+  let released = append_mark(session, ["released"])
+  assert_true(registry.summary_keys().contains("test/marks"))
+  marks_handle.dispose()
+
+  let after = append_mark(session, ["after"])
+  let fresh = create_session(store)
+  assert_false(registry.summary_keys().contains("test/marks"))
+  assert_eq(snapshot_of(registry, session).values.length(), 0)
+  assert_true(cached_snapshot_of(registry, session) is None)
+  // The deprecated key read reports a released key as absent, and its
+  // materializing pass advances only live units.
+  assert_eq(state_of(registry, session, "test/marks"), None)
+  assert_eq(state_of(registry, session, "test/count"), Some(jnum(2.0)))
+
+  // No drive, snapshot, or materializing read advanced the released cell.
+  let rows = checkpoint_of(registry, session)
+  assert_eq(sorted_row_keys(rows), ["test/count", "test/marks"])
+  assert_eq(row_at(rows, "test/marks").val, marks(["released"]))
+  assert_eq(row_at(rows, "test/marks").seq, cursor(released.seq.value))
+  assert_eq(row_at(rows, "test/count").val, jnum(2.0))
+  assert_eq(row_at(rows, "test/count").seq, cursor(after.seq.value))
+  // A Session created after the release never gets a cell for the unit.
+  let fresh_rows = checkpoint_of(registry, fresh)
+  assert_eq(sorted_row_keys(fresh_rows), ["test/count"])
+  assert_eq(row_index(row_at(fresh_rows, "test/count")), -1)
+
+  // Restore paths consult only live units, so the frozen row neither lowers
+  // the floor, gets viewed, nor comes back through a cold read.
+  assert_eq(registry.restore_floor(rows), Some(off(after.seq.value)))
+  assert_eq(view_checkpoint_of(registry, rows).length(), 0)
+  let events = [released, after]
+  let restored = restore_of(registry, rows, events, 0)
+  assert_eq(restored.snapshot.values.length(), 0)
+  assert_eq(sorted_row_keys(restored.checkpoint), ["test/count"])
+  let prepared = create_prepared_session(
+    "projection-hydrate-released",
+    events,
+    { ..restore_header(), id: sid("projection-hydrate-released"), },
+    0,
+  )
+  let hydrated = hydrate_of(registry, prepared, rows, events, 0)
+  assert_eq(hydrated.values.length(), 0)
+  assert_true(!checkpoint_of(registry, prepared).contains("test/marks"))
+}
+
+///|
+test "re-registering a released key refolds the Session instead of continuing the frozen cell (registry.spec.ts:634)" {
+  let (_ctx, registry, store) = mount()
+  let session = create_session(store)
+  let handle = register_unit(registry, marks_unit())
+  let _ = append_mark(session, ["released"])
+  handle.dispose()
+  let _ = append_mark(session, ["after"])
+  assert_eq(
+    row_at(checkpoint_of(registry, session), "test/marks").val,
+    marks(["released"]),
+  )
+  let replacement = register_unit(registry, marks_unit())
+  assert_eq(replacement.state_of(session), marks(["after"]))
+  assert_eq(
+    row_at(checkpoint_of(registry, session), "test/marks").val,
+    marks(["after"]),
+  )
+  assert_eq(
+    value_at(snapshot_of(registry, session).values, "test/marks"),
+    marks(["after"]),
+  )
+}
+
+///|
+test "binds a reader to one Session without reading state, and keeps it after release (registration-reader.spec.ts:44)" {
+  let (_ctx, registry, store) = mount()
+  let session = create_session(store)
+  let handle = register_unit(registry, counter_unit("test/reader", 1, 1))
+  let read = handle.reader_for(session)
+  // Binding reads nothing; the first call folds the log as it is at that time.
+  let _ = append_turn_start(session, 1)
+  assert_eq(read(), jnum(1.0))
+  handle.dispose()
+  let _ = append_turn_start(session, 2)
+  assert_eq(read(), jnum(2.0))
+  assert_eq(snapshot_of(registry, session).values.length(), 0)
+  // The checkpoint carries the released unit's cell as the retained reader
+  // last advanced it.
+  let row = row_at(checkpoint_of(registry, session), "test/reader")
+  assert_eq(row.seq, cursor(1))
+  assert_eq(row.val, jnum(2.0))
+}
+
+///|
+test "keeps the bound unit through owner release and version replacement (registration-reader.spec.ts:84)" {
+  let (_ctx, registry, store) = mount()
+  let session = create_session(store)
+  let handle = register_unit(registry, counter_unit("test/reader", 1, 1))
+  let read = handle.reader_for(session)
+  handle.dispose()
+  // The released entry has no cell yet, so the checkpoint is empty.
+  assert_eq(checkpoint_of(registry, session).length(), 0)
+  let replacement = register_unit(registry, counter_unit("test/reader", 2, 10))
+  let changed : Array[String] = []
+  let _ = registry.on_changed(fn(_changed, key, _value, _seq) {
+    changed.push(key)
+  })
+  let _ = append_turn_start(session, 1)
+  // The retained reader keeps folding its ORIGINAL unit; the replacement folds
+  // its own `init` over the full log.
+  assert_eq(read(), jnum(1.0))
+  assert_eq(handle.state_of(session), jnum(1.0))
+  assert_eq(replacement.state_of(session), jnum(10.0))
+  assert_eq(
+    value_at(snapshot_of(registry, session).values, "test/reader"),
+    jnum(10.0),
+  )
+  assert_eq(changed.length(), 1)
+  assert_eq(row_at(checkpoint_of(registry, session), "test/reader").ver, 2)
 }
 
 // ---------------------------------------------------------------------------

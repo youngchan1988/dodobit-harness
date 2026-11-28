@@ -41,7 +41,6 @@ test "registers exact entries, emits lifecycle events, and unregisters on owner 
   let dispose = register(registry, agent)
   assert_true(holds(registry, agent))
   assert_eq(registry.list().length(), 1)
-  assert_eq(registry.roots().length(), 1)
   assert_eq(
     try_register(registry, stub_agent(ctx, "a1")),
     "agent \"a1\" is already registered",
@@ -56,31 +55,11 @@ test "rejects an agent whose registry and session identities differ (agent.spec.
   let (ctx, registry) = mount()
   assert_eq(
     rejection(fn() raise @agent.AgentRegistryError {
-      let _ = registry.enter(mismatched_agent(ctx), None)
+      let _ = registry.enter(mismatched_agent(ctx))
     }),
     "agent id \"agent-id\" does not match session id \"session-id\"",
   )
   assert_eq(registry.list().length(), 0)
-}
-
-///|
-test "tracks runtime creator ownership separately from registry order (agent.spec.ts:97)" {
-  let (ctx, registry) = mount()
-  let root = stub_agent(ctx, "root")
-  let child = stub_agent(ctx, "child")
-  let detach_root = registry.enter(root, None)
-  registry.announce(root, @agent.Startup)
-  let detach_child = registry.enter(child, Some(root))
-  registry.announce(child, @agent.Startup)
-  assert_eq(registry.list().length(), 2)
-  assert_eq(registry.roots().length(), 1)
-  assert_true(holds(registry, root))
-  assert_true(registry.is_owned_by(child.id(), root))
-  assert_false(registry.is_owned_by(root.id(), root))
-  assert_false(registry.is_owned_by(@session.session_id("missing"), root))
-  detach_child()
-  assert_false(registry.is_owned_by(child.id(), root))
-  detach_root()
 }
 
 ///|
@@ -95,7 +74,7 @@ test "rolls an entry back and pairs a partially delivered creation when a listen
   // would be rejected as already registered.
   assert_true(registry.get(@session.session_id("vetoed")) is None)
   assert_eq(registry.list().length(), 0)
-  let detach = registry.enter(stub_agent(ctx, "vetoed"), None)
+  let detach = registry.enter(stub_agent(ctx, "vetoed"))
   assert_eq(registry.list().length(), 1)
   detach()
   assert_eq(lifecycle, ["created:vetoed", "disposed:vetoed"])
@@ -185,7 +164,7 @@ test "separates entry from announcement and stale/idempotent detach cannot remov
   let lifecycle : Array[String] = []
   watch_lifecycle(registry, ctx, lifecycle)
   let first = stub_agent(ctx, "split")
-  let detach_first = registry.enter(first, None)
+  let detach_first = registry.enter(first)
   assert_eq(lifecycle.length(), 0)
   registry.announce(first, @agent.Startup)
   assert_eq(
@@ -197,7 +176,7 @@ test "separates entry from announcement and stale/idempotent detach cannot remov
   detach_first()
   detach_first()
   let replacement = stub_agent(ctx, "split")
-  let detach_replacement = registry.enter(replacement, None)
+  let detach_replacement = registry.enter(replacement)
   detach_first()
   assert_true(holds(registry, replacement))
   assert_eq(
@@ -245,7 +224,7 @@ test "defers detach requested by a creation listener until that dispatch unwinds
     },
     ctx,
   )
-  slot.push(registry.enter(agent, None))
+  slot.push(registry.enter(agent))
   registry.announce(agent, @agent.Startup)
   assert_eq(order, [
     "first:true", "after-detach:true", "second:true", "disposed",
@@ -281,22 +260,6 @@ test "requires a factory and delegates through the calling context (agent.spec.t
   assert_eq(seen.val, [
     "owner:true", "create:create-s", "owner:true", "resume:resume-s",
   ])
-}
-
-///|
-test "keeps the runtime parent in options separately from the caller context (agent.spec.ts:322)" {
-  let (ctx, registry) = mount()
-  let seen : Ref[Array[String]] = { val: [], }
-  let _ = registry.set_factory(recording_factory(ctx, seen))
-  let parent = stub_agent(ctx, "parent")
-  let unregister = register(registry, parent)
-  let options : @agent.CreateAgentOptions[TestService] = {
-    ..@agent.CreateAgentOptions::of(@session.session_id("child")),
-    parent_agent: Some(parent),
-  }
-  let _ = registry.create(options)
-  assert_eq(seen.val, ["owner:true", "create:child", "parent:parent"])
-  unregister()
 }
 
 ///|

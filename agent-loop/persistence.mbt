@@ -30,6 +30,14 @@
 // (`index.ts:497`). The variant set below is the subset `errors.ts` declares,
 // because the loop is the only consumer this chain has.
 //
+// **The fork source is the loop's, not the backend's.** 0.2.3-alpha.2
+// (`e50e24de40`) makes `create` take `parentSource` (the parent identity, the
+// cut, and the child's complete constructor log) so a sharing backend can store
+// the parent prefix by reference. The port declares that value as
+// `ForkParentSource`; whether a host backend shares, copies, or rejects a
+// shorter parent remains the host's contract, and the live-parent durability
+// barrier is the `SessionStore::flush` in `AgentLoop::create_stored_session`.
+//
 // # What is dropped, and why
 //
 // **Cancellation.** Every TS operation takes `{ signal }`
@@ -206,12 +214,45 @@ pub fn SessionHandle::close(self : SessionHandle) -> Unit raise {
 }
 
 ///|
+/// The parent a seeded fork shares its prefix with, plus the constructor log
+/// the backend must store for the child.
+/// Source: `index.ts:691-693` — `{ ...parentSource, events: session.snapshotEvents() }`.
+///
+/// Upstream's backend drains the live parent's writer before it references the
+/// prefix and either shares or copies the events. The port has no backend of
+/// its own, so `events` is what the loop hands it; the live-parent durability
+/// barrier is the `SessionStore::flush` in `AgentLoop::create_stored_session`.
+pub(all) struct ForkParentSource {
+  /// Parent Session identity.
+  session_id : @session.SessionId
+  /// Exclusive parent prefix length within `events`.
+  end_seq : @session.SessionLogOffset
+  /// The child's complete constructor log, contiguous from seq 0.
+  events : Array[@session.SessionEvent]
+}
+
+///|
+/// Build one fork source from its facts.
+pub fn ForkParentSource::new(
+  session_id~ : @session.SessionId,
+  end_seq~ : @session.SessionLogOffset,
+  events~ : Array[@session.SessionEvent],
+) -> ForkParentSource {
+  { session_id, end_seq, events, }
+}
+
+///|
 /// The mounted persistence backend: open/create handles by identity.
 /// Source: `index.ts:434`/`:495`/`:753` — the three operations the loop calls,
 /// named as `SessionPersistence` names them (`create`, `open`, `read`).
 pub(all) struct SessionPersistence {
-  /// Take write ownership of a fresh session's durable identity.
-  create : (@session.SessionHeader, @session.SessionLogOffset) -> SessionHandle raise
+  /// Take write ownership of a fresh session's durable identity. A shared fork
+  /// also receives the parent and the history to store.
+  create : (
+    @session.SessionHeader,
+    @session.SessionLogOffset,
+    ForkParentSource?,
+  ) -> SessionHandle raise
   /// Open the stored log for one identity.
   open : (@session.SessionId, SessionAccess) -> SessionHandle raise
 }
@@ -219,7 +260,11 @@ pub(all) struct SessionPersistence {
 ///|
 /// Build one backend from its two entry points.
 pub fn SessionPersistence::new(
-  create~ : (@session.SessionHeader, @session.SessionLogOffset) -> SessionHandle raise,
+  create~ : (
+    @session.SessionHeader,
+    @session.SessionLogOffset,
+    ForkParentSource?,
+  ) -> SessionHandle raise,
   open~ : (@session.SessionId, SessionAccess) -> SessionHandle raise,
 ) -> SessionPersistence {
   { create, open, }
@@ -227,15 +272,16 @@ pub fn SessionPersistence::new(
 
 ///|
 /// Take write ownership of a fresh session's durable identity.
-/// Source: `index.ts:734-737` — `persistence.create(session.header, {
-/// inheritedEventCount: session.inheritedEventCount })`, with the `signal`
-/// field the seam drops.
+/// Source: `index.ts:734-740` — `persistence.create(session.header, {
+/// inheritedEventCount, ...parentSource ? { parentSource: stored } : {} })`,
+/// with the `signal` field the seam drops.
 pub fn SessionPersistence::create(
   self : SessionPersistence,
   header : @session.SessionHeader,
   inherited_event_count : @session.SessionLogOffset,
+  parent_source? : ForkParentSource,
 ) -> SessionHandle raise {
-  (self.create)(header, inherited_event_count)
+  (self.create)(header, inherited_event_count, parent_source)
 }
 
 ///|

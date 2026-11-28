@@ -103,6 +103,9 @@ fn loop_harness(
   let projections = @session_projection.SessionProjectionRegistry::new(
     ctx, sessions,
   )
+  // Admission reads the committed `systemSections` projection; every loop-level
+  // assembly carries its Session, so the harness mounts it once.
+  let _ = loop_ok(prompt.register_admission(projections))
   let agents = @agent.AgentRegistry::new(ctx)
   let llm = ScriptedLlm::new()
   let notes : Array[@agent.AgentNotification] = []
