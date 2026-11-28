@@ -1,0 +1,6 @@
+name = "dodobit/harness-client"
+version = "0.1.0"
+readme = "README.md"
+license = "MIT"
+preferred_target = "js"
+description = "MoonBit interface adapter for the dodobit harness host service (HTTP + WebSocket)"

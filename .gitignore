@@ -4,3 +4,6 @@ target/
 target
 .mooncakes/
 .moonagent/
+__pycache__/
+*.pyc
+.dart_tool/

@@ -1,0 +1,17 @@
+[package]
+name = "harness-client"
+version = "0.1.0"
+edition = "2021"
+description = "Rust interface adapter for the harness host service (sdk/CONTRACT.md)"
+
+[dependencies]
+ureq = { version = "2", default-features = false, features = ["json"] }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+serde_json = "1"
+percent-encoding = "2"
+
+[dev-dependencies]
+serde_json = "1"
+
+[[example]]
+name = "conformance"
