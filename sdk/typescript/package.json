@@ -1,0 +1,17 @@
+{
+  "name": "@dodobit/harness-client",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "TypeScript interface adapter for the dodobit harness host service (HTTP + WebSocket)",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "conformance": "node conformance.ts"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT"
+}

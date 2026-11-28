@@ -1,0 +1,9 @@
+name: dodobit_harness_client
+version: 0.1.0
+description: >-
+  Interface adapter for the dodobit harness host service (HTTP + WebSocket
+  JSON API); see sdk/CONTRACT.md.
+environment:
+  sdk: ^3.5.0
+dev_dependencies:
+  test: ^1.24.0

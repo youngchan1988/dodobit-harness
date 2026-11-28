@@ -1,0 +1,8 @@
+pkgtype(kind: "executable")
+import {
+  "moonbitlang/core/json",
+  "moonbitlang/core/encoding/base64",
+  "moonbitlang/core/encoding/utf8",
+  "dodobit/harness-client/lib" @lib,
+  "dodobit/harness-client/nodejs" @nodejs,
+}

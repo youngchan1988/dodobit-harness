@@ -1,0 +1,13 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dodobit-harness-client"
+version = "0.1.0"
+description = "Python interface adapter for the dodobit harness host service (sdk/CONTRACT.md)"
+requires-python = ">=3.10"
+dependencies = ["websocket-client>=1.6"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
