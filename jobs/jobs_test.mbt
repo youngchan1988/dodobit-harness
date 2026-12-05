@@ -298,7 +298,7 @@ fn start_with(
     },
   }
   fixture.registry.start(spec) catch {
-    error => abort("start rejected: " + error.to_string())
+    error => abort("start rejected: " + Show::to_string(error))
   }
 }
 
@@ -309,7 +309,7 @@ fn start_plain(
   spec : @jobs.JobSpec,
 ) -> @jobs.JobId {
   registry.start(spec) catch {
-    error => abort("start rejected: " + error.to_string())
+    error => abort("start rejected: " + Show::to_string(error))
   }
 }
 

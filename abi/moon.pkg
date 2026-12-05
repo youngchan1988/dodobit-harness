@@ -15,3 +15,9 @@ import {
   "username/dodobit-harness/system-prompt" @system_prompt,
   "username/dodobit-harness/tools" @tools,
 }
+
+options(
+  targets: {
+    "host_wasm.mbt": [ "wasm", "wasm-gc" ],
+  },
+)

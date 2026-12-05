@@ -1,0 +1,15 @@
+import {
+  "username/dodobit-harness/abi" @abi,
+  "username/dodobit-harness/service/proto" @proto,
+  "username/dodobit-harness/service/shim" @shim,
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+}
+
+pkgtype(kind: "executable")
+
+options(
+  targets: {
+    "main.mbt": [ "native" ],
+  },
+)

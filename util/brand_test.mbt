@@ -45,7 +45,9 @@ test "keeps two brands over the same payload apart (index.ts:18 Branded)" {
 ///|
 test "renders the payload through Debug (index.ts:18 Branded)" {
   let value = @util.brand_string("session-1", NameTag)
-  assert_true(value.to_repr().to_string().contains("session-1"))
+  assert_true(
+    @debug.Debug::to_repr(value).to_string().contains("session-1"),
+  )
 }
 
 ///|

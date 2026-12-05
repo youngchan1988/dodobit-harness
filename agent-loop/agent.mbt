@@ -1102,7 +1102,7 @@ fn[V] ReactLoopAgent::drive_turn(
                 Some(write_error) =>
                   (self.deps.warning_sink)(
                     "step failed and its pending tool results could not be recorded: " +
-                    write_error.to_string(),
+                    Show::to_string(write_error),
                   )
                 None => ()
               }

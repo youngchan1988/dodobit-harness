@@ -1,0 +1,4 @@
+// helper: read moonc string representation (array of UTF-16 units).
+// This module is compiled WITHOUT -use-js-builtin-string, so its MoonBit
+// `String` is the raw `(array (mut i16))` — structurally the same type the
+// main harness module hands to the `wasm:js-string` `fromCharCodeArray` import.

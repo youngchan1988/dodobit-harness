@@ -379,24 +379,24 @@ test "both services resolve off one context, and each resolves its own (index.ts
 ///|
 test "every rejection renders its own diagnostic (index.ts:206)" {
   assert_true(
-    @agent.AgentRegistryError::NoFactory
-    .to_string()
-    .contains("no agent factory registered"),
+    Show::to_string(@agent.AgentRegistryError::NoFactory).contains(
+      "no agent factory registered",
+    ),
   )
   assert_true(
-    @agent.AgentRegistryError::AgentNotLive("a")
-    .to_string()
-    .contains("agent \"a\" is not live"),
+    Show::to_string(@agent.AgentRegistryError::AgentNotLive("a")).contains(
+      "agent \"a\" is not live",
+    ),
   )
   assert_true(
-    @agent.AgentRegistryError::InitiatorScopeDisposed
-    .to_string()
-    .contains("agent initiator scope is disposed"),
+    Show::to_string(@agent.AgentRegistryError::InitiatorScopeDisposed).contains(
+      "agent initiator scope is disposed",
+    ),
   )
   assert_true(
-    @agent.AgentRegistryError::NoInitiatingAgent
-    .to_string()
-    .contains("no initiating agent is active"),
+    Show::to_string(@agent.AgentRegistryError::NoInitiatingAgent).contains(
+      "no initiating agent is active",
+    ),
   )
 }
 

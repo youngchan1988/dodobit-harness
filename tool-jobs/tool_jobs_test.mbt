@@ -326,7 +326,7 @@ test "settlement injects one completion notice unless the model killed" {
       { cancel: fn(_reason) { () }, }
     },
   }) catch {
-    error => abort("start rejected: " + error.to_string())
+    error => abort("start rejected: " + Show::to_string(error))
   }
   assert_eq(fixture.notices.length(), 1)
   match fixture.notices[0].content[0] {

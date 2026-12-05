@@ -1,0 +1,23 @@
+{
+  "name": "@dodobit/harness-backend",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Embed the dodobit harness wasm core in Node.js backends: typed TypeScript interfaces over the abi_* exports of harness.wasm",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "build:wasm": "node scripts/build-wasm.mjs",
+    "test": "node --test test/*.test.ts",
+    "check": "tsc --noEmit",
+    "conformance": "node conformance.ts"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
+  },
+  "license": "MIT"
+}
