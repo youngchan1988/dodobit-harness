@@ -1,0 +1,12 @@
+name: wasm_spike
+environment:
+  sdk: ^3.12.0
+dependencies:
+  wasm_run: ^0.2.0+2
+hooks:
+  user_defines:
+    wasm_run:
+      buildMode: local
+      localPath: ../native-build/target/release/libwasm_run_dart.dylib
+dependency_overrides:
+  flutter_rust_bridge: 2.12.0

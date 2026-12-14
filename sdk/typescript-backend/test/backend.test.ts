@@ -237,12 +237,13 @@ test('persistence: reopening the data dir restores sessions and events', async (
 })
 
 test('close: pending calls reject, double close is safe', async (t) => {
-  const backend = await bootHarness(t)
+  // The mock pause keeps the turn in flight so close() has something to reject.
+  const backend = await bootHarness(t, { mockDelayMs: 30_000 })
   const { sessionId } = await backend.createSession()
   const turnPromise = backend.sendMessage(sessionId, 'long turn')
-  await new Promise((resolve) => setTimeout(resolve, 50))
+  await new Promise((resolve) => setTimeout(resolve, 100))
   const closePromise = backend.close()
-  await assert.rejects(() => turnPromise)
+  await assert.rejects(() => turnPromise, /backend closed/)
   await closePromise
   await backend.close()
   await assert.rejects(() => backend.status(), /closed/)

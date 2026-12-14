@@ -1,11 +1,11 @@
-// Cross-language adapter verification (T6): boots ONE harness host with the
-// mock LLM on a scratch port/data-dir, then runs all four language conformance
-// runners against it sequentially and reports a summary. Any non-zero runner
-// exit fails the whole verification.
+// Cross-language verification: boots ONE harness host with the mock LLM on a
+// scratch port/data-dir, then runs the language adapter conformance runners
+// against it. Embedder runners (`*-backend`) load the wasm core in-process and
+// need no service. Any non-zero runner exit fails the whole verification.
 //
-// Usage: node sdk/verify-all.mjs [--only ts,go,rust,dart] [--skip-build]
+// Usage: node sdk/verify-all.mjs [--only ts,go,rust,dart,...] [--skip-build]
 
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -21,6 +21,7 @@ const skipBuild = argv.includes('--skip-build')
 
 const moonbitGlue = path.join(sdkDir, 'moonbit', 'glue.cjs')
 const moonbitEnv = { NODE_OPTIONS: `--require ${moonbitGlue}` }
+const goProxy = { GOPROXY: 'https://goproxy.cn,direct' }
 
 const runners = [
   {
@@ -34,6 +35,7 @@ const runners = [
     cwd: path.join(sdkDir, 'go'),
     cmd: ['go', 'run', './cmd/conformance'],
     build: skipBuild ? null : ['go', 'build', './...'],
+    env: goProxy,
   },
   {
     id: 'rust',
@@ -60,6 +62,43 @@ const runners = [
     env: moonbitEnv,
     build: skipBuild ? null : { cmd: ['moon', 'build', '--target', 'js'], env: moonbitEnv },
   },
+  // In-process wasm embedders: no service URL, each runs its own scenario.
+  {
+    id: 'rust-backend',
+    group: 'embedder',
+    cwd: path.join(sdkDir, 'rust-backend'),
+    cmd: ['cargo', 'run', '--example', 'conformance'],
+    build: skipBuild ? null : ['cargo', 'build', '--examples'],
+  },
+  {
+    id: 'go-backend',
+    group: 'embedder',
+    cwd: path.join(sdkDir, 'go-backend'),
+    cmd: ['go', 'run', './cmd/conformance'],
+    build: skipBuild ? null : ['go', 'build', './...'],
+    env: goProxy,
+  },
+  {
+    id: 'dart-backend',
+    group: 'embedder',
+    cwd: path.join(sdkDir, 'dart-backend'),
+    cmd: ['dart', 'run', 'example/conformance.dart'],
+    build: skipBuild ? null : ['dart', 'pub', 'get'],
+  },
+  {
+    id: 'typescript-backend',
+    group: 'embedder',
+    cwd: path.join(sdkDir, 'typescript-backend'),
+    cmd: ['npm', 'test'],
+    build: null,
+  },
+  {
+    id: 'typescript-backend-conformance',
+    group: 'embedder',
+    cwd: path.join(sdkDir, 'typescript-backend'),
+    cmd: ['npm', 'run', 'conformance'],
+    build: null,
+  },
 ].filter((runner) => !onlyArg || onlyArg.includes(runner.id))
 
 function assert(condition, message) {
@@ -67,28 +106,36 @@ function assert(condition, message) {
   else throw new Error(message)
 }
 
-// --- boot the host -----------------------------------------------------------
+const needsService = runners.some((runner) => runner.group !== 'embedder')
 
-if (!fs.existsSync(serviceHost)) throw new Error(`harness service not found: ${serviceHost}`)
-const port = 30000 + Math.floor(Math.random() * 20000)
-const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dodobit-verify-'))
-const host = spawn(process.execPath, [
-  serviceHost,
-  '--port', String(port),
-  '--data-dir', dataDir,
-  '--llm', 'mock',
-], {
-  stdio: ['ignore', 'pipe', 'pipe'],
-  env: {
-    ...process.env,
-    DODOBIT_MOCK_DELAY_MS: '200',
-    DODOBIT_COMPACTION_THRESHOLD: '3000',
-    DODOBIT_LLM_RETRY_BASE_MS: '10',
-  },
-})
+// --- boot the host (only for the HTTP adapters) ------------------------------
+
+let host = null
 let hostStdout = ''
-host.stdout.on('data', (chunk) => { hostStdout += String(chunk) })
-host.stderr.on('data', (chunk) => process.stderr.write(`[svc:err] ${String(chunk)}`))
+let serviceUrl = ''
+
+if (needsService) {
+  if (!fs.existsSync(serviceHost)) throw new Error(`harness service not found: ${serviceHost}`)
+  const port = 30000 + Math.floor(Math.random() * 20000)
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dodobit-verify-'))
+  host = spawn(process.execPath, [
+    serviceHost,
+    '--port', String(port),
+    '--data-dir', dataDir,
+    '--llm', 'mock',
+  ], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: {
+      ...process.env,
+      DODOBIT_MOCK_DELAY_MS: '200',
+      DODOBIT_COMPACTION_THRESHOLD: '3000',
+      DODOBIT_LLM_RETRY_BASE_MS: '10',
+    },
+  })
+  host.stdout.on('data', (chunk) => { hostStdout += String(chunk) })
+  host.stderr.on('data', (chunk) => process.stderr.write(`[svc:err] ${String(chunk)}`))
+  serviceUrl = `http://127.0.0.1:${port}`
+}
 
 async function waitReady(timeoutMs = 30_000) {
   const start = Date.now()
@@ -100,8 +147,8 @@ async function waitReady(timeoutMs = 30_000) {
 }
 
 function shutdown() {
+  if (!host) return
   try { host.kill('SIGTERM') } catch { /* already gone */ }
-  setTimeout(() => process.exit(0), 1200).unref()
 }
 process.on('SIGINT', () => { shutdown(); process.exit(130) })
 process.on('SIGTERM', shutdown)
@@ -133,16 +180,30 @@ function runStep(cmd, cwd, env, timeoutMs) {
   })
 }
 
+// Adapters print `ok:` lines and a final `conformance: all checks passed`;
+// embedders print `[conformance] N checks, M failures`. The npm-based
+// TypeScript backend runners report through the test runner's own summary.
+function verdict(runner, run) {
+  if (runner.group === 'embedder') {
+    const match = run.output.match(/\[conformance\] (\d+) checks, (\d+) failures/)
+    if (match) return { pass: run.code === 0 && match[2] === '0', checks: Number(match[1]) }
+    return { pass: run.code === 0, checks: 0 }
+  }
+  const checks = (run.output.match(/^ok: /gm) ?? []).length
+  return { pass: run.code === 0 && /conformance: all checks passed/.test(run.output), checks }
+}
+
 let exitCode = 0
 try {
-  await waitReady()
-  assert(hostStdout.includes('HOST_READY'), 'harness host booted with the mock LLM')
-  const serviceUrl = `http://127.0.0.1:${port}`
-  console.log(`service ready at ${serviceUrl}\n`)
+  if (needsService) {
+    await waitReady()
+    assert(hostStdout.includes('HOST_READY'), 'harness host booted with the mock LLM')
+    console.log(`service ready at ${serviceUrl}\n`)
+  }
 
   const results = []
   for (const runner of runners) {
-    console.log(`=== ${runner.id} conformance ===`)
+    console.log(`=== ${runner.id} ===`)
     if (runner.build) {
       const buildCmd = Array.isArray(runner.build) ? runner.build : runner.build.cmd
       const buildEnv = Array.isArray(runner.build) ? {} : runner.build.env
@@ -154,18 +215,18 @@ try {
         continue
       }
     }
-    const run = await runStep(runner.cmd, runner.cwd, { HARNESS_SERVICE_URL: serviceUrl, ...(runner.env ?? {}) }, 300_000)
-    const okCount = (run.output.match(/^ok: /gm) ?? []).length
-    const pass = run.code === 0 && /conformance: all checks passed/.test(run.output)
+    const env = { ...(serviceUrl ? { HARNESS_SERVICE_URL: serviceUrl } : {}), ...(runner.env ?? {}) }
+    const run = await runStep(runner.cmd, runner.cwd, env, 600_000)
+    const { pass, checks } = verdict(runner, run)
     console.log(run.output.trim().split('\n').slice(-12).join('\n'))
-    console.log(`→ ${runner.id}: ${pass ? 'PASS' : 'FAIL'} (exit ${run.code}, ${okCount} checks)\n`)
-    results.push({ id: runner.id, ok: pass, passed: okCount, output: run.output })
+    console.log(`→ ${runner.id}: ${pass ? 'PASS' : 'FAIL'} (exit ${run.code}, ${checks} checks)\n`)
+    results.push({ id: runner.id, ok: pass, passed: checks, output: run.output })
     if (!pass) exitCode = 1
   }
 
   console.log('=== verification summary ===')
   for (const result of results) {
-    console.log(`${result.ok ? '✓' : '✗'} ${result.id.padEnd(12)} ${result.ok ? `${result.passed} checks passed` : 'FAILED'}`)
+    console.log(`${result.ok ? '✓' : '✗'} ${result.id.padEnd(32)} ${result.ok ? `${result.passed} checks passed` : 'FAILED'}`)
   }
   const failed = results.filter((result) => !result.ok)
   if (failed.length > 0) {
@@ -177,7 +238,7 @@ try {
       }
     }
   }
-  console.log(exitCode === 0 ? '\nall language adapters verified' : '\nverification FAILED')
+  console.log(exitCode === 0 ? '\nall language adapters and embedders verified' : '\nverification FAILED')
 } catch (error) {
   console.error(`verify-all: ${String(error?.message ?? error)}`)
   exitCode = 1

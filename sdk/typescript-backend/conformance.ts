@@ -103,14 +103,14 @@ try {
     'references: query narrows',
   )
 
-  // 10. Skills (writable root, mounted at boot).
+  // 10. Skills (writable root). The wasm skill catalog mounts at boot, so the
+  // fixture written here is asserted after the reboot in step 17.
   const skillRoot = path.join(dataDir, 'skills', 'greeter')
   fs.mkdirSync(skillRoot, { recursive: true })
   fs.writeFileSync(
     path.join(skillRoot, 'SKILL.md'),
     '---\nname: greeter\ndescription: says hello\nwhenToUse: greetings\nuser-invocable: true\n---\n\nSay hello warmly.\n',
   )
-  ok(true, 'skills: fixture written (mounted on next boot below)')
 
   // 11. Fork.
   const fork = await backend.forkSession(sessionId)

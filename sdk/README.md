@@ -19,6 +19,19 @@ an adapter method (§2), the WebSocket frame vocabulary (§3), and the
 conformance scenario every adapter must pass against a live host (§4).
 The TypeScript adapter is the reference implementation.
 
+[`typescript-backend/`](typescript-backend/) is **not** one of the language
+adapters: it is an in-process embedder for Node.js backends that loads the
+harness `.wasm` core directly (`@dodobit/harness-backend`, typed interfaces
+over the `abi_*` exports — no HTTP service). See its README for the API.
+
+The same in-process embedding exists for three more languages:
+[`rust-backend/`](rust-backend/) (crate `harness-backend`, wasmtime),
+[`go-backend/`](go-backend/) (module `dodobit/harness-backend`, wazero) and
+[`dart-backend/`](dart-backend/) (package `dodobit_harness_backend`,
+`wasm_run`). They are not HTTP adapters and ignore `HARNESS_SERVICE_URL`; each
+loads the core from [`wasm-core/`](wasm-core/) and exposes the same facade
+(24 operations).
+
 Each SDK ships:
 
 - **Client** — one method per service route (system, sessions, messages +

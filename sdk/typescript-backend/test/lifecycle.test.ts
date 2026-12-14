@@ -180,17 +180,17 @@ shortTest('crash: after the worker dies, calls reject instead of hanging forever
   await backend.close()
 })
 
-shortTest('boot: a wasm module without the abi exports rejects startHarness', async (t) => {
+shortTest('boot: a wasm module without the abi exports rejects startHarness', async () => {
   const stringfix = path.resolve(import.meta.dirname, '../vendor/stringfix.wasm')
   await assert.rejects(
-    bootHarness(t, { wasmPath: stringfix }),
+    startHarness({ dataDir: tempDir('dodobit-boot-'), wasmPath: stringfix }),
     /worker crashed/,
   )
 })
 
-shortTest('boot: a core that never signals ready rejects once bootTimeoutMs elapses', async (t) => {
+shortTest('boot: a core that never signals ready rejects once bootTimeoutMs elapses', async () => {
   await assert.rejects(
-    bootHarness(t, { bootTimeoutMs: 1 }),
+    startHarness({ dataDir: tempDir('dodobit-boot-'), bootTimeoutMs: 1 }),
     (error: unknown) => error instanceof HarnessBackendError && error.code === 'boot timeout',
   )
 })

@@ -1,5 +1,6 @@
 import {
   "moonbitlang/core/json" @json,
+  "moonbitlang/core/encoding/utf8" @utf8,
   "username/dodobit-harness/agent" @agent,
   "username/dodobit-harness/agent-loop" @agent_loop,
   "username/dodobit-harness/cordis" @cordis,

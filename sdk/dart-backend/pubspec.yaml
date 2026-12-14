@@ -1,0 +1,20 @@
+name: dodobit_harness_backend
+description: Embed the dodobit harness wasm core in Dart backends (typed facade over the abi_* exports).
+version: 0.1.0
+environment:
+  sdk: ^3.12.0
+dependencies:
+  wasm_run: ^0.2.0+2
+  crypto: ^3.0.8
+  meta: ^1.17.0
+dev_dependencies:
+  test: ^1.24.0
+# The wasm_run native library is built locally (scripts/build-native.sh);
+# GitHub release downloads are blocked on this machine.
+hooks:
+  user_defines:
+    wasm_run:
+      buildMode: local
+      localPath: native-build/target/release/libwasm_run_dart.dylib
+dependency_overrides:
+  flutter_rust_bridge: 2.12.0
