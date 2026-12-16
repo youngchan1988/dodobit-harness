@@ -1,12 +1,15 @@
 // The exported ABI surface. Every export takes and returns JSON strings and
 // never raises: failures come back as `{"ok": false, "error": "..."}`.
+//
+// `abi_init` (the wasm entry over the host imports) lives in `host_wasm.mbt`,
+// wasm backends only. Native embedders call `abi_init_with_io`.
 
 ///|
-/// Initialize the harness world. `config`:
-/// `{"provider": string, "model": string}` — the route every session's loop
-/// proposes; the host's `llm_request` decides the actual network shape.
-/// Stored sessions on the host's side are restored before this returns.
-pub fn abi_init(config : String) -> String {
+/// Initialize the harness world with a caller-supplied seam record. The
+/// native service's worker process embeds the ABI this way: it builds a
+/// `HostIo` whose crossings forward to the host process over a socket, then
+/// calls this with the same config JSON `abi_init` takes.
+pub fn abi_init_with_io(io : HostIo, config : String) -> String {
   match host_state.val {
     Some(_) => error_json("harness already initialized")
     None =>
@@ -15,7 +18,7 @@ pub fn abi_init(config : String) -> String {
           config,
         )
         let state = build_world(
-          host_io_real(),
+          io,
           provider,
           model,
           compaction_threshold,

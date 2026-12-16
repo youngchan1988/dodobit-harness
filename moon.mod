@@ -24,3 +24,8 @@ keywords = [ ]
 preferred_target = "wasm"
 
 description = "MoonBit agent harness ported from deepseek-harness"
+
+import {
+  "moonbitlang/async@0.22.11",
+  "moonbitlang/x@0.5.9",
+}

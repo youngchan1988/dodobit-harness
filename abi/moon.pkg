@@ -1,5 +1,6 @@
 import {
   "moonbitlang/core/json" @json,
+  "moonbitlang/core/encoding/utf8" @utf8,
   "username/dodobit-harness/agent" @agent,
   "username/dodobit-harness/agent-loop" @agent_loop,
   "username/dodobit-harness/cordis" @cordis,
@@ -15,3 +16,9 @@ import {
   "username/dodobit-harness/system-prompt" @system_prompt,
   "username/dodobit-harness/tools" @tools,
 }
+
+options(
+  targets: {
+    "host_wasm.mbt": [ "wasm", "wasm-gc" ],
+  },
+)

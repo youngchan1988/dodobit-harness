@@ -1027,7 +1027,7 @@ test "splits a forked child's own events from its inherited prefix (index.ts:663
 test "renders a session error's message and fork code (index.ts:894, :895)" {
   let plain : @session.SessionError = @session.Rejected("plain failure")
   assert_eq(plain.message(), "plain failure")
-  assert_eq(plain.to_string(), "plain failure")
+  assert_eq(Show::to_string(plain), "plain failure")
   // A non-fork rejection carries no code — the arm a fork-code reader must not
   // mistake for a fork failure.
   assert_eq(plain.fork_code(), None)

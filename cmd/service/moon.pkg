@@ -1,0 +1,14 @@
+import {
+  "username/dodobit-harness/service/host" @host,
+  "moonbitlang/async" @async,
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+}
+
+pkgtype(kind: "executable")
+
+options(
+  targets: {
+    "main.mbt": [ "native" ],
+  },
+)
